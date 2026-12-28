@@ -706,6 +706,10 @@ TextureShape shapeOf(MTLTextureDescriptor *descriptor) {
 - (NSUInteger)rotation { return 0; }
 - (NSUInteger)sparseSurfaceDefaultValue { return 0; }
 - (MTLTextureSparseTier)sparseTextureTier { return MTLTextureSparseTierNone; }
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wunguarded-availability-new"
+- (float)minLOD { return 0.0f; }
+#pragma clang diagnostic pop
 - (BOOL)isSparse { return NO; }
 - (NSUInteger)firstMipmapInTail { return 0; }          // as for every texture that is not sparse
 - (NSUInteger)tailSizeInBytes { return 0; }

@@ -79,7 +79,12 @@
 !endif
 
 [LibraryClasses]
+  !if $(LIUQIN_RAM_GB) == 8
+  MemoryMapLib|liuqinPkg/Library/MemoryMapLib/MemoryMapLib8GB.inf
+!else
   MemoryMapLib|liuqinPkg/Library/MemoryMapLib/MemoryMapLib.inf
+!endif
+
   ConfigurationMapLib|liuqinPkg/Library/ConfigurationMapLib/ConfigurationMapLib.inf
   UniXNULib|UniXNUPkg/Library/UniXNULib/UniXNULib.inf
   FdtLib|MdePkg/Library/BaseFdtLib/BaseFdtLib.inf

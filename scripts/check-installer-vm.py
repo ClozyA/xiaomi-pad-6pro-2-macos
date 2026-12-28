@@ -8,6 +8,7 @@ with the factory's partitions, and a small server in Apple's place.
 install   installer.img is started, Android gets 32 GB, macOS is installed
           (the tablet is switched off in the middle of the download, and goes on)
 look      the storage and the boot partition it left are checked here
+TM512 excludes the upstream asked and online tests from its default run.
 asked     the boot partition it wrote is started, with macOS having asked for an update: start page, real Linux; it finds a newer installer,
           fetches it and updates macOS without another question
 online    the same with the installer chosen by its key, and a newer version of macOS itself
@@ -550,7 +551,7 @@ def restore(args, work):
     tablet = from_start_page(args, work, {})
     try:
         page = tablet.wait('你想做什么', 240)
-        expect([item['id'] for item in page['items']] == ['online', 'android', 'power'], f'the choices are {page["items"]}')
+        expect([item['id'] for item in page['items']] == ['android', 'power'], f'the choices are {page["items"]}')
         tablet.picture('9-from-the-start-page')
         tablet.tap('恢复安卓')
         tablet.wait('最后确认')
@@ -575,7 +576,7 @@ def main():
     parser.add_argument('--font', type=Path, required=True)
     parser.add_argument('--core', type=Path, required=True)
     parser.add_argument('--work', type=Path, default=REPO / 'build/installer-vm')
-    parser.add_argument('steps', nargs='*', default=['install', 'look', 'asked', 'online', 'restore'])
+    parser.add_argument('steps', nargs='*', default=['install', 'look', 'restore'])
     args = parser.parse_args()
     args.work.mkdir(parents=True, exist_ok=True)
     for step in args.steps:

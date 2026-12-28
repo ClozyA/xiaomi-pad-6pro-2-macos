@@ -218,7 +218,8 @@ def main():
     top = root(args.work, files, args.edk2, ramdisk)
 
     tree = args.work / 'installer.dtb'
-    tree.write_bytes(dtb)
+    from tm512 import panel
+    tree.write_bytes(panel(dtb))
     run('fdtput', '-t', 's', tree, '/chosen', 'bootargs', LINE)
     initrd = packed(cpio(top), args.level)
     pack = args.work / 'pack'

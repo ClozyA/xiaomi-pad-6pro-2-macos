@@ -291,20 +291,19 @@ class Installer:
             items.append(dict(id='install', kind='plain' if items else 'main', title='重新安装 macOS' if installed or unfinished is not None else '安装 macOS',
                               text='清空平板，重新分配安卓和 macOS 的空间。' if installed or unfinished is not None else
                               '从苹果的服务器下载约 14 GB，需要 Wi-Fi。安卓里的数据会清空。'))
-        else:
-            items.append(dict(id='online', kind='main', title='检查更新', text='联网看看有没有新版本，有就下载并更新。你的文件、软件和设置都保留。'))
+
         if present.android and (storage.macos or present.macos):
             items.append(dict(id='android', kind='danger', title='恢复安卓', text='删除 macOS 和它的全部文件，把空间都还给安卓。安卓也会像新的一样重新开始。'))
         items.append(dict(id='power', title='重新启动或关机', text='什么都不改。'))
         text = 'macOS 和安卓都在这台平板上。' if installed and present.android else 'macOS 已经装在这台平板上。' if installed else \
             '平板的存储会分成两份，安卓和 macOS 各用一份，每次开机都可以选进哪个。'
-        choice = self.ui.choose('你想做什么？', text, items, note=f'安装程序 {pack.version if pack else present.about.get("version", "")}')
+        choice = self.ui.choose('你想做什么？', text, items, note=f'TM512 {pack.version if pack else present.about.get("version", "")}')
         {'update': self.update, 'continue': self.go_on, 'install': self.install, 'online': self.newer, 'android': self.android, 'power': self.power}[choice]()
 
     def asked(self):
         """What wished() says, without the first page."""
         if not self.pack:
-            self.newer()
+            return
         elif self.tablet.present.macos is not None and self.tablet.mounted_macos():
             target = system.System(self.tablet.macos_device, self.pack.system)
             try:
@@ -458,7 +457,7 @@ class Installer:
         least_macos = -(-(self.pack.system['image_bytes'] + system.RESERVE) // GIB) + 1 + LEAST_MACOS
         need(room >= disk.LEAST_ANDROID + least_macos, 'the storage is too small')
         answer = self.ui.ask('share', title='给安卓留多少空间？', text='拖动滑块，或者点下面的按钮。剩下的全部给 macOS。', button='下一步', total=room,
-                             least=disk.LEAST_ANDROID, most=room - least_macos, value=disk.LEAST_ANDROID, back=True,
+                             least=disk.LEAST_ANDROID, most=room - least_macos, value=128, back=True,
                              note='macOS 系统本身占 18 GB 左右，其余放你的文件。以后想改这个比例，只能重新安装。')
         self.network()
         lost = '安卓里的全部数据' if not tablet.mounted_macos() and not tablet.macos_in_userdata() else '安卓和现在这个 macOS 里的全部数据'
@@ -619,40 +618,7 @@ class Installer:
     # ---- a newer installer from the internet
 
     def newer(self):
-        self.network()
-        have = self.tablet.present.about.get('version') or '0'
-        while True:
-            self.ui.show('list', title='正在检查更新…', text='', items=[])
-            try:
-                info = json.loads(self.web('installer.json', 1 << 16))
-                version, size, digest = info['version'], int(info['size']), info['sha256']
-                newer = number_of(version) > number_of(have)
-                break
-            except (OSError, http.client.HTTPException, ValueError, KeyError) as error:
-                print('update:', type(error).__name__, error, flush=True)
-                if isinstance(error, urllib.error.HTTPError) and error.code == 404:
-                    self.message('没有找到新版本', '项目的发布页现在打不开，或者还没有发布过。', back=True)
-                    return
-            choice = self.ui.choose('检查更新没有成功', '连不上 GitHub。换个网络，或者填一个 HTTP 代理再试。\n也可以在电脑上下载新的 installer.img，用 fastboot 启动它来更新。',
-                                    [dict(id='again', kind='main', title='再试一次'), dict(id='network', title='换一个网络'),
-                                     dict(id='proxy', title='填写 HTTP 代理', text=net.proxy())], back=True)
-            if choice == 'proxy':
-                self.proxy()
-            elif choice == 'network':
-                if self.wifi:
-                    self.wifi.leave()
-                self.network(always=True)
-        if not newer:
-            self.message('已经是最新版本', f'现在是 {have}。', back=True)
-            return
-        self.ui.choose(f'有新版本 {version}', info.get('changes', ''), [dict(id='go', kind='main', title='下载并更新', text=f'下载 {size / 1e6:.0f} MB，接着更新。你的文件、软件和设置都保留。')], back=True)
-        work = Work(self.ui, '正在下载新版本', ['下载安装程序'], [1], 0, self.stop, '断网会自动重试。')
-        work.next()
-        path = Path('/run/installer.img')
-        apple.persistent(lambda: self.download('installer.img', path, size, work))
-        with open(path, 'rb') as file:
-            need(hashlib.file_digest(file, 'sha256').hexdigest() == digest, 'the download is damaged')
-        self.run(path)
+        raise Refused('TM512: 请使用天马专用安装包。')
 
     def open(self, name, **headers):
         """A file of the newest release."""

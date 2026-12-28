@@ -1,0 +1,145 @@
+diff --git a/installer/tablet/disk.py b/installer/tablet/disk.py
+index c943a64..b7a2572 100644
+--- a/installer/tablet/disk.py
++++ b/installer/tablet/disk.py
+@@ -139,6 +139,12 @@ class Storage:
+              'behind the system partitions there is ' + (', '.join(self.tail) or 'nothing') + '; only userdata, or userdata and macos, is supported. '
+              'If Ubuntu is installed, give its space back with its own installer first')
+         self.userdata, self.macos = self.table.part('userdata'), self.table.part('macos')
++        # Dedicated build. Reject any unrecognised geometry before offering installation.
++        need(self.userdata.first == 2758144 and self.table.last_usable == 124212218,
++             'TM512: 分区布局与 512 GB 机型不一致，已停止。')
++        if self.macos:
++            need(self.macos.first == self.userdata.last + 1 and self.macos.last == self.table.last_usable,
++                 'TM512: macOS 分区边界异常，已停止。')
+         if not self.macos:
+             need(self.userdata.last == self.table.last_usable, 'userdata does not reach the end of the storage')
+
+diff --git a/installer/tablet/setup.py b/installer/tablet/setup.py
+index 7bbe184..bbe425b 100644
+--- a/installer/tablet/setup.py
++++ b/installer/tablet/setup.py
+@@ -291,20 +291,19 @@ class Installer:
+             items.append(dict(id='install', kind='plain' if items else 'main', title='重新安装 macOS' if installed or unfinished is not None else '安装 macOS',
+                               text='清空平板，重新分配安卓和 macOS 的空间。' if installed or unfinished is not None else
+                               '从苹果的服务器下载约 14 GB，需要 Wi-Fi。安卓里的数据会清空。'))
+-        else:
+-            items.append(dict(id='online', kind='main', title='检查更新', text='联网看看有没有新版本，有就下载并更新。你的文件、软件和设置都保留。'))
++
+         if present.android and (storage.macos or present.macos):
+             items.append(dict(id='android', kind='danger', title='恢复安卓', text='删除 macOS 和它的全部文件，把空间都还给安卓。安卓也会像新的一样重新开始。'))
+         items.append(dict(id='power', title='重新启动或关机', text='什么都不改。'))
+         text = 'macOS 和安卓都在这台平板上。' if installed and present.android else 'macOS 已经装在这台平板上。' if installed else \
+             '平板的存储会分成两份，安卓和 macOS 各用一份，每次开机都可以选进哪个。'
+-        choice = self.ui.choose('你想做什么？', text, items, note=f'安装程序 {pack.version if pack else present.about.get("version", "")}')
++        choice = self.ui.choose('你想做什么？', text, items, note=f'TM512 {pack.version if pack else present.about.get("version", "")}')
+         {'update': self.update, 'continue': self.go_on, 'install': self.install, 'online': self.newer, 'android': self.android, 'power': self.power}[choice]()
+
+     def asked(self):
+         """What wished() says, without the first page."""
+         if not self.pack:
+-            self.newer()
++            return
+         elif self.tablet.present.macos is not None and self.tablet.mounted_macos():
+             target = system.System(self.tablet.macos_device, self.pack.system)
+             try:
+@@ -458,7 +457,7 @@ class Installer:
+         least_macos = -(-(self.pack.system['image_bytes'] + system.RESERVE) // GIB) + 1 + LEAST_MACOS
+         need(room >= disk.LEAST_ANDROID + least_macos, 'the storage is too small')
+         answer = self.ui.ask('share', title='给安卓留多少空间？', text='拖动滑块，或者点下面的按钮。剩下的全部给 macOS。', button='下一步', total=room,
+-                             least=disk.LEAST_ANDROID, most=room - least_macos, value=disk.LEAST_ANDROID, back=True,
++                             least=disk.LEAST_ANDROID, most=room - least_macos, value=128, back=True,
+                              note='macOS 系统本身占 18 GB 左右，其余放你的文件。以后想改这个比例，只能重新安装。')
+         self.network()
+         lost = '安卓里的全部数据' if not tablet.mounted_macos() and not tablet.macos_in_userdata() else '安卓和现在这个 macOS 里的全部数据'
+@@ -619,40 +618,7 @@ class Installer:
+     # ---- a newer installer from the internet
+
+     def newer(self):
+-        self.network()
+-        have = self.tablet.present.about.get('version') or '0'
+-        while True:
+-            self.ui.show('list', title='正在检查更新…', text='', items=[])
+-            try:
+-                info = json.loads(self.web('installer.json', 1 << 16))
+-                version, size, digest = info['version'], int(info['size']), info['sha256']
+-                newer = number_of(version) > number_of(have)
+-                break
+-            except (OSError, http.client.HTTPException, ValueError, KeyError) as error:
+-                print('update:', type(error).__name__, error, flush=True)
+-                if isinstance(error, urllib.error.HTTPError) and error.code == 404:
+-                    self.message('没有找到新版本', '项目的发布页现在打不开，或者还没有发布过。', back=True)
+-                    return
+-            choice = self.ui.choose('检查更新没有成功', '连不上 GitHub。换个网络，或者填一个 HTTP 代理再试。\n也可以在电脑上下载新的 installer.img，用 fastboot 启动它来更新。',
+-                                    [dict(id='again', kind='main', title='再试一次'), dict(id='network', title='换一个网络'),
+-                                     dict(id='proxy', title='填写 HTTP 代理', text=net.proxy())], back=True)
+-            if choice == 'proxy':
+-                self.proxy()
+-            elif choice == 'network':
+-                if self.wifi:
+-                    self.wifi.leave()
+-                self.network(always=True)
+-        if not newer:
+-            self.message('已经是最新版本', f'现在是 {have}。', back=True)
+-            return
+-        self.ui.choose(f'有新版本 {version}', info.get('changes', ''), [dict(id='go', kind='main', title='下载并更新', text=f'下载 {size / 1e6:.0f} MB，接着更新。你的文件、软件和设置都保留。')], back=True)
+-        work = Work(self.ui, '正在下载新版本', ['下载安装程序'], [1], 0, self.stop, '断网会自动重试。')
+-        work.next()
+-        path = Path('/run/installer.img')
+-        apple.persistent(lambda: self.download('installer.img', path, size, work))
+-        with open(path, 'rb') as file:
+-            need(hashlib.file_digest(file, 'sha256').hexdigest() == digest, 'the download is damaged')
+-        self.run(path)
++        raise Refused('TM512: 请使用天马专用安装包。')
+
+     def open(self, name, **headers):
+         """A file of the newest release."""
+diff --git a/scripts/check-installer.py b/scripts/check-installer.py
+index cc90cf5..39169ec 100644
+--- a/scripts/check-installer.py
++++ b/scripts/check-installer.py
+@@ -55,7 +55,7 @@ def protective(sectors):
+     return bytes(446) + struct.pack('<B3sB3sII', 0, b'\0\2\0', 0xee, b'\xff\xff\xff', 1, min(sectors - 1, 0xffffffff)) + bytes(48) + b'\x55\xaa'
+
+
+-def factory(path, sectors=61731840, first=2758144):
++def factory(path, sectors=124212224, first=2758144):
+     """A tablet's storage as it leaves the factory: the names in their order, sizes that add up, userdata to the end."""
+     names, entries, at = [*disk.BEFORE, 'userdata'], bytearray(64 * 128), 6
+     for index, name in enumerate(names):
+@@ -79,12 +79,15 @@ def factory(path, sectors=61731840, first=2758144):
+
+ def partitions(folder):
+     path = folder / 'disk.img'
+-    for sectors in (31000000, 61731840, 124000000):   # 128, 256 and 512 GB
++    for sectors in (31000000, 61731840, 124000000, 124212224):
+         factory(path, sectors)
++        if sectors != 124212224:
++            refused(lambda: disk.Storage(path), "TM512 accepted a different layout")
++            continue
+         storage = disk.Storage(path)
+         before = storage.table.entries
+         others = before[:34 * 128]
+-        for android in (16, 57, 80):
++        for android in (16, 64, 128, 256):
+             storage.apply(storage.shared(android))
+             expect(storage.tail == ['userdata', 'macos'] and storage.table.entries[:34 * 128] == others, 'a partition in front of userdata changed')
+             expect(android * GIB <= storage.userdata.bytes <= android * GIB + 4 * MIB and storage.macos.first % 1024 == 0 and
+@@ -97,7 +100,7 @@ def partitions(folder):
+     for name, change in (('entry', (2 * BLOCK + 5000, 1)), ('header', (BLOCK + 60, 1)), ('backup', ((sectors - 1) * BLOCK + 60, 1))):
+         factory(path)
+         with open(path, 'r+b') as image:
+-            at = change[0] if name != 'backup' else (61731840 - 1) * BLOCK + 60
++            at = change[0] if name != 'backup' else (124212224 - 1) * BLOCK + 60
+             image.seek(at)
+             old = image.read(1)[0]
+             image.seek(at)
+@@ -115,7 +118,7 @@ def partitions(folder):
+     expect(disk.mark_successful(path, 'misc') and not disk.mark_successful(path, 'misc'), 'the slot mark')
+     after = disk.Table(path).entries
+     expect([i for i in range(len(before)) if before[i] != after[i]] == [10 * 128 + 54] and after[10 * 128 + 54] == 0x40, 'the slot mark changed something else')
+-    print('PASS: partitions shared and given back on 128, 256 and 512 GB; damaged and foreign tables refused')
++    print('PASS: partitions shared and given back on TM512; damaged and foreign tables refused')
+
+
+ def archive_of(plain, key, segment, per, kind=b'e'):

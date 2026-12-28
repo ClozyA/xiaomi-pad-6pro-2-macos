@@ -43,3 +43,16 @@
      release_message(item); wake_worker(); return NW_CONTROL_NO_MEMORY;
    }
    push(&tx_head, &tx_tail, item); stats.tx_items++; stats.tx_bytes += item->capacity;
+--- a/nw_mainline.c
++++ b/nw_mainline.c
+@@ -9,7 +9,9 @@
+ #include "nw_p2p_awdl.h"
+ #include "nw_awdl_bridge.h"
+ 
+-#define UI_BSS_MAX 128
++/* As many as the supplicant is given (snapshot_build in nw_cfg80211_control.c). A network that has just appeared is the last in the
++ * list, so among more access points than places a phone's hotspot was never shown to the system. */
++#define UI_BSS_MAX 256
+ static spinlock_t boundary_lock;
+ static struct nw_wifi_status status;
+ static struct nw_bss_info *bsses;

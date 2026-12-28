@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Host check of drivers/LiuqinWifi/control/nw-control.patch: AirDrop's flood of wireless events must not end the supplicant's session.
+"""Host check of drivers/LiuqinWifi/control/nw-control.patch: AirDrop's flood of wireless events must not end the supplicant's session,
+and the system must be shown as many networks as the supplicant.
 
 Compiles Ath12kWifi's src/nw_control.c with and without the patch, on its own shim, with a socket whose reader has stopped reading. Give the
 Ath12kWifi tree of scripts/liuqin_wifi_sources.py (default: .cache/liuqin-wifi/Ath12kWifi, prepared by a driver build)."""
@@ -90,11 +91,13 @@ def main():
     with tempfile.TemporaryDirectory() as name:
         folder = Path(name)
         before = run(SHARED, folder, SHARED / 'src/nw_control.c')
-        for file in ('nw_control.c', 'nw_cfg80211_encoding.c'):
+        for file in ('nw_control.c', 'nw_cfg80211_encoding.c', 'nw_mainline.c'):
             (folder / file).write_text((SHARED / 'src' / file).read_text())
         subprocess.run(['patch', '-s', '-p1', '-F', '0', '-i', str(PATCH)], cwd=folder, check=True)
         after = run(SHARED, folder, folder / 'nw_control.c')
         sent = wanted((folder / 'nw_cfg80211_encoding.c').read_text())
+        shown = re.findall(r'^#define UI_BSS_MAX (\d+)$', (folder / 'nw_mainline.c').read_text(), re.M)
+    given = re.findall(r'if \(count == (\d+) \|\| memory', (SHARED / 'src/nw_cfg80211_control.c').read_text())
     read = wanted((SHARED / 'userspace/nw_wireless_event.c').read_text())
     checks = {
         'without the patch the flood ends the session': 'flood: closed 1' in before,
@@ -103,6 +106,7 @@ def main():
         'a key frame gets through after the flood': 'key frame after the flood: 0' in after,
         'a key frame that finds no room still ends the session': 'key frames without room: closed 1' in after,
         f'the kernel sends exactly the {len(read)} commands the supplicant reads': bool(read) and sent == read,
+        f'the system is shown as many networks as the supplicant is given ({given})': len(given) == 1 and shown == given,
     }
     for text, ok in checks.items():
         print('ok  ' if ok else 'FAIL', text)

@@ -16,7 +16,7 @@ Options:
   --page-size <16k|4k>    CPU page size (default: 16k = 16 KiB CPU + 4 KiB GPU hybrid).
   --gpu-backend <m2v|native>
                           Metal GPU backend (default/qualified for liuqin: m2v metal2vulkan/Turnip).
-  --ram <12gb>            UEFI RAM memory-map target (this tree carries the 12 GB static board map).
+  --ram <12gb|8gb>        UEFI RAM memory-map target (default: 12gb).
   --uefi <path>           Path to uefi-sheng checkout (forwarded to unixnu).
   --init-data             Create a new installation Data seed if none exists (forwarded).
   --dry-run               Print resolved paths, defconfig and command without building.
@@ -64,7 +64,7 @@ while [ $# -gt 0 ]; do
     --gpu-backend=*)
       GPU_BACKEND="${1#*=}"; shift ;;
     --ram)
-      [ $# -ge 2 ] || { echo "error: --ram requires 12gb" >&2; exit 2; }
+      [ $# -ge 2 ] || { echo "error: --ram requires 12gb or 8gb" >&2; exit 2; }
       RAM_RAW="$2"; shift 2 ;;
     --ram=*)
       RAM_RAW="${1#*=}"; shift ;;
@@ -115,9 +115,10 @@ case "$GPU_BACKEND" in
 esac
 
 case "$RAM_RAW" in
-  12|12gb|12GB) RAM_LABEL="12gb" ;;
+  12|12gb|12GB) RAM_LABEL="12gb"; RAM_GB="12" ;;
+  8|8gb|8GB) RAM_LABEL="8gb"; RAM_GB="8" ;;
   *)
-    echo "error: this tree has a 12 GB UEFI memory map; unsupported --ram '$RAM_RAW'" >&2
+    echo "error: unsupported --ram '$RAM_RAW' (expected 12gb or 8gb)" >&2
     exit 2 ;;
 esac
 
@@ -147,7 +148,7 @@ esac
 export UNIXNU_PAGE_SIZE="$PAGE_SIZE_BYTES"
 export UNIXNU_GPU_BACKEND="$GPU_BACKEND"
 export UNIXNU_UNIQUE_CHIP_ID="${UNIXNU_UNIQUE_CHIP_ID:-00000001}"
-export LIUQIN_RAM_GB=12
+export LIUQIN_RAM_GB="$RAM_GB"
 export UNIXNU_ROOT="$ROOT"
 # Apple's original kernel cache for the prelink step: the copy that the release step extracts from the IPSW.
 export UNIXNU_KERNELCACHE="${UNIXNU_KERNELCACHE:-$ROOT/out/ipsw/${OS_PROFILE##*-}/kernelcache.decompressed}"
@@ -229,12 +230,12 @@ if [ -f "$DEVICE/scripts/prepare-macos-install.py" ]; then
 fi
 
 run_unixnu() {
-  if [ -n "$DEFCONFIG_OVERRIDE" ]; then
-    python3 - "$ROOT" "$DEVICE" "$DEFCONFIG_OVERRIDE" "$@" <<'PY'
+  if [ -n "$DEFCONFIG_OVERRIDE" ] || [ "$RAM_GB" != "12" ]; then
+    python3 - "$ROOT" "$DEVICE" "$DEFCONFIG_OVERRIDE" "$RAM_GB" "$@" <<'PY'
 import sys
 from pathlib import Path
 
-root, device, defconfig, *argv = sys.argv[1:]
+root, device, defconfig, ram_gb, *argv = sys.argv[1:]
 sys.path.insert(0, str(Path(root) / 'scripts'))
 from unixnu import cli, config as cfg
 
@@ -245,10 +246,13 @@ orig_load_toml = cfg.load_toml
 def patched_load_toml(path):
     data = orig_load_toml(path)
     if Path(path).resolve() == board_path:
-        pkg = data.setdefault('package', {}).setdefault('defconfig', {})
-        for key in list(pkg):
-            if defconfig.startswith('liuqin_macos') and key.startswith('macos-'):
-                pkg[key] = defconfig
+        if defconfig:
+            pkg = data.setdefault('package', {}).setdefault('defconfig', {})
+            for key in list(pkg):
+                if defconfig.startswith('liuqin_macos') and key.startswith('macos-'):
+                    pkg[key] = defconfig
+        if ram_gb != '12':
+            data.setdefault('firmware', {}).setdefault('defines', {})['LIUQIN_RAM_GB'] = ram_gb
     return data
 
 

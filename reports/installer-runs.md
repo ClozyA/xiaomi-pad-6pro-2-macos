@@ -79,5 +79,7 @@
 
 - 机主：系统设置里改密码，提示“你的系统管理员不允许”。
 - `sysctl -n kern.unixnu_aks_diag`：改密码的操作（选择子 15）一次也没有被调用。被我们的 AppleKeyStore 以“不支持”（0xe00002c7）拒绝的是 42、43、49、74、76、78、84、142；其中 74、76、78、84 是给账户建立安全令牌（SecureToken）的操作。
-- 推断：系统在改密码之前先给账户建立安全令牌，建不成就整个拒绝。还没有系统日志里的原话来证实。
-- 一加的项目用软件实现了 74 到 78、84、85（`KeyStoreStandIn.cpp`），打算移植它。
+- `opendirectoryd` 的日志证实了原因：`Adding first SEP credential on the system` → `Failed creating new AKS verifier …: 0xe00002c7` → `Failed to add/update SEP credential`。系统改密码时先给账户建立安全令牌，我们的 AppleKeyStore 不支持，整个修改就被拒绝。
+- 改法：把一加 v1.0.0 的软件实现（选择子 74 到 78、84、85）移植过来，见 `patches/applekeystorestate/0001-securetoken.patch`。上游后来加的那一套要打开另一种密钥包，它的校验信息又和密码无关，所以没有用。
+- 和一加不同的一处：设备编号可能来自数据卷里的文件，开机早期还读不到，所以令牌用的密钥每次现取，不留早期的值；不然重启后同一个密码会验不过。
+- 在电脑上检查过（`scripts/check-securetoken.py`），也按内核的参数编译过。还没有在平板上试。

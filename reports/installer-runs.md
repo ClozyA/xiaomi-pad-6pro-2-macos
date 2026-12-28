@@ -90,9 +90,12 @@
 - 虚拟机里的安装、断电接着装、在线更新、恢复安卓都通过；装好 0.1.6 再用 0.1.8 的镜像更新，数据保留。
 - 退路：读过 macOS 26.5 的 `PlistFile` 的代码，令牌和密码记录的校验结果不一致时，默认以密码记录为准，所以退回旧版应该照样能用当时的密码登录。27.3 上没有试过。
 - 平板上的结果：从 Windows 用 `fastboot boot` 启动，更新后数据保留，改密码仍提示不允许。`kern.unixnu_aks_diag` 里 74、76、78、85 都返回 0，校验器做了 4 次、令牌只做了 1 次；最后一次的日志是 “Failed to create or bind access token”。
-- 推断的原因：第一次试的时候令牌做好了，APFS 存不下解锁记录；以后每次都因为“令牌已经存在且已绑定”停在前一步。第一次的日志没有看到。一加项目的 `board.toml` 为此设了 `/defaults/no-effaceable-storage = 1`，移植安全令牌时漏了这一行。27.3 的 `apfs.kext` 只在 `effaceable_is_disabled` 里读它。
+- 原因：平板上的日志里，第一次登录时令牌绑定成功，接着 “Failed to set unlock record: [92: Illegal byte sequence]”；以后每次都因为“令牌已经存在且已绑定”停在前一步。
+- 92 的来历（读 27.3 的 `apfs.kext`）：`apfs_keybag_set_create_update_record` 只要发现卷的钥匙袋没有建成，就返回 92，里面的错误只写进内核日志。没有 `/defaults/no-effaceable-storage` 时，建钥匙袋要通过 `AppleKeyStoreRegistryID` 找密钥服务，找不到就是 6（ENXIO）；有这一项时改走用容器 UUID 当密钥的内置路径，不找密钥服务。一加项目的 `board.toml` 设了这一项，移植安全令牌时漏了。
 - 留下的旧令牌不用管：`PlistFile`（26.5 的代码）启动时看到有令牌、没有解锁记录，就把令牌删掉。
 
 ## 0.1.9 测试版：补上 `no-effaceable-storage`
 
-还没有在平板上运行。
+- 镜像 SHA-256 `f395ecbb76e9c85266feb6f877fad8d3c9f069ca97a250b02d0836a37a0f19cb`。和 0.1.8 相比只多了这一项设置。
+- 虚拟机里的安装、断电接着装、在线更新、恢复安卓都通过；装好 0.1.6 再用 0.1.9 的镜像更新，数据保留。虚拟机不运行 macOS，改密码只能在平板上试。
+- 还没有在平板上运行。

@@ -11,6 +11,7 @@
 #import "States.h"
 #import "Submissions.h"
 #import "Texture.h"
+#include "TransferQueue.h"
 #import "metal4/ArgumentTable.h"
 #import "metal4/CommandBuffer4.h"
 #import "metal4/Compiler4.h"
@@ -80,8 +81,7 @@ void startThread(const char *name, std::function<void()> run) {
     NSMapTable<NSNumber *, AdrenoTexture *> *_specialTextures;          // by slot
     std::vector<std::weak_ptr<Submissions>> _queues;
     std::mutex _queuesLock;
-    adreno::Queue *_queue;                             // for work of the driver's own
-    std::mutex _queueLock;
+    TransferQueue<adreno::Queue> _transfers;
 
     struct Idle {
         AdrenoMemory *memory;
@@ -95,7 +95,7 @@ void startThread(const char *name, std::function<void()> run) {
 @synthesize registryID = _registryID, noMemory = _noMemory;
 
 - (instancetype)initWithAccelerator:(io_service_t)accelerator {
-    if (!(self = [super init]) || !(_gpu = adreno::open(accelerator)) || !(_queue = adreno::makeQueue(_gpu))) return nil;
+    if (!(self = [super init]) || !(_gpu = adreno::open(accelerator))) return nil;
     if (!(_compiler = [self newCompilerWithFlags:shader::serviceFlags])) {
         adreno::note("no compiler");
         return nil;
@@ -126,9 +126,10 @@ void startThread(const char *name, std::function<void()> run) {
     record(commands);
     const bool recorded = vkEndCommandBuffer(commands) == VK_SUCCESS;
     const adreno::SurfaceUse surface = {memory->_allocation.memory, true};
-    std::lock_guard lock(_queueLock);
-    const uint64_t value = recorded ? adreno::submit(_gpu, _queue, {&commands, 1}, {&surface, memory->_surface ? 1u : 0u}, {}, {}) : 0;
-    const bool done = value && adreno::wait(_gpu, _queue, value, UINT64_MAX) && adreno::newestFault(_queue) != value;
+    const bool done = _transfers.run(recorded, [&] { return adreno::makeQueue(_gpu); }, [&](adreno::Queue *queue) {
+        const uint64_t value = adreno::submit(_gpu, queue, {&commands, 1}, {&surface, memory->_surface ? 1u : 0u}, {}, {});
+        return value && adreno::wait(_gpu, queue, value, UINT64_MAX) && adreno::newestFault(queue) != value;
+    });
     adreno::recycle(_gpu, commands);
     return done;
 }

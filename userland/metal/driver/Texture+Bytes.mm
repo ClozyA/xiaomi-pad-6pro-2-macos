@@ -73,22 +73,24 @@
     }
     // The GPU's own layout: it moves the texels.
     const NSUInteger imageBytes = rowBytes * rows;
-    AdrenoBuffer *staging = [[AdrenoBuffer alloc] initWithDevice:_device
-                                                          length:imageBytes * region.size.depth
-                                                         options:MTLResourceStorageModeShared];
-    if (!staging) return;
+    // Keep the buffer alive for the entire row walk through its raw pointer, including after the GPU has finished.
+    __attribute__((objc_precise_lifetime)) AdrenoBuffer *staging =
+        [[AdrenoBuffer alloc] initWithDevice:_device length:imageBytes * region.size.depth options:MTLResourceStorageModeShared];
+    auto *base = static_cast<char *>(staging.contents);
+    if (!base) return logRefusal(@"no staging buffer for a texture transfer");
     auto forEachRow = [&](auto &&move) {
         for (NSUInteger z = 0; z < region.size.depth; z++)
             for (NSUInteger y = 0; y < rows; y++)
-                move(static_cast<char *>(staging.contents) + z * imageBytes + y * rowBytes, bytes + z * bytesPerImage + y * bytesPerRow);
+                move(base + z * imageBytes + y * rowBytes, bytes + z * bytesPerImage + y * bytesPerRow);
     };
     if (toTexture) forEachRow([&](char *texel, const char *line) { memcpy(texel, line, rowBytes); });
     const VkBufferImageCopy part = {.imageSubresource = layers, .imageOffset = offset, .imageExtent = extent};
     const VkImage image = _image;
-    [_device run:[&](VkCommandBuffer commands) {
+    const bool done = [_device run:[&](VkCommandBuffer commands) {
         if (toTexture) adreno::copy(commands, staging->_address, image, part);
         else adreno::copy(commands, image, staging->_address, part);
     } on:_memory];
+    if (!done) return logRefusal(@"GPU texture transfer failed");
     if (!toTexture) forEachRow([&](const char *texel, char *line) { memcpy(line, texel, rowBytes); });
 }
 

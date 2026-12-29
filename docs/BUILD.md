@@ -39,7 +39,16 @@ cd source
 python3 scripts/build-installer.py --pack pack/0.1.5 --edk2 UniXNU/out/feeds/mu_basecore-8f10084c installer.img
 ```
 
-它下载 `installer/inputs.toml` 里固定的文件并核对 SHA-256：Linux 内核、设备树和固件来自 [小米平板 6 Pro 的 Ubuntu 项目](https://github.com/yzddmr6/xiaomipad-6pro-mainline)的 `installer.img`，Python、OpenSSL 和 Wi‑Fi 工具来自 Ubuntu，界面用 LVGL。得到 `installer.img` 和 `installer.json`，两个文件一起放进 Release，平板上的“检查更新”找的就是它们。Release 的标签就是版本号，正文写更新了什么：MiPadTools 按标签判断有没有新版本，把正文当更新说明显示。`--changes "一两句话"` 写进 `installer.json`，显示在更新页上。
+**开发时不用第二步。** 有一份以前做好的 `installer.img` 时，在做 `pack` 的那台 Mac 上就能拼出新的，不下载、不编译，镜像也不用离开 Mac：
+
+```sh
+python3 scripts/build-installer.py --pack pack/0.1.5 --linux-of 以前的/installer.img installer.img
+fastboot boot installer.img
+```
+
+Linux、触屏界面和选择页取自以前的镜像，安装程序自己的 Python 文件取自本仓库。触屏界面、选择页或 `installer/inputs.toml` 改过以后它会停下，那时要按下面的办法重新做一次（以前的镜像是 0.1.9 或更早的，里面没有记录，只会提醒）。
+
+在 Linux 上从头做时，它下载 `installer/inputs.toml` 里固定的文件并核对 SHA-256：Linux 内核、设备树和固件来自 [小米平板 6 Pro 的 Ubuntu 项目](https://github.com/yzddmr6/xiaomipad-6pro-mainline)的 `installer.img`，Python、OpenSSL 和 Wi‑Fi 工具来自 Ubuntu，界面用 LVGL。得到 `installer.img` 和 `installer.json`，两个文件一起放进 Release，平板上的“检查更新”找的就是它们。Release 的标签就是版本号，正文写更新了什么：MiPadTools 按标签判断有没有新版本，把正文当更新说明显示。`--changes "一两句话"` 写进 `installer.json`，显示在更新页上。
 
 各部分在哪里：
 

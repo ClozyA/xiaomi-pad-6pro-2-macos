@@ -15,6 +15,7 @@ PROGRAMS = {
     'submission': ['submission.cpp'],
     'completion': ['completion.cpp'],
     'submission batch': ['submission_batch.cpp'],
+    'batch surfaces': ['batch_surfaces.cpp'],
     'surface usage': ['surface_usage.cpp'],
     'hazards': ['hazards.cpp'],
     'retirement': ['retirement.cpp'],

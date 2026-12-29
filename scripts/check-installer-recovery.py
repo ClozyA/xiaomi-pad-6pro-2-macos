@@ -155,6 +155,55 @@ class Recovery(unittest.TestCase):
             self.assertEqual(target._state()['mode'], 'install')
         self.assertEqual(self.i.unfinished(), 0)
 
+    def test_exact_reads(self):
+        with patch.object(os, 'pread', return_value=PLAIN) as read:
+            self.assertEqual(system.read_all(7, 0, 11), b'')
+            read.assert_not_called()
+            self.assertIs(system.read_all(7, SIZE, 11), PLAIN)
+            read.assert_called_once_with(7, SIZE, 11)
+        with patch.object(os, 'pread', side_effect=[b'ab', b'c', b'de']) as read:
+            result = system.read_all(7, 5, 11)
+            self.assertIsInstance(result, bytes)
+            self.assertEqual(result, b'abcde')
+            self.assertEqual([c.args for c in read.call_args_list], [(7, 5, 11), (7, 3, 13), (7, 2, 14)])
+        for fragments in ([b''], [b'ab', b'']):
+            with patch.object(os, 'pread', side_effect=fragments), self.assertRaisesRegex(Refused, 'ends too early'):
+                system.read_all(7, 5, 11)
+
+    def test_short_writes(self):
+        with patch.object(os, 'pwrite', side_effect=[2, 1, 2]) as write:
+            system.write_all(7, b'abcde', 11)
+            self.assertEqual([c.args for c in write.call_args_list],
+                             [(7, b'abcde', 11), (7, b'cde', 13), (7, b'de', 14)])
+
+    def test_stalled_write_recovery(self):
+        self.readback_fixture()
+        self.damage = None
+        pwrite = os.pwrite
+        for prefix in (0, 17):
+            offsets = []
+
+            def stall(fd, data, at):
+                if not WINDOW['offset'] <= at < WINDOW['offset'] + SIZE:
+                    return pwrite(fd, data, at)
+                offsets.append(at)
+                if prefix and len(offsets) == 1:
+                    return pwrite(fd, data[:prefix], at)
+                self.assertEqual(len(offsets), 2 if prefix else 1, 'retried a stalled write')
+                return 0
+
+            with patch.object(os, 'pwrite', stall), self.assertRaisesRegex(Refused, 'no progress'):
+                self.i.go_on()
+            self.assertEqual(offsets, [WINDOW['offset'] + n for n in ([0, prefix] if prefix else [0])])
+            self.assertEqual(self.events, [])
+            with self.open() as target:
+                self.assertEqual(target.manifest(), bytes(B))
+                self.assertEqual(target._state()['mode'], 'install')
+        self.i.go_on()
+        self.assertEqual(self.events, ['check', 'verified', 'finish'])
+        with self.open() as target:
+            self.assertTrue(target.is_there())
+
     def test_first_install(self):
         self.present.macos = None
         with self.open() as target:

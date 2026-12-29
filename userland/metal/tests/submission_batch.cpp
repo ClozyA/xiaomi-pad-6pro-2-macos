@@ -4,6 +4,7 @@
 #include <cassert>
 #include <memory>
 
+struct Use { int surface; bool written; };
 struct Segment {
     int commands;
     std::vector<int> waits, signals;
@@ -17,10 +18,10 @@ struct Retirement {
 };
 
 int main() {
-    SubmissionBatch<int, int, int, Work> batch;
+    SubmissionBatch<int, Use, int, Work> batch;
     Retirement retirement;
     auto capacity = [&] {
-        return std::array{batch.commands.capacity(), batch.surfaces.capacity(),
+        return std::array{batch.commands.capacity(), batch.surfaces.uses().capacity(),
                           batch.waits.capacity(), batch.signals.capacity()};
     };
     std::vector<int> signalled;
@@ -28,21 +29,21 @@ int main() {
         if (refused) batch.signalOnRefusal([&](int point) { signalled.push_back(point); });
         const auto before = capacity();
         batch.retire(retirement);
-        assert(batch.commands.empty() && batch.surfaces.empty() && batch.finished.empty());
+        assert(batch.commands.empty() && batch.surfaces.uses().empty() && batch.finished.empty());
         assert(batch.waits.empty() && batch.signals.empty() && capacity() == before);
     };
     for (int i = 1; i <= 128; ++i) {
         const bool refused = i % 2 == 0;
         Segment wait{i, {i, i + 1}, {}}, signal{i + 1, {}, {i + 2, i + 3}};
         assert(!batch.splitBefore(wait));
-        batch.surfaces.push_back(i);
+        batch.surfaces.add({i, false});
         assert(!batch.append(wait, false));
         assert(batch.splitBefore(wait) && !batch.splitBefore(signal));
         assert(batch.append(signal, false));
         batch.finished.push_back(std::make_unique<int>(refused ? -i : i));
         const auto *owner = batch.finished.front().get();
         assert((batch.commands == std::vector<int>{i, i + 1}));
-        assert(batch.surfaces == std::vector<int>{i});
+        assert(batch.surfaces.uses().size() == 1 && batch.surfaces.uses()[0].surface == i);
         assert(batch.waits == wait.waits && batch.signals == signal.signals);
         flush(refused);
         assert(signalled == (refused ? signal.signals : std::vector<int>{}));

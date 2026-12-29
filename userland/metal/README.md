@@ -43,9 +43,11 @@ python3 scripts/build-turnip-metal.py WORK
 
 `LIUQIN_TURNIP_METAL=WORK/TurnipMetal.bundle` in the environment of `scripts/package.sh` puts the result into the image, in `/Library/GPUBundles` beside the `m2v` plug-in. The kernel names the one macOS loads.
 
+Each submission batch lists surfaces in first-use order across hazards and both recording and queue residency sets. A later write upgrades an earlier read. Up to 16 distinct surfaces use a linear scan. The 17th creates a handle-to-position index that is discarded at retirement while the vector retains its capacity. Host tests compare batches of up to 1024 surfaces against a linear reference. Device timing is pending.
+
 ## Tests
 
-- `scripts/check-metal-driver.py`: submission packing, FIFO reclamation, event-split batch reuse, waits between encoders, the end of command buffers, events, the first use and retry of the private texture transfer queue, pipeline variants, the conformance program's own parts.
+- `scripts/check-metal-driver.py`: submission packing, FIFO reclamation, event-split batch reuse, surface deduplication, waits between encoders, the end of command buffers, events, the first use and retry of the private texture transfer queue, pipeline variants, the conformance program's own parts.
 - `tests/backend/run.py` (`METAL_MESA_SOURCE`, a Mesa checkout, and `OUT`): the backend against a kernel in memory, and the turning shader, whose every pixel is compared in the three frame formats.
 - `tests/compiler/check_libraries.py`, on the Mac that built the driver: compiles every function of Metal libraries for the tablet's GPU. Of the 25,570 vertex, fragment and compute functions in macOS 27.3's libraries (`26C5035r`) 21,423 compile, all 33 of SkyLight's among them. The rest want tiles, ray tracing, instructions of newer Apple GPUs, or something the compiler service puts in before. For the libraries of macOS 26.5 the Adreno 830 gives the same answers but for 16 functions that build ray tracing structures. One function (`MIBox_Transpose` of MPSImage) fails Mesa's own check of its registers, on both GPUs.
 - `tests/function_stage.cpp` runs in the Metal driver checks. Pipelines on the same device using the very same function variant can share its loaded shader and constant samplers until the last pipeline releases them. Failed loads can be retried.

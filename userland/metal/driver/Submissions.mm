@@ -4,7 +4,6 @@
 #include "Retirement.h"
 #include "SubmissionBatch.h"
 
-#include <algorithm>
 #include <mach/mach_time.h>
 
 namespace {
@@ -70,12 +69,10 @@ std::shared_ptr<Submissions> Submissions::make(AdrenoDevice *device) {
 Submissions::~Submissions() { _state->retirement->stop(); }
 
 // Each surface once.
-void Submissions::nameSurfaces(Recording &recording, std::vector<adreno::SurfaceUse> &uses) {
+void Submissions::nameSurfaces(Recording &recording, Batch &batch) {
     const auto name = [&](AdrenoMemory *memory, bool written) {
         if (!memory->_surface) return;
-        const auto known = std::ranges::find(uses, memory->_allocation.memory, &adreno::SurfaceUse::surface);
-        if (known == uses.end()) uses.push_back({memory->_allocation.memory, written});
-        else known->written |= written;
+        batch.surfaces.add({memory->_allocation.memory, written});
     };
     recording.hazards.forEach(name);
     const auto nameResident = [&](AdrenoMemory *memory) { name(memory, false); };
@@ -89,7 +86,7 @@ NSError *Submissions::submit(Batch &batch, uint64_t start) {
     State &state = *_state;
     adreno::Device *gpu = state.device->_gpu;
     const uint64_t first = state.submitted + 1;
-    const uint64_t value = adreno::submit(gpu, state.queue, batch.commands, batch.surfaces, batch.waits, batch.signals);
+    const uint64_t value = adreno::submit(gpu, state.queue, batch.commands, batch.surfaces.uses(), batch.waits, batch.signals);
     NSError *refusal = nil;
     if (!value) {
         refusal = adreno::lost(gpu) ? gpuIsGone() : commandBufferError(MTLCommandBufferErrorNotPermitted, @"The GPU did not take the work");
@@ -143,7 +140,7 @@ void Submissions::submit(const id<AdrenoWork> __unsafe_unretained *works, NSUInt
                 if (p) submitPart();
                 else submit(batch, start);
             }
-            if (named != recording) nameSurfaces(*recording, batch.surfaces);
+            if (named != recording) nameSurfaces(*recording, batch);
             named = recording;
             const bool splitAfter = batch.append(*segment, failure != nil);
             const bool last = p + 1 == parts.size();

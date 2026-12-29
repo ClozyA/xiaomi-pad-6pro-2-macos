@@ -25,11 +25,18 @@ def write_all(fd, data, at):
     view = memoryview(data)
     while view:
         done = os.pwrite(fd, view, at)
+        need(done > 0, 'partition write made no progress')
         view, at = view[done:], at + done
 
 
 def read_all(fd, count, at):
-    out = bytearray()
+    if count <= 0:
+        return b''
+    first = os.pread(fd, count, at)
+    if len(first) == count:
+        return first
+    need(first, 'the partition ends too early')
+    out = bytearray(first)
     while len(out) < count:
         data = os.pread(fd, count - len(out), at + len(out))
         need(data, 'the partition ends too early')

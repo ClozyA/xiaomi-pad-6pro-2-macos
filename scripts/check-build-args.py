@@ -1,6 +1,8 @@
 """Check release and debug kernel defaults without running the macOS build."""
 
 import re
+import shutil
+import subprocess
 import tomllib
 from pathlib import Path
 
@@ -21,6 +23,55 @@ def body(script, name):
     if not match:
         raise SystemExit(f"Cannot locate {name}()")
     return re.sub(r"(?m)[ \t]*#.*$", "", match[1].replace("\\\n", ""))
+
+
+def check_debug_args(boot, pack):
+    # Run only the argument selection and package calls. No image or build tools are needed.
+    selection = boot[boot.index("  local arg has_usb="):]
+    selection = selection[:selection.index("\n", selection.index("  package "))]
+    release, = re.findall(r"(?m)^  package .+$", pack)
+    if release.strip() != 'package "$P/seed/seed.dbr" 0000000000000002':
+        raise SystemExit("pack(): unexpected release arguments")
+
+    required = ('local arg has_usb=0 has_log=0', 'for arg in "$@"; do', 'case "$arg" in',
+                'usb=*) has_usb=1 ;;', 'exec-log=*) has_log=1 ;;',
+                '(( has_usb )) || set -- usb=4 "$@"', '(( has_log )) || set -- "$@" exec-log=1')
+    if not all(line in selection for line in required) or not selection.endswith(' "$@"'):
+        raise SystemExit("boot(): expected conditional debug defaults and argument forwarding")
+
+    bash = shutil.which("bash")
+    cases = [
+        ([], ["usb=4", "exec-log=1"]),
+        (["usb=1"], ["usb=1", "exec-log=1"]),
+        (["exec-log=0"], ["usb=4", "exec-log=0"]),
+        (["usb=1", "exec-log=0"], ["usb=1", "exec-log=0"]),
+        (["usb-host=1", "tag=two words", "no-exec-log=0"],
+         ["usb=4", "usb-host=1", "tag=two words", "no-exec-log=0", "exec-log=1"]),
+    ]
+    for args, expected in cases:
+        keys = {arg.partition("=")[0] for arg in args if "=" in arg}
+        actual = args.copy()
+        if "usb" not in keys:
+            actual.insert(0, "usb=4")
+        if "exec-log" not in keys:
+            actual.append("exec-log=1")
+        if actual != expected:
+            raise SystemExit(f"debug arguments: {actual} != {expected}")
+    if not bash:
+        print("SKIP: Bash unavailable, checked Python cases and shell source")
+        return
+
+    harness = r"""
+set -eu
+SEED=seed CHIP=/dev/null P=pack
+package() { shift 2; for arg in "$@"; do printf '%s\n' "$arg"; done; }
+"""
+    for code, args, expected in [(selection, a, e) for a, e in cases] + [(release, [], [])]:
+        script = harness + "run() {\n" + code + '\n}\nrun "$@"\n'
+        result = subprocess.run([bash, "-c", script, "test", *args], check=True, capture_output=True, text=True)
+        if result.stdout.splitlines() != expected:
+            raise SystemExit(f"package arguments for {args}: {result.stdout!r}, expected {expected}")
+    print("PASS: Bash debug overrides and release package call")
 
 
 def main():
@@ -49,11 +100,7 @@ def main():
         raise SystemExit("package(): kernel overrides no longer forwarded")
     if re.search(r'\b(?:vsync(?:-fixed)?|panel-hz|dpu(?:-scanout)?)=', pack + body(script, "package") + body(script, "boot")):
         raise SystemExit("build-mac.sh must inherit display defaults")
-    if not re.search(r"(?m)^[ \t]*package[ \t]+\S", pack):
-        raise SystemExit("pack(): missing package call")
-    boot = body(script, "boot")
-    if not re.search(r'(?m)^[ \t]*package[ \t]+.+[ \t]+usb=4[ \t]+exec-log=1[ \t]+"\$@"$', boot):
-        raise SystemExit('boot(): expected package ... usb=4 exec-log=1 "$@"')
+    check_debug_args(body(script, "boot"), pack)
     print("PASS: pack inherits usb=1; boot supplies overridable debug defaults")
 
 

@@ -187,7 +187,16 @@ boot() {
   [ -f "$SEED" ] || die "run the step account first"
   [ ! -e "$OUT/boot-$name.img" ] || die "first-start/boot-$name.img exists already; take another name"
   umask 077; [ -s "$CHIP" ] || openssl rand -hex 6 > "$CHIP"   # the tablet's own number, made once and then kept
-  package "$SEED" "$(tr -d '\n' < "$CHIP")" usb=4 exec-log=1 "$@"
+  local arg has_usb=0 has_log=0
+  for arg in "$@"; do
+    case "$arg" in
+      usb=*) has_usb=1 ;;
+      exec-log=*) has_log=1 ;;
+    esac
+  done
+  (( has_usb )) || set -- usb=4 "$@"
+  (( has_log )) || set -- "$@" exec-log=1
+  package "$SEED" "$(tr -d '\n' < "$CHIP")" "$@"
   mkdir -p "$OUT"; chmod 700 "$OUT"; cp "$WORK/boot/boot.img" "$OUT/boot-$name.img"
   echo "ready: $OUT/boot-$name.img"; echo "sha256: $(shasum -a 256 "$OUT/boot-$name.img" | cut -c1-64)"
 }

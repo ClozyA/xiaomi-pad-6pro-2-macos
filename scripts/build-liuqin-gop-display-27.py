@@ -1147,7 +1147,7 @@ sources = [
     KITS / 'ShengBattery.cpp',
     KITS / 'LiuqinStatus.cpp',
     KITS / 'LiuqinStatus.h',
-    KITS / 'SoftwareAesProbe.cpp',
+    KITS / 'SoftwareAesProbe.cpp', aes_src, aes_src.with_name('OriginalAESABI.h'),
     KITS / 'FairPlayIdentity.cpp', KITS / 'FairPlayIdentity.h',
     KITS / 'AudioProbe.cpp',
     KITS / 'ShengAudioService.cpp',

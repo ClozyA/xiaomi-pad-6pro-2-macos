@@ -96,7 +96,7 @@ enum {
 // for the scan-done event.
 enum { kScanTypeCached = 3 };
 // events
-enum { kEvPowerChanged = 1, kEvSsidChanged = 2, kEvBssidChanged = 3, kEvLinkChanged = 4, kEvAssocDone = 9, kEvScanDone = 10 };
+enum { kEvPowerChanged = 1, kEvSsidChanged = 2, kEvBssidChanged = 3, kEvLinkChanged = 4, kEvAssocDone = 9, kEvScanDone = 10, kEvDriverAvailable = 55 };
 // results of an association, as the framework numbers them
 enum { kAssocPending = 0, kAssocOk = 1, kAssocFailed = 2, kAssocTimeout = 9, kAssocBadKey = 21 };
 
@@ -120,6 +120,18 @@ struct bssid_changed_event {
 };
 static_assert(sizeof(bssid_changed_event) == 28 && __builtin_offsetof(bssid_changed_event, reason) == 0x18,
               "26C5035r bssid changed event");
+
+// 26C5035r APPLE80211_M_DRIVER_AVAILABLE (55), the fields airportd and CoreWiFi read; flags name what else is filled in, here nothing.
+// airportd counts the driver of an interface it finds at its own start as available. One that appears later is not until this event
+// (_initInterface), and until then every automatic join ends with "driver not available": 0.2.3 attached en0 after airportd had started
+// and joined nothing by itself for the whole session.
+struct driver_available_event {
+  uint32_t version, flags, available, event_id, reason, sub_reason, minor_reason;
+  char reason_text[0xf4 - 0x1c];
+  uint32_t trap_info;
+};
+static_assert(sizeof(driver_available_event) == 0xf8 && __builtin_offsetof(driver_available_event, available) == 8 &&
+              __builtin_offsetof(driver_available_event, reason_text) == 0x1c, "26C5035r driver available event");
 
 using channel = sheng_wifi_channel;
 struct channels_list { uint32_t version, count; channel list[401]; uint32_t unused; };           // 4824 bytes
@@ -203,6 +215,13 @@ void post_event(uint32_t code, const void *payload, size_t length) {
   msg.dv[1].data_length = static_cast<uint32_t>(length); msg.dv[1].data_ptr = const_cast<void *>(payload);
   const int error = sheng_kev_post(&msg);
   if (code != kEvScanDone || error) log(6, "wifi-net: event %u bytes %u -> %d", code, static_cast<unsigned>(length), error);
+}
+// The radio was switched. airportd does that once it knows the interface, so the event is not lost on it; said again it changes nothing.
+void post_power(bool on) {
+  post_event(kEvPowerChanged, nullptr, 0);
+  if (!on) return;
+  driver_available_event ev{}; ev.available = 1;
+  post_event(kEvDriverAvailable, &ev, sizeof ev);
 }
 // link state for the network configuration: the interface's flags and the stack's own link events
 void post_link(bool up) {
@@ -721,7 +740,7 @@ int apple80211(bool set, apple80211req &rq) {
   uint32_t *w = reinterpret_cast<uint32_t *>(out.raw);
   if (set) {
     switch (type) {
-    case kPower: { uint32_t in[6]; if (copy_in(rq, in, sizeof in)) return EFAULT; const bool next = in[2] != 0; gUserJoin = true; nw_wifi_status raw; nw_wifi_status_get(&raw); if (next == gPower && (!next || raw.state != NW_STA_OFF)) { log(6, "wifi-net: power set %u (unchanged, state %u)", in[2], raw.state); post_event(kEvPowerChanged, nullptr, 0); return 0; } gPower = next; log(6, "wifi-net: power set %u", in[2]); if (!gPower) disconnect_user(); nw_wifi_power(gPower); if (sheng_wifi_awdl_radio_power) sheng_wifi_awdl_radio_power(gPower ? 1 : 0); sheng_wifi_wake(); post_event(kEvPowerChanged, nullptr, 0); return 0; }
+    case kPower: { uint32_t in[6]; if (copy_in(rq, in, sizeof in)) return EFAULT; const bool next = in[2] != 0; gUserJoin = true; nw_wifi_status raw; nw_wifi_status_get(&raw); if (next == gPower && (!next || raw.state != NW_STA_OFF)) { log(6, "wifi-net: power set %u (unchanged, state %u)", in[2], raw.state); post_power(gPower); return 0; } gPower = next; log(6, "wifi-net: power set %u", in[2]); if (!gPower) disconnect_user(); nw_wifi_power(gPower); if (sheng_wifi_awdl_radio_power) sheng_wifi_awdl_radio_power(gPower ? 1 : 0); sheng_wifi_wake(); post_power(gPower); return 0; }
     case kScanReq: case kScanReqMultiple: {
       if (!gPower) return ENETDOWN;
       if (gLinkSuppressed) {

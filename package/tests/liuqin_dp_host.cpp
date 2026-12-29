@@ -177,7 +177,8 @@ struct Device {
     unsigned settleWaits = 0, badReads = 0, settleReads = 0;
     bool cancel = false, ids = true, badIndex = false, failHbr = false;
     bool frozen = false, lockFail = false, loseIrq = false, delayHpd = false;
-    bool noMonitor = false, unplugOnPulse = false;
+    bool noMonitor = false, unplugOnPulse = false, finalCopy = false;
+    unsigned panelWaits = 0, readyAt = 0, stopAt = 0;
     bool invalidWrite = false;
     Device() {
         for (unsigned i = 0; i < Count; ++i) stats[i] = 0;
@@ -296,7 +297,8 @@ struct Device {
     }
     bool identity() {return ids;}
     unsigned irq() const {return irqs;}
-    unsigned presented() const {return pauses + 1;}
+    unsigned copyCount() const {return finalCopy ? unsigned(pauses >= 3) : pauses + 1;}
+    bool panelReady() const {return panelWaits >= readyAt;}
     bool cancelled() const {return cancel;}
     void delay(unsigned us) {
         since += us;
@@ -312,6 +314,11 @@ struct Device {
     }
     void pause(unsigned ms) {
         delay(ms * 1000);
+        if (ms == 100) {
+            assert(!traffic && !mdpWrites && panelWaits < 200);
+            if (++panelWaits == stopAt) cancel = true;
+            return;
+        }
         if (noMonitor) {assert(ms == 500 && ++pauses <= 20); return;}
         if (delayHpd && !pauses) publish(Event, 0x41 | kHpd);
         if (++pauses == 2) ++irqs;
@@ -329,7 +336,7 @@ struct Screen {
     bool reserve(const Timing &t) {return !refuseFull || t.height == 720;}
     bool draw(Device &io, const Timing &, unsigned index) {
         assert(!draws || index != front);
-        generation = io.presented();
+        generation = io.copyCount();
         ++draws;
         return !io.cancelled();
     }
@@ -340,7 +347,9 @@ struct Fixture {
     Scan<Device> scan{bus};
     Screen desk;
     bool sawHigh = false;
-    void test(Mode m) {run(bus, link, scan, desk, m, sawHigh);}
+    void test(Mode m) {
+        if (waitForPanel(bus, m)) run(bus, link, scan, desk, m, sawHigh);
+    }
     void end() {
         assert(scan.stop());
         assert(link.end());
@@ -352,6 +361,30 @@ struct Fixture {
 };
 
 static void cases() {
+    for (unsigned ready : {0u, 42u, 200u}) {
+        Fixture f;
+        f.bus.readyAt = ready;
+        f.bus.finalCopy = true; // the GPU finishes after two idle polls
+        f.test(Mode::Mirror);
+        assert(f.bus.panelWaits == ready && sample(Stage) == unsigned(Phase::Mirror));
+        assert(sample(Frames) == 2 && f.desk.draws == 2 && f.desk.generation == 1);
+        f.end();
+    }
+    for (unsigned stop : {0u, 1u, 200u}) {
+        Fixture f;
+        f.bus.readyAt = stop ? stop : 201; // unplug/sleep wins even on the last poll
+        f.bus.stopAt = stop;
+        f.test(Mode::Mirror);
+        assert(f.bus.panelWaits == (stop ? stop : 200) && !f.bus.traffic && !f.bus.mdpWrites);
+        assert(!f.desk.draws && sample(Stage) == unsigned(Phase::Buffer));
+    }
+    for (auto m : {Mode::Aux, Mode::Pattern}) {
+        Fixture f;
+        f.bus.readyAt = 201;
+        f.test(m);
+        assert(!f.bus.panelWaits && f.bus.transfers);
+        f.end();
+    }
     for (auto m : {Mode::Off, Mode::Detect}) {
         Fixture f;
         f.test(m);

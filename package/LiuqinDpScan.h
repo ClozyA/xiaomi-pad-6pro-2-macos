@@ -7,6 +7,17 @@
 #include "LiuqinDpLink.h"
 
 namespace liuqin_dp {
+// The battery service starts before the display. An already plugged-in
+// dock can deliver its only HPD edge while IOSurface is still starting.
+// Wait without routing SBU or powering the PHY. No dependency for AUX/TPG.
+template<class Bus>
+bool waitForPanel(Bus &io, Mode mode) {
+    if (mode != Mode::Mirror) return !io.cancelled();
+    stage(Phase::Buffer);
+    for (unsigned i = 0; i < 200 && !io.cancelled() && !io.panelReady(); ++i) io.pause(100);
+    return !io.cancelled() && io.panelReady();
+}
+
 inline bool fits(unsigned long long pa, unsigned long long bytes) {
     return pa >= (1ull << 31) && pa < (1ull << 32) && !(pa & 63) &&
         bytes && bytes <= (1ull << 32) - pa;
@@ -252,9 +263,10 @@ void run(Bus &io, Link<Bus> &link, Scan<Bus> &scan, Desktop &desktop, Mode selec
             if (!link.settle()) {stage(Phase::Training); return;}
         }
         if (!copy) continue;
-        // Sample static desktops occasionally even if a compositor bypasses
-        // the legacy retirement diagnostic. A successful flip waits for vblank.
-        if (desktop.generation == io.presented() && ++idle < 15) continue;
+        // Retirement may run before the GPU updates GOP. Sample again on
+        // the transfer callback, even if the client then goes idle. This
+        // is a dirty hint, not proof of a successful copy or hardware latch.
+        if (desktop.generation == io.copyCount() && ++idle < 15) continue;
         idle = 0;
         const unsigned next = desktop.front ^ 1;
         if (!desktop.draw(io, t, next)) {stage(Phase::Buffer); return;}

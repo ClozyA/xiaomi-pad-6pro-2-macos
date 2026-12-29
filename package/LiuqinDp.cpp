@@ -16,7 +16,7 @@ bool liuqin_dp_usb_ready(void);
 bool liuqin_dp_usb_route(unsigned orientation, unsigned pin);
 bool liuqin_dp_identity(void);
 extern volatile uint32_t native_legacy_turned, native_legacy_panel_off;
-extern volatile uint32_t native_legacy_presented_generation;
+extern volatile uint32_t native_legacy_stage, native_legacy_transfer_calls;
 extern volatile int32_t native_backlight_stats[16];
 extern volatile uint32_t sheng_system_sleeping __attribute__((weak_import));
 }
@@ -83,7 +83,10 @@ struct Bus {
     }
     bool identity() const {return liuqin_dp_identity();}
     unsigned irq() const {return __atomic_load_n(&interrupts, __ATOMIC_ACQUIRE);}
-    unsigned presented() const {return native_legacy_presented_generation;}
+    unsigned copyCount() const {return __atomic_load_n(&native_legacy_transfer_calls, __ATOMIC_ACQUIRE);}
+    bool panelReady() const {
+        return __atomic_load_n(&native_legacy_stage, __ATOMIC_ACQUIRE) == 10 && native_legacy_turned;
+    }
     bool cancelled() const {
         return __atomic_load_n(&epoch, __ATOMIC_ACQUIRE) != generation || dark();
     }
@@ -144,7 +147,7 @@ struct Desktop {
     bool draw(Bus &io, const Timing &t, unsigned index) {
         auto &b = buffers[index];
         const unsigned words = t.width * t.height;
-        generation = native_legacy_presented_generation;
+        generation = io.copyCount();
         if (!mirror(t, panel.words, pitch, b.pixels, words, [&] {return io.cancelled();})) return false;
         for (unsigned i = 0; i < words; i += 16)
             __asm__ volatile("dc cvac, %0" :: "r"(b.pixels + i) : "memory");
@@ -168,6 +171,7 @@ bool session(unsigned generation, unsigned event, bool &sawHigh) {
     stage(Phase::Usb);
     for (unsigned i = 0; !liuqin_dp_usb_ready() && i < 200 && !io.cancelled(); ++i) io.pause(100);
     if (io.cancelled() || !liuqin_dp_usb_ready()) return true;
+    if (!waitForPanel(io, selection)) return true;
     stage(Phase::Clock);
     bool safe = true;
     if (io.open(selection == Mode::Mirror) && link.available() && !io.cancelled()) {

@@ -96,7 +96,7 @@
 | 优先级 | 证据 | 建议与验收 |
 | --- | --- | --- |
 | P1 | [移植记录工作流](../.github/workflows/porting-record.yml) 按基线检查变更。单独校验 13 个区域通过，对比 `main`（`cd07ff9`）失败 | 在 [porting.toml](../porting.toml) 补充下表 5 个区域的源码发现与主机证据，按实际 PR 基线复测，保留真机待验证标记 |
-| P1 | 仓库已有 **37 个** `scripts/check-*.py`，但 [TM512 构建工作流](../.github/workflows/build-tm512-installer.yml#L258-L280) 仅跑 `check-build-args.py` 与 `check-tm512.py` 两项 | 新增轻量 `ubuntu-latest` PR/push 回归工作流，按工具链依赖分组自动运行全部纯宿主 `check-*.py`（Linux 下启用 ASan/UBSan），守住后续合并 `upstream/main` 的回归风险 |
+| P1 | **已实现，远端 CI 尚未触发**。40 个 `scripts/check-*.py` 中，31 个只需本仓源码，其中 19 个支持 Windows MinGW | [宿主回归工作流](../.github/workflows/host-checks.yml) 在 PR、指定分支 push 和手动触发时，通过[统一入口](../scripts/run-host-checks.py)运行 Ubuntu 宿主检查。新增脚本未分类、重复分类或清单失效都会报错 |
 | P1 | [构建脚本](../scripts/build-installer.py#L221) 检查了镜像拼装，工作流仅核验暂存 `pack.json` 与 `installer.json` | 从最终 `installer.img` 独立解包，验证两份 DTB、启动菜单固件、实际启动参数、文件哈希与分区检查逻辑，并用替换单组件负例验证校验有效（参考 [tm512.py](../scripts/tm512.py#L167)） |
 | P2 | [build-mac.sh](../scripts/build-mac.sh#L40) 使用多个 `latest` 地址；[build-tm512-installer.yml](../.github/workflows/build-tm512-installer.yml) 每次从零编译 LLVM + Mesa（TurnipMetal）并安装 `tools/` | 固定工具版本与 SHA-256 摘要；按 `userland/metal/` + `scripts/build-turnip-metal.py` 哈希缓存 `TurnipMetal.bundle`，并按 OS/架构/锁文件缓存 `tools/`，大幅缩短重复出包耗时 |
 | P2 | [board.toml](../board.toml#L96) 仍保留 `debug=0x14e`，[patches/xnu-12377/series](../patches/xnu-12377/series) 保留多条 bring-up 诊断补丁（`latency-trace`、`exit-latency`、`unnest-trace`、`main-thread-profile`、`process-exit-log` 等） | 逐项核查这些补丁在 `diag != 1` 时是否零/近零热路径开销，确认正式包是否可精简调试参数 |
@@ -129,29 +129,37 @@
 
 ## 本地复测
 
-在仓库根目录使用 PowerShell 7、uv、Python 3.13 和 MinGW GCC/G++。以下 15 项在主机检查中通过（含 1,480 项温控检查、61,457 项 GPU 档位检查、5,000 次 HFI 投票与 319,323 项背光曲线检查）：
+在仓库根目录使用 PowerShell 7、uv 和 Python 3.13。Windows MinGW GCC/G++ 实测 19 项通过，跳过 12 项需要 Linux 工具链的检查和 9 项外部依赖检查。`--list` 仅校验清单并显示当前平台的选择及跳过原因。
 
 ```powershell
 $env:PYTHONUTF8 = '1'
-$env:CC = 'gcc'
-$env:CXX = 'g++'
-$env:Path = "$(Split-Path (Get-Command gcc -ErrorAction Stop).Source);$env:Path"
 $python = uv python find 3.13
-$checks = @(
-    'tm512', 'build-args', 'bootlog-period', 'input-boost', 'low-memory',
-    'sched-topology', 'power-mode', 'screen-off-policy', 'telemetry-sync',
-    'heat-limit', 'l3-sleep-power', 'gpu-feedback', 'gpu-levels', 'gpu-hfi',
-    'backlight-curve'
-)
-foreach ($name in $checks) {
-    & $python -B "scripts/check-$name.py"
-    if ($LASTEXITCODE -ne 0) { throw "检查失败 $name" }
-}
+& $python -B scripts/run-host-checks.py --list
+& $python -B scripts/run-host-checks.py
+if ($LASTEXITCODE -ne 0) { throw '宿主回归失败' }
 ```
 
-在同一会话中，使用已应用设备组件补丁的同级 UniXNU 工具目录复查移植记录（第二条命令在当前基线上预期失败，待补齐 `porting.toml` 后应通过）：
+Linux 使用同一入口。工作流在 `ubuntu-latest` 上安装 GCC、G++、Clang 与 Clang sanitizer 运行库，覆盖 6 项 Python 和 25 项 C/C++ 检查。入口通过临时 `CC`、`CXX` 包装脚本补齐 ASan/UBSan，直接调用 `cc`、`c++`、`clang` 或 `clang++` 的测试程序已有 sanitizer 参数。Metal 着色器另用 `clang++` 检查语法。启动菜单与启动画面不生成预览，无需 Pillow。
+
+以下名称省略 `check-` 和 `.py`，两端都跳过。
+
+| 检查 | 需要的额外环境 |
+| --- | --- |
+| `audio-storage` | macOS 的 xcrun、CoreFoundation、IOKit、CoreAudio |
+| `gpu-core` | UniXNU 的 ArmSmmu4K、AdrenoPM4 和 Adreno740 源码，C/C++23 |
+| `installer` | UniXNU RamBlock、clang++、libssl-dev、mtools、dosfstools、GNU cp |
+| `installer-vm` | AArch64 QEMU、UniXNU、安装镜像、UI、字体、dtc、zstd 和交叉编译工具 |
+| `liuqin` | 已准备的 uefi-sheng 覆盖层、生成的 DTB 和 fdtget |
+| `securetoken` | UniXNU AppleKeyStoreState 源码、clang++ 和 libssl-dev |
+| `start-stage` | AArch64 QEMU、clang、ld.lld、llvm-objcopy 和 dtc |
+| `wifi-awdl-host` | WifiAwdlCore.h 引用 Ath12kWifi 的 nw_abi.h |
+| `wifi-control` | Ath12kWifi 源码及兼容层、patch 和 clang |
+
+同级 UniXNU 工具需已应用设备组件补丁。独立复查移植记录时运行以下命令。
 
 ```powershell
 & $python -B ../UniXNU/scripts/porting-record.py check --device .
-& $python -B ../UniXNU/scripts/porting-record.py check --device . --base cd07ff9
+git diff --check
 ```
+
+第四批第一项的基线对比仍可用 `& $python -B ../UniXNU/scripts/porting-record.py check --device . --base cd07ff9` 单独复测。

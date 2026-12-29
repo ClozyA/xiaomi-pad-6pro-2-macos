@@ -20,11 +20,10 @@
 
 ### P1　回读失败后允许重取损坏的镜像段
 
-[System.write()](../installer/tablet/system.py#L81-L106) 会跳过进度记录（`STATE`）中已完成的镜像段；[System.check()](../installer/tablet/system.py#L157-L180) 在校验表或数据回读不符时抛出 `Refused`。但 [put_system()](../installer/tablet/setup.py#L492-L505) 在新写入后（`not there`）校验失败时直接向上抛出异常，已写入 `STATE` 的完成标记可能保留下来，导致重试时跳过损坏段。
+**已修复，主机回归通过，未在真机验证。** [System.check()](../installer/tablet/system.py) 在回读校验不符时清零 manifest，把段名和位置（`table` 或段内数据块起始字节偏移）写入 `STATE.failure` 并报错。只撤销该段的完成标记和断点，保留其他段的进度及安装或更新意图。
 
-主机局部模拟为镜像段预置完成标记后连续调用两次写入流程，两次均未重入该段写入函数（尚未模拟从实际介质损坏到重启的完整过程）。
-
-- **建议与验收**：校验失败时记录段名与失败位置，持久化失效进度并清理对应段断点。注入校验表损坏、数据块损坏和进度保存中断，验证下次仅重取出错段，完整回读通过后才提交 manifest；持续介质错误应停止并报错。
+- 新写入后校验失败即停止，续装时跳过仍标记为完成的段。已有匹配的 manifest 时，[安装器](../installer/tablet/setup.py) 最多自动重写一次。保存失效进度失败或再次校验失败均停止，只有完整回读通过后才提交 manifest。
+- [主机测试](../scripts/check-installer-recovery.py) 在双段镜像中注入校验表损坏、数据块损坏和进度保存中断，核对重开后的下载请求、续装进度、持续损坏时的重试次数及 manifest 状态。
 
 ### P1　收口 TM512 的上游更新入口与测试脚本不一致
 

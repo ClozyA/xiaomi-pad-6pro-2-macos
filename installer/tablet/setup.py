@@ -524,14 +524,14 @@ class Installer:
         return seed_data, number
 
     def put_system(self, target, work):
-        """Apple's system on the partition, read back. What is there already is only read."""
+        """Verify the whole system. Only an existing manifest gets one automatic repair."""
         there = target.is_there()
         if not there:
             target.write()
         work.next()
         try:
             target.check()
-        except Refused as error:
+        except system.ReadbackError as error:
             if not there:
                 raise
             print('the system on the partition is damaged:', error, flush=True)

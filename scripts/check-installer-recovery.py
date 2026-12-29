@@ -31,6 +31,9 @@ WINDOW = dict(name='OS', offset=system.MIB, size=len(PLAIN),
               table=dict(offset=2 * system.MIB, size=len(TABLE), sha256=hashlib.sha256(TABLE).hexdigest()),
               source=dict(kind='archive', start=0, size=len(PLAIN)))
 PACK = dict(image_bytes=3 * system.MIB, manifest_sha256=hashlib.sha256(MANIFEST).hexdigest(), windows=[WINDOW])
+SECOND = dict(WINDOW, name='SystemOS', offset=WINDOW['offset'] + SIZE,
+              table=dict(WINDOW['table'], offset=WINDOW['table']['offset'] + len(TABLE)),
+              source=dict(kind='raw', start=SIZE, size=SIZE))
 
 
 class Archive:
@@ -70,7 +73,7 @@ class Recovery(unittest.TestCase):
     def setUp(self):
         folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
         if os.name == 'nt':
-            # One small window, one reader. Windows file descriptors lack positional I/O.
+            # Each small window uses one reader. Windows file descriptors lack positional I/O.
             open_fd = os.open
 
             def binary_open(path, flags, *args, **kwargs):
@@ -118,7 +121,7 @@ class Recovery(unittest.TestCase):
                                                         side_effect=system.System.new_store))
 
     def open(self):
-        return closing(system.System(self.path, PACK))
+        return closing(system.System(self.path, self.i.pack.system))
 
     def store(self):
         with self.open() as target:
@@ -247,6 +250,121 @@ class Recovery(unittest.TestCase):
             target.write()
             self.assertEqual(target._state(), dict(intent, windows=['OS']))
             target.check()
+
+    def readback_fixture(self, existing=False):
+        self.i.pack.system = dict(PACK, windows=[WINDOW, SECOND])
+        setup.Work.return_value.at = 2
+        self.requests, self.events = [], []
+
+        def download(start, size, progress):
+            self.requests.append((start, size))
+            return io.BytesIO((PLAIN * 2)[start:start + size])
+
+        self.enterContext(patch.object(sys.modules[__name__], 'stream', download))
+        if existing:
+            with self.open() as target:
+                target.write()
+                target.check()
+                target.finish(MANIFEST)
+                # Stale progress must not suppress repair, even with an archive checkpoint.
+                target._keep(mode='update', windows=['OS', 'SystemOS'], window=dict(name='OS', at=B))
+            self.requests.clear()
+        else:
+            self.interrupt_install()
+
+        check, finish = FileSystem.check, FileSystem.finish
+
+        def verify(target):
+            self.events.append('check')
+            self.assertLessEqual(self.events.count('check'), 2, 'unbounded repair')
+            if self.damage is not None:
+                system.write_all(target.fd, b'!', self.damage)
+            check(target)
+            self.assertNotIn('failure', target._state())
+            self.events.append('verified')
+
+        def commit(target, manifest):
+            self.events.append('finish')
+            finish(target, manifest)
+
+        self.enterContext(patch.object(FileSystem, 'check', verify))
+        self.enterContext(patch.object(FileSystem, 'finish', commit))
+
+    def retry_damage(self, bad, good, position):
+        self.readback_fixture()
+        with self.open() as target:
+            intent = target._state()
+        self.damage = bad['table']['offset'] if position == 'table' else bad['offset'] + position + 7
+        with self.assertRaisesRegex(Refused, f'{bad["name"]}.*{position}'):
+            self.i.go_on()
+        self.assertEqual(self.events, ['check'])
+        self.assertEqual(self.requests, [(0, SIZE), (SIZE, SIZE)])
+        self.assertEqual(self.i.unfinished(), 0.5)
+        with self.open() as target:
+            self.assertEqual(target.manifest(), bytes(B))
+            self.assertEqual(target._state(), dict(intent, windows=[good['name']],
+                                                   failure=dict(name=bad['name'], position=position)))
+        self.damage = None
+        self.requests.clear()
+        self.i.go_on()
+        self.assertEqual(self.requests, [(bad['source']['start'], SIZE)])
+        self.assertEqual(self.events, ['check', 'check', 'verified', 'finish'])
+        with self.open() as target:
+            self.assertTrue(target.is_there())
+            self.assertEqual(target._state(), {})
+
+    def test_table_retry(self):
+        self.retry_damage(SECOND, WINDOW, 'table')
+
+    def test_block_retry(self):
+        self.retry_damage(WINDOW, SECOND, B)
+
+    def test_persistent_damage_on_resume(self):
+        self.readback_fixture()
+        self.damage = SECOND['table']['offset']
+        for attempt in (1, 2):
+            with self.assertRaisesRegex(Refused, 'SystemOS.*table'):
+                self.i.go_on()
+            self.assertEqual(self.events, ['check'] * attempt)
+            with self.open() as target:
+                self.assertEqual(target.manifest(), bytes(B))
+                self.assertEqual(target._state()['windows'], ['OS'])
+        self.assertEqual(self.requests, [(0, SIZE), (SIZE, SIZE), (SIZE, SIZE)])
+
+    def test_invalidation_io_error(self):
+        self.readback_fixture(existing=True)
+        self.damage = WINDOW['offset']
+        with patch.object(FileSystem, '_keep', side_effect=OSError('STATE interrupted')), \
+                self.assertRaisesRegex(OSError, 'STATE interrupted'):
+            self.i.do_update()
+        self.assertEqual(self.events, ['check'])
+        self.assertEqual(self.requests, [])
+        with self.open() as target:
+            self.assertEqual(target.manifest(), bytes(B))
+
+    def test_existing_manifest_repair(self):
+        self.readback_fixture(existing=True)
+        with self.open() as target:
+            system.write_all(target.fd, b'!', WINDOW['offset'])
+        self.damage = None
+        self.i.do_update()
+        self.assertEqual(self.requests, [(0, SIZE)])
+        self.assertEqual(self.events, ['check', 'check', 'verified', 'finish'])
+        with self.open() as target:
+            self.assertTrue(target.is_there())
+            self.assertEqual(target._state(), {})
+
+    def test_existing_manifest_persistent_damage(self):
+        self.readback_fixture(existing=True)
+        self.damage = WINDOW['offset']
+        with self.assertRaisesRegex(Refused, 'OS.*at 0'):
+            self.i.do_update()
+        self.assertEqual(self.requests, [(0, SIZE)])
+        self.assertEqual(self.events, ['check', 'check'])
+        with self.open() as target:
+            self.assertEqual(target.manifest(), bytes(B))
+            self.assertEqual(target._state(), dict(system=PACK['manifest_sha256'], mode='update',
+                                                   windows=['SystemOS'], failure=dict(name='OS', position=0)))
 
 
 if __name__ == '__main__':

@@ -37,6 +37,10 @@ def read_all(fd, count, at):
     return bytes(out)
 
 
+class ReadbackError(Refused):
+    """A checksum mismatch whose recovery checkpoint has been saved."""
+
+
 class System:
     """PACK: what the installer knows of the system: windows with name, offset, size, table (its offset, size and SHA-256) and source."""
 
@@ -86,17 +90,22 @@ class System:
 
     # Writing.
 
+    def _clear_manifest(self):
+        write_all(self.fd, bytes(BLOCK), 0)
+        os.fsync(self.fd)
+
     def write(self):
         """Everything but the manifest."""
         windows = self.pack['windows']
         total = sum(w['source']['size'] for w in windows)
         state = self._state()
         done_windows, self.fetched = state.get('windows', []), 0
-        # Both kinds of checkpoint keep the intent. Only a partial window needs archive state.
-        checkpoint = {key: state[key] for key in ('mode', 'erase') if key in state}
+        # Keep recovery intent. A new checkpoint supersedes the old failure and archive position.
+        checkpoint = state.copy()
+        checkpoint.pop('window', None)
+        checkpoint.pop('failure', None)
         checkpoint['windows'] = done_windows
-        write_all(self.fd, bytes(BLOCK), 0)
-        os.fsync(self.fd)
+        self._clear_manifest()
         for window in windows:
             source = window['source']
             if window['name'] in done_windows:
@@ -165,6 +174,17 @@ class System:
         finally:
             stream.close()
 
+    def _invalidate(self, name, position):
+        # An existing manifest must stop being bootable even if saving STATE fails.
+        self._clear_manifest()
+        state = self._state()
+        state['windows'] = [item for item in state.get('windows', []) if item != name]
+        if (state.get('window') or {}).get('name') == name:
+            del state['window']
+        state['failure'] = dict(name=name, position=position)
+        self._keep(**state)
+        raise ReadbackError(f'{name} did not read back at {position}')
+
     def check(self):
         """Read everything back from the storage and compare it with the tables, whose own checksums are known."""
         os.fsync(self.fd)
@@ -177,14 +197,21 @@ class System:
         with ThreadPoolExecutor(6) as pool:
             for window in windows:
                 table = read_all(self.fd, window['table']['size'], window['table']['offset'])
-                need(hashlib.sha256(table).hexdigest() == window['table']['sha256'], f'the table of {window["name"]} did not read back')
+                if hashlib.sha256(table).hexdigest() != window['table']['sha256']:
+                    self._invalidate(window['name'], 'table')
 
                 def compare(at):
                     data = memoryview(read_all(self.fd, min(piece, window['size'] - at), window['offset'] + at))
                     hashes = b''.join(hashlib.sha256(data[i:i + BLOCK]).digest() for i in range(0, len(data), BLOCK))
-                    need(hashes == table[at // BLOCK * 32:at // BLOCK * 32 + len(hashes)], f'{window["name"]} did not read back from the storage')
-                    return len(data)
-                for count in pool.map(compare, range(0, window['size'], piece)):
+                    expected = table[at // BLOCK * 32:at // BLOCK * 32 + len(hashes)]
+                    if hashes != expected:
+                        for i in range(0, len(hashes), 32):
+                            if hashes[i:i + 32] != expected[i:i + 32]:
+                                return 0, at + i // 32 * BLOCK
+                    return len(data), None
+                for count, mismatch in pool.map(compare, range(0, window['size'], piece)):
+                    if mismatch is not None:
+                        self._invalidate(window['name'], mismatch)
                     done += count
                     self.report('check', done, total)
 

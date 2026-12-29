@@ -41,23 +41,23 @@ static uint64_t unanswered(uint64_t up, uint64_t lit, uint64_t answered, uint64_
     check(times <= 1, "asked for once");
     return asked;
 }
-// A sleep that ends at 1000, then a frame every `every` (0: none). The screen is locked at `lock` (0: never). When the panel is lit, and whether
-// the frame it shows then was drawn after the lock.
-static uint64_t woken(struct lid_backlight_lock *s, uint64_t base, uint64_t lock, unsigned every, bool *exposed) {
-    uint32_t frames = 0, at_wake = 0, at_lock = 0;
+// The screen is unlocked and the system told to sleep at `base`; it wakes `wake` later (awake time) and draws a frame every 8. The kernel is told of
+// the lock `told` after the start (0: never), and the lock screen is up `up` after it. When the panel is lit after the wake, and whether it shows
+// the desktop then.
+static uint64_t woken(struct lid_backlight_lock *s, uint64_t base, uint64_t wake, uint64_t told, uint64_t up, bool *exposed) {
+    uint32_t frames = 0, at_wake = 0;
     lid_backlight_slept(s, base);
-    for (uint64_t t = base + 1;; ++t) {
-        const uint64_t ms = t - base;
-        if (lock && ms == lock) {lid_backlight_session(s, true, true, frames, t); at_lock = frames;}
-        if (ms == 1000) {lid_backlight_woke(s, t); at_wake = frames;}
-        if (ms < 1000) continue;
-        if (every && ms % every == 0) ++frames;
-        if (ms % 20 || !lid_backlight_wake_ready(true, at_wake, frames, ms - 1000) || !lid_backlight_lock_ready(s, true, frames, t)) continue;
-        *exposed = !s->locked || (every && frames == at_lock);
-        return ms - 1000;
+    for (uint64_t ms = 1;; ++ms) {
+        if (told && ms == told) lid_backlight_session(s, true, true, base + ms);
+        if (ms == wake) {lid_backlight_woke(s, base + ms); at_wake = frames;}
+        if (ms < wake) continue;
+        frames += ms % 8 == 0;
+        if (ms % 20 || !lid_backlight_wake_ready(true, at_wake, frames, ms - wake) || !lid_backlight_lock_ready(s, base + ms)) continue;
+        *exposed = ms < up;
+        return ms - wake;
     }
 }
-static void unlocked(struct lid_backlight_lock *s, uint64_t t) {lid_backlight_session(s, true, false, 0, t);}
+static void unlocked(struct lid_backlight_lock *s, uint64_t t) {lid_backlight_session(s, true, false, t);}
 int main(void) {
     unsigned usable = 0;
     for (uint32_t pin = 0; pin < 400; ++pin) {
@@ -113,24 +113,25 @@ int main(void) {
     check(!lid_backlight_relit(0, 2047, true, true), "a wake that waits for the display is left alone");
     struct lid_backlight_lock lock = LID_BACKLIGHT_LOCK_INIT;
     bool exposed = false;
-    check(woken(&lock, 0, 0, 8, &exposed) <= 40, "the login page waits for its frames only");
+    check(woken(&lock, 0, 500, 0, 0, &exposed) <= 40, "the login page waits for its frames only");
     uint64_t t = 100000;
-    for (unsigned every = 8; every < 200; every += 7)
-        for (uint64_t at = 100; at < 3500; at += 60, t += 30000) {
-            unlocked(&lock, t);
-            const uint64_t lit = woken(&lock, t, at, every, &exposed), least = at > 1000 ? at - 1000 : 0;
-            check(!exposed, "the desktop is not shown before the lock");
-            check(lit >= least && lit <= least + 2 * every + 40, "and the lock screen is not kept back");
+    for (uint64_t told = 60; told <= 4000; told += 985)   // measured: raised at 60 or told when it is built, up after 4106 at most
+        for (uint64_t wake = 100; wake < 9000; wake += 70, t += 30000) {
+            unlocked(&lock, t - 20000);
+            const uint64_t lit = woken(&lock, t, wake, told, 4300, &exposed);
+            check(!exposed, "the desktop is not shown before the lock screen");
+            check(wake + lit <= (wake + 40 > 4720 ? wake + 40 : 4720), "and the lock screen is not kept back");
         }
-    unlocked(&lock, t);
-    check(woken(&lock, t, 1300, 0, &exposed) <= 1520, "a lock that draws nothing new is shown all the same");
-    t += 30000; unlocked(&lock, t);
-    check(woken(&lock, t, 0, 8, &exposed) == LID_BACKLIGHT_LOCK_TIMEOUT_MS, "no lock at all: the panel comes back in the end");
-    check(woken(&lock, t + 5000, 0, 8, &exposed) == LID_BACKLIGHT_LOCK_TIMEOUT_MS, "a short time awake says nothing about the setting");
+    check(woken(&lock, t, 300, 0, 0, &exposed) <= 40, "locked before the sleep: at once");
+    t += 30000; lid_backlight_session(&lock, true, false, t); lid_backlight_session(&lock, true, true, t + 20000);
+    check(!lid_backlight_lock_built(&lock, t + 22000) && lid_backlight_lock_built(&lock, t + 24700), "locked by a dark display alone");
+    t += 60000; unlocked(&lock, t - 20000);
+    check(woken(&lock, t, 1000, 0, 0, &exposed) <= 3740, "no lock at all: the panel comes back in the end");
+    check(woken(&lock, t + 5000, 1000, 0, 0, &exposed) > 3000, "a short time awake says nothing about the setting");
     t += 60000;
-    check(woken(&lock, t, 0, 8, &exposed) <= 40, "somebody without a password after a sleep waits once");
-    lid_backlight_session(&lock, true, true, 0, t + 5000); unlocked(&lock, t + 9000);
-    check(woken(&lock, t + 60000, 1500, 8, &exposed) >= 500 && !exposed, "until the screen is locked again");
+    check(woken(&lock, t, 1000, 0, 0, &exposed) <= 40, "somebody without a password after a sleep waits once");
+    lid_backlight_session(&lock, true, true, t + 20000); unlocked(&lock, t + 30000);
+    check(woken(&lock, t + 60000, 1000, 60, 4300, &exposed) > 3000 && !exposed, "until the screen is locked again");
     printf("sleep: PASS (%u checks)\n", checks);
     return 0;
 }

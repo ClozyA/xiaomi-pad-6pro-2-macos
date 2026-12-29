@@ -128,7 +128,7 @@ uint64_t nowMs() {uint64_t ns = 0; absolutetime_to_nanoseconds(mach_absolute_tim
 bool isTrue(OSDictionary *d, const char *key) {return d->getObject(key) == kOSBooleanTrue;}
 IOReturn sessionChanged(void *, void *, UInt32, IOService *, void *, vm_size_t) {
     OSObject *property = IORegistryEntry::getRegistryRoot()->copyProperty("IOConsoleUsers");
-    bool signedIn = false, locked = false, counted = false;
+    bool signedIn = false, locked = false;
     if (OSArray *users = OSDynamicCast(OSArray, property))
         for (unsigned i = 0; i < users->getCount(); ++i) {
             OSDictionary *user = OSDynamicCast(OSDictionary, users->getObject(i));
@@ -137,10 +137,9 @@ IOReturn sessionChanged(void *, void *, UInt32, IOService *, void *, vm_size_t) 
             locked = isTrue(user, "CGSSessionScreenIsLocked");
         }
     if (property) property->release();
-    const uint32_t frames = shownFrames(counted);
     IOSimpleLockLock(gLockLock);
     const bool change = gLock.signed_in != signedIn || gLock.locked != (signedIn && locked);
-    lid_backlight_session(&gLock, signedIn, locked, frames, nowMs());
+    lid_backlight_session(&gLock, signedIn, locked, nowMs());
     IOSimpleLockUnlock(gLockLock);
     if (change && gLockLogged < 64) {
         ++gLockLogged;
@@ -148,15 +147,21 @@ IOReturn sessionChanged(void *, void *, UInt32, IOService *, void *, vm_size_t) 
     }
     return kIOReturnSuccess;
 }
-bool lockReady(bool counted, uint32_t frames, const char *&why) {
+lid_backlight_lock lockNow() {
     IOSimpleLockLock(gLockLock);
     const lid_backlight_lock s = gLock;
     IOSimpleLockUnlock(gLockLock);
-    why = !s.signed_in ? "nobody signed in" : s.locked ? (s.at_ms <= s.wake_ms ? "locked before the wake" : "locked after the wake") : "not locked";
-    return lid_backlight_lock_ready(&s, counted, frames, nowMs());
+    return s;
 }
+bool lockReady(const char *&why) {
+    const lid_backlight_lock s = lockNow();
+    why = !s.signed_in ? "nobody signed in" : s.locked ? "locked" : s.wanted ? "not locked" : "no lock wanted";
+    return lid_backlight_lock_ready(&s, nowMs());
+}
+bool lockBuilt() {const lid_backlight_lock s = lockNow(); return lid_backlight_lock_built(&s, nowMs());}
 #else
-bool lockReady(bool, uint32_t, const char *&why) {why = "no lock looked for"; return true;}
+bool lockReady(const char *&why) {why = "no lock looked for"; return true;}
+bool lockBuilt() {return true;}
 #endif
 
 bool mapWindow(Window &w, uint64_t base, uint64_t size) {
@@ -331,10 +336,13 @@ class ShengBacklight : public IOService {
             }
             const bool relit = lid_backlight_relit(self->asked, goal, __atomic_load_n(&gSystemAsleep, __ATOMIC_ACQUIRE) != 0,
                                                    __atomic_load_n(&gWaking, __ATOMIC_ACQUIRE) != 0);
+            // The display went dark by itself, without a sleep of the system, and comes back before the lock screen is there.
+            const bool early = !relit && self->asked == 0 && goal != 0 && !__atomic_load_n(&gSystemAsleep, __ATOMIC_ACQUIRE) && !lockBuilt();
+            if (early) __atomic_store_n(&gSystemAsleep, 1u, __ATOMIC_RELEASE);
             self->asked = goal;
             self->beginFade(goal, (uint32_t)request & 0xffff);
-            if (relit) {
-                IOLog("liuqin backlight: the sleep was taken back, panel waits for the display\n");
+            if (relit || early) {
+                IOLog("liuqin backlight: %s, panel waits for the display\n", early ? "light before the lock screen" : "the sleep was taken back");
                 waitForDisplay();
             }
         }
@@ -361,7 +369,7 @@ class ShengBacklight : public IOService {
             absolutetime_to_nanoseconds(now() - gWakeAt, &ns);
             const uint64_t ms = ns / NSEC_PER_MSEC;
             const char *lock = "";
-            if (!lid_backlight_wake_ready(counted, gWakeFrames, frames, ms) || !lockReady(counted, frames, lock)) {sender->setTimeoutMS(20); return;}
+            if (!lid_backlight_wake_ready(counted, gWakeFrames, frames, ms) || !lockReady(lock)) {sender->setTimeoutMS(20); return;}
             __atomic_store_n(&gWaking, 0u, __ATOMIC_RELEASE);
             __atomic_store_n(&gSystemAsleep, 0u, __ATOMIC_RELEASE);
             IOLog("sheng backlight: panel back to its level %llu ms after the wake, %u frames shown%s, %s\n", ms, frames - gWakeFrames,

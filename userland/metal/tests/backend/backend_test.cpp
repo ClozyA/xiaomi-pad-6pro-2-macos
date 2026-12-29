@@ -17,6 +17,7 @@
 
 #include <mach/mach_time.h>
 #include "darwin/backend/adreno.h"
+#include "darwin/backend/device.h"
 #include "tu_util.h"
 #define SURFACE_COMPRESSION 1                          // Mesa's layout is compared, though no surface here has it
 #include "../../SurfacePixels.h"
@@ -1081,9 +1082,29 @@ static void theShaderSeesTheThreadgroup(Queue *queue) {
 }
 
 static void conversionsCoverEveryTexel(Queue *queue) {
-    CHECK(canConvert(device) && canConvert(device));
+    // showFrames already ran. It must not have loaded any other built-in.
+    auto &slots = state(device).conversions;
+    CHECK(!canConvert(device, Conversion(255)));
+    for (size_t i = 0; i < conversionCount; ++i)
+        CHECK(bool(slots[i].load()) == (i == size_t(Conversion::Turn)));
+    // Race the first indirect copy, then reuse the published handle.
+    std::array<VkPipeline, 8> copies = {};
+    std::array<std::thread, 8> threads;
+    std::atomic<unsigned> arrived = 0;
+    for (size_t i = 0; i < threads.size(); ++i) threads[i] = std::thread([&, i] {
+        ++arrived;
+        while (arrived.load() < threads.size()) std::this_thread::yield();
+        CHECK(canConvert(device, Conversion::Copy));
+        copies[i] = slots[size_t(Conversion::Copy)].load();
+    });
+    for (auto &thread : threads) thread.join();
+    for (auto pipeline : copies) CHECK(pipeline && pipeline == copies.front());
+    CHECK(!slots[size_t(Conversion::Decode)].load() && !slots[size_t(Conversion::Encode)].load());
     const Allocation rows = allocation(sizeof(CodedRows));
     for (Conversion conversion : {Conversion::Decode, Conversion::Encode, Conversion::Copy, Conversion::Turn}) {
+        CHECK(canConvert(device, conversion));
+        const auto pipeline = slots[size_t(conversion)].load();
+        CHECK(pipeline && canConvert(device, conversion) && pipeline == slots[size_t(conversion)].load());
         VkCommandBuffer buffer = commands();
         convert(device, buffer, conversion, rows.address, 37, 5);
         CHECK(run(queue, buffer));
@@ -1410,8 +1431,8 @@ int main(int, char **arguments) {
     aCompressedSurfaceIsDrawnAsTheDisplayReadsIt(queue);
     theDispatchSetsTheThreadgroup(queue);
     theShaderSeesTheThreadgroup(queue);
-    conversionsCoverEveryTexel(queue);
     framesGoToThePanel();
+    conversionsCoverEveryTexel(queue);
     aJobNamesWhatItTouches(queue);
     aJobEndsWhereACommandBufferDoes(queue);
     aSubmissionNamesAnyNumberOfSurfaces(queue);

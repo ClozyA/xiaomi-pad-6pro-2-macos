@@ -415,7 +415,8 @@ TextureShape shapeOf(MTLTextureDescriptor *descriptor) {
     _codedRows = [[AdrenoBuffer alloc] initWithDevice:_device length:sizeof(adreno::CodedRows) options:onlyWritten];
     _source = [[AdrenoBuffer alloc] initWithSurface:_memory];
     _conversionSlot = adreno::reserveTexture(gpu, 1);
-    if (!_codedRows || !_source || !_conversionSlot || !adreno::canConvert(gpu)) return false;
+    if (!_codedRows || !_source || !_conversionSlot || !adreno::canConvert(gpu, adreno::Conversion::Decode) ||
+        !adreno::canConvert(gpu, adreno::Conversion::Encode)) return false;
     const adreno::CodedRows rows = {
         .colors = _source->_address + _bufferOffset,
         .alpha = alpha.bytesPerRow ? _source->_address + alpha.offset : 0,

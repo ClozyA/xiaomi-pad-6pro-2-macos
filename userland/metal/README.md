@@ -29,6 +29,8 @@ Left out: Mesa 0024, which lets a job of another hardware ring in between two di
 
 The display driver hands frames out with `patches/gopframebuffer/0002`; what the GPU refuses or fails to turn, it copies with the CPU, as before.
 
+The backend loads conversion pipelines as each use first needs them. Showing the panel needs only `Turn`. Moving indirect command rows needs `Copy`. A writable coded surface needs both `Decode` and `Encode` before the driver can publish the texture. Concurrent callers reuse the same pipeline on a device. A failed creation can be retried. The backend test covers the first presentation, concurrent copies and dispatch dimensions for all four pipelines.
+
 ## Build and pack
 
 On a Mac; `scripts/build-turnip-metal.py --help` lists the tools. Mesa and LLVM are fetched the first time, pinned in `build/sources.json`.

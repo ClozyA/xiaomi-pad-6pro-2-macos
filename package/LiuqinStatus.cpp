@@ -33,6 +33,9 @@
 #include <mach/mach_time.h>
 #include <pexpert/pexpert.h>
 #include "LiuqinStatus.h"
+#include "GpuSchedStats.h"
+// Zero readings in builds without the Turnip scheduler.
+__attribute__((weak, visibility("hidden"))) GpuSchedStats liuqinGpuStats{};
 #include "RefreshPolicy.h"
 #include "ThermalProbe.h"
 #include "ShengPowerPolicy.h"
@@ -132,6 +135,23 @@ class LiuqinStatus : public IOService {
         }
         const uint32_t gpu = native_gpu_dcvs[5] ? native_gpu_dcvs[5] : native_liuqin_gpu_stats[4];
         if (gpu) number("gpu-mhz", gpu);
+        const auto &sched = liuqinGpuStats;
+        number("gpu-pending", GpuSchedStats::read(sched.pending));
+        number("gpu-pending-peak", GpuSchedStats::read(sched.pendingPeak));
+        number("gpu-running", GpuSchedStats::read(sched.running));
+        number("gpu-running-peak", GpuSchedStats::read(sched.runningPeak));
+        number("gpu-block-prepare", GpuSchedStats::read(sched.prepare));
+        number("gpu-block-order", GpuSchedStats::read(sched.order));
+        number("gpu-block-fence", GpuSchedStats::read(sched.fence));
+        number("gpu-block-depth", GpuSchedStats::read(sched.depth));
+        number("gpu-ring-full", GpuSchedStats::read(sched.full));
+        number("gpu-halted", GpuSchedStats::read(sched.halted));
+        number("gpu-faults", GpuSchedStats::read(sched.faults));
+        number("gpu-submits", GpuSchedStats::read(sched.submits));
+        number("gpu-completed", GpuSchedStats::read(sched.completed));
+        number("gpu-replayed", GpuSchedStats::read(sched.replayed));
+        number("gpu-waits", GpuSchedStats::read(sched.waits));
+        number("gpu-timeouts", GpuSchedStats::read(sched.timeouts));
         if (native_gpu_dcvs[6]) number("gpu-max-mhz", native_gpu_dcvs[6]);
         if (native_gpu_dcvs[0]) number("gpu-busy-pct", native_gpu_dcvs[4]);
         IOLockUnlock(lock);

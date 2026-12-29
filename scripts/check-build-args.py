@@ -8,6 +8,8 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 def check_release(source, args):
+    if "touch-doze" in (args if isinstance(args, str) else " ".join(args)):
+        raise SystemExit(f"{source}: touch-doze must remain opt-in")
     for flag in ("usb=4", "exec-log=1"):
         if flag in args:
             raise SystemExit(f"{source}: unexpected debug default {flag}")

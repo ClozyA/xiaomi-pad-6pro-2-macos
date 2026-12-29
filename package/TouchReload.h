@@ -21,7 +21,7 @@
 #define TOUCH_EMPTY_FRAMES 420u          // three seconds at the 140 frames a second it announces
 #define TOUCH_EMPTY_DOUBLINGS 8u
 
-enum touch_reload_reason {TouchKeep, TouchReloadLid, TouchReloadReset, TouchReloadWatchdog, TouchReloadEmpty};
+enum touch_reload_reason {TouchKeep, TouchReloadLid, TouchReloadReset, TouchReloadWatchdog, TouchReloadEmpty, TouchReloadDoze};
 struct touch_reload {bool closed; unsigned watchdog, empty, doublings;};
 
 // At every wake of the thread, before it reads a frame.

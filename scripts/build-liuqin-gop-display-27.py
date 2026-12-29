@@ -1027,7 +1027,7 @@ sources = [
     KITS / 'BatteryProbe.cpp',
     KITS / 'ShengBattery.cpp',
     KITS / 'LiuqinStatus.cpp',
-    KITS / 'LiuqinStatus.h',
+    KITS / 'LiuqinStatus.h', KITS / 'GpuSchedStats.h', KITS / 'TouchDoze.h',
     KITS / 'SoftwareAesProbe.cpp',
     KITS / 'FairPlayIdentity.cpp', KITS / 'FairPlayIdentity.h',
     KITS / 'AudioProbe.cpp',

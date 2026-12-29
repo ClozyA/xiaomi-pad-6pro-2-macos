@@ -188,6 +188,7 @@ static InputWake gInputWake;
 auto activityHook = &sheng_cpufreq_activity_wake;
 #define sheng_cpufreq_activity_wake activityHook
 auto wakeHook = &sheng_cpufreq_panel_wake;
+void (*liuqin_touch_wake)() = nullptr;
 auto heatWakeHook = &sheng_thermal_panel_wake;
 #define sheng_thermal_panel_wake heatWakeHook
 #define sheng_cpufreq_panel_wake wakeHook

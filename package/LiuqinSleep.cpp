@@ -44,6 +44,7 @@ extern "C" volatile struct armcpu_sleep_stats armcpu_sleep_stats;
 extern "C" int sheng_buttons_sleep_check(void);
 extern "C" volatile uint32_t native_keyboard_lid_closed;   // ButtonProbe.cpp: the lid as macOS was last told
 extern "C" void boot_reset_watchdog_ping(void);
+extern "C" void liuqin_touch_wake(void) __attribute__((weak_import));
 extern "C" void sheng_wifi_awdl_sleep_quiesce(void);   // WifiAwdl.cpp
 extern "C" void sheng_wifi_sleep_radio(int sleeping);   // WifiNet.cpp: waits up to 2 s for the radio to go off
 extern "C" {
@@ -154,6 +155,7 @@ IOReturn sleepWake(void *, void *, UInt32 message, IOService *, void *, vm_size_
     case kIOMessageSystemWillNotSleep:
         logSleepWait();
         __atomic_store_n(&sheng_system_sleeping, 0u, __ATOMIC_RELEASE);
+        if (liuqin_touch_wake) liuqin_touch_wake();
         sheng_wifi_sleep_radio(0);
         break;
     case kIOMessageSystemWillPowerOn:
@@ -162,6 +164,7 @@ IOReturn sleepWake(void *, void *, UInt32 message, IOService *, void *, vm_size_
     case kIOMessageSystemHasPoweredOn: {
         logSleepWait();
         __atomic_store_n(&sheng_system_sleeping, 0u, __ATOMIC_RELEASE);
+        if (liuqin_touch_wake) liuqin_touch_wake();
         sheng_wifi_sleep_radio(0);
         count(7);
         const volatile struct armcpu_sleep_stats &st = armcpu_sleep_stats;

@@ -6,34 +6,44 @@
 #include <stdbool.h>
 #endif
 
+// Only the touch thread changes this state. All times are absolute clock ticks.
 struct touch_doze_state {
-    uint64_t last_contact;
-    uint64_t last_wake;
+    uint64_t deadline;
     bool asked;
+    bool dozeDisabled;
 };
-
-static inline void touch_doze_contact(struct touch_doze_state *state, uint64_t now)
-{
-    state->last_contact = now;
-    state->asked = false;
-}
 
 enum touch_doze_action {TouchDozeNone, TouchDozeAttempt, TouchDozeWake};
 
 static inline enum touch_doze_action touch_doze_wake(struct touch_doze_state *state, uint64_t now,
-                                                      uint64_t doze_after, bool scripted_down)
+                                                     uint64_t idle, bool activity, bool sleeping)
 {
-    if (now - state->last_wake >= doze_after) touch_doze_contact(state, now);
-    state->last_wake = now;
-    if (state->asked) return TouchDozeWake;
-    if (!scripted_down && now - state->last_contact >= doze_after) return TouchDozeAttempt;
-    return TouchDozeNone;
+    if (state->dozeDisabled) return TouchDozeNone;
+    // Never discard an outstanding command on a long gap, even across suspend.
+    if (sleeping) {
+        state->deadline = now + idle;
+        return TouchDozeNone;
+    }
+    if (state->asked) return activity || now >= state->deadline ? TouchDozeWake : TouchDozeNone;
+    if (activity) state->deadline = now + idle;
+    return now >= state->deadline ? TouchDozeAttempt : TouchDozeNone;
 }
 
-static inline void touch_doze_result(struct touch_doze_state *state, uint64_t now, bool success)
+// A failed entry can also mean the command took effect but its ACK was lost.
+// Latch before returning the single reload request, even if that reload fails.
+static inline bool touch_doze_result(struct touch_doze_state *state, enum touch_doze_action action,
+                                     uint64_t now, uint64_t budget_end, uint64_t idle,
+                                     uint64_t watchdog, bool success)
 {
-    if (success) state->asked = true;
-    else state->last_contact = now;
+    if (state->dozeDisabled || action == TouchDozeNone) return false;
+    if (!success || now >= budget_end) {
+        state->dozeDisabled = true;
+        state->asked = false;
+        return true;
+    }
+    state->asked = action == TouchDozeAttempt;
+    state->deadline = now + (state->asked ? watchdog : idle);
+    return false;
 }
 
 #endif

@@ -85,11 +85,34 @@
 
 ### P2　补齐外设低功耗与日常安全缺口
 
-- **触控休眠（Doze）**：[TouchDoze.h](../package/TouchDoze.h) 状态机已就绪，但 [TouchProbe.cpp](../package/TouchProbe.cpp) 未接入；熄屏或长时无触碰时 NT36532 未切入 Doze/Sleep。
 - **Wi-Fi 固件省电与 PCIe ASPM**：[WifiNet.cpp](../package/WifiNet.cpp#L818-L836) 的 `kPowerSave` 目前仅节流后台扫描与释放闲置 DMA 缓冲池，未向 `ath11k` 固件下发 802.11 PS；[LiuqinWifiPlatform.cpp](../drivers/LiuqinWifi/LiuqinWifiPlatform.cpp#L352) 亦禁用了 PCIe ASPM。可在验证连接稳定性后逐步评估开启。
 - **扬声器保护与音量曲线**：`audio=5` 会通过 [AudioProbe.cpp](../package/AudioProbe.cpp) 配置四颗 CS35L41 直接播放。HAL 保留首档 −40 dB 的曲线，非有限音量按静音处理。`audio-vol-att` 超过 816 时限至 −102 dB。尚未验证扬声器振幅和温度保护，长时间大音量仍有硬件风险。
 
 ---
+
+## 触控休眠与 GPU 调度观测
+
+### 触控 A/B
+
+发行镜像不带 `touch-doze`。A 组省略参数或设 `touch-doze=0`，B 组只加 `touch-doze=1`。仅在触控 IRQ 挂接成功且固件信息校验通过时启用。每次实机启动须先获机主批准，用 `fastboot boot` 临时启动并记入 `reports/ram-starts.md`。本轮只跑了主机测试。
+
+- 固定亮度、供电和负载，分别静置 3 秒、超过 8 秒，然后轻点、拖动、长按。另测熄屏再亮屏、睡眠恢复和接拔充电器，先不触屏，观察唤醒，再记录首触延迟、丢点、断触和静置功耗。
+- [触控线程](../package/TouchProbe.cpp)空闲 3 秒后请求 doze。触控、开盖、电源变化、亮屏、取消睡眠或恢复都可唤醒线程。无事件时由独立的 5 秒看门狗唤醒。系统睡眠期间推迟 SPI 操作。唤醒尝试用 `0x01/0x00` 退出 doze，恢复空闲基线，核对固件版本和 PID，按已知供电状态重发 `0x53` 或 `0x51`，再检查 65 字节坐标包。保留 `touch-charger=0`。退出命令在天马固件上的实际效果仍待验证。
+- 进入和唤醒各有 400 ms 预算，在有界 SPI 调用之间和结束时检查。任一步失败或超时，本次启动禁用 doze，沿原路径最多尝试下载固件 3 次，成功后重新同步充电模式。查看启动日志 `[touch doze]` 的 requests、failures、wakes、disabled 和 `kern.unixnu_disp_diag` 的 `chg=`。禁用后 requests 应停止增长。
+
+### GPU 队列
+
+用 `ioreg -r -c LiuqinStatus -l` 读取 Turnip 调度器的 32 位计数。逐项原子采样，跨字段可能相差一次状态变更。累计量按无符号差值比较同一轮启动内相同负载的两个采样点。
+
+| 属性（均以 `gpu-` 开头） | 含义 |
+|---|---|
+| `pending`、`running` 和各自的 `-peak` | 软件待排、已上环未完成的当前任务数和峰值 |
+| `block-prepare`、`block-order`、`block-fence`、`block-depth` | 每次检查遇到的首个阻塞原因，分别为资源准备、队列顺序、时间线依赖、单队列在环上限。同一任务可多次计数 |
+| `ring-full`、`halted`、`faults` | 提交遇忙、有积压时暂停排程、提交错误或恢复中跳过故障任务 |
+| `submits`、`completed`、`replayed` | 首次入队、完成（含跳过）、恢复后重排。重排不重复计入提交 |
+| `waits`、`timeouts` | 用户态 GpuWait 成功和返回 Timeout 的次数，含立即成功或被中断后返回 Timeout |
+
+[调度器测试](../scripts/check-gpu-sched-stats.py)使用模拟 ring 检查回放和 fence 回绕。[触控测试](../scripts/check-touch-doze.py)使用模拟时钟和 SPI。队列深度仍为 2，提交顺序、缓存路径和电源切换流程不变，未测实机帧率或功耗。
 
 ## 第四批 · 自动化、构建与移植记录
 

@@ -17,7 +17,7 @@ SCRIPTS = ROOT / "scripts"
 PORTABLE = {
     "Python": ("bootlog-period", "build-args", "input-boost", "installer-recovery", "installer-verify", "low-memory", "tm512", "xnu-series"),
     "CC": ("gpu-hfi", "gpu-levels", "sched-topology", "status", "touch-charger", "usb-log", "wifi-scan"),
-    "CXX": ("backlight-curve", "cpufreq-idle", "gpu-feedback", "gpu-watchdog", "metal-driver", "refresh", "screen-off-policy", "telemetry-sync", "usb-dock", "wifi-sleep"),
+    "CXX": ("backlight-curve", "cpufreq-idle", "gpu-feedback", "gpu-sched-stats", "gpu-watchdog", "metal-driver", "refresh", "screen-off-policy", "telemetry-sync", "touch-doze", "usb-dock", "wifi-sleep"),
     "CC + CXX": ("audio-safety", "heat-limit", "l3-sleep-power", "power-mode"),
 }
 LINUX = {

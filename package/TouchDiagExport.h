@@ -60,8 +60,8 @@ static inline int sheng_touch_diag_line(char *out, size_t *total, size_t cap, co
     return 1;
 }
 
-// The snapshot as text in out, whole lines only; the bytes written (at most cap). doze: requests, requests the firmware refused,
-// wakes since the last request, the type of the last frame announced. fresh: the snapshot is of a frame that came after the reader
+// The snapshot as text in out, whole lines only; the bytes written (at most cap). doze: requests, failures,
+// successful wakes, disabled after failure. fresh: the snapshot is of a frame that came after the reader
 // asked. Lines: "touch frame", "touch ends", "touch rebuilds", "touch doze", "touch delta" (the frame minus the reference: its extremes as
 // value@row,column and the nodes at or beyond the noise, peak and down thresholds in either direction), "slot N" for each tracked
 // finger (0.1 px), then "row N:" with the delta of each of its sixty nodes.
@@ -102,9 +102,9 @@ static inline size_t sheng_touch_diag_text(const struct sheng_touch_snapshot *sn
     if (!sheng_touch_diag_line(out, &total, cap, line, at)) return total;
 
     at = sheng_touch_diag_field(line, 0, sizeof line, "touch doze requests=", doze[0]);
-    at = sheng_touch_diag_field(line, at, sizeof line, " refused=", doze[1]);
+    at = sheng_touch_diag_field(line, at, sizeof line, " failures=", doze[1]);
     at = sheng_touch_diag_field(line, at, sizeof line, " wakes=", doze[2]);
-    at = sheng_touch_diag_field(line, at, sizeof line, " announced=", doze[3]);
+    at = sheng_touch_diag_field(line, at, sizeof line, " disabled=", doze[3]);
     if (!sheng_touch_diag_line(out, &total, cap, line, at)) return total;
 
     int low = 0, high = 0, low_at = 0, high_at = 0;

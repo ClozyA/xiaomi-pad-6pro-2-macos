@@ -98,7 +98,7 @@ static const char boot_log_dc_fmt_46[] __attribute__((section("__DATA_CONST,__co
 static const char boot_log_dc_fmt_47[] __attribute__((section("__DATA_CONST,__const"))) = "[touch edge] installed=%u contacts=%u from_edge=%u skipped=%u install=%u/%u/%u";
 static const char boot_log_dc_fmt_48[] __attribute__((section("__DATA_CONST,__const"))) = "[submit us] n=%llu validate=%llu audit=%llu publish=%llu log=%llu ring=%llu total=%llu";
 static const char boot_log_dc_fmt_49[] __attribute__((section("__DATA_CONST,__const"))) = "[cpu throttle] busy/throttled windows, lowest MHz: d0 %u/%u %u | d1 %u/%u %u | d2 %u/%u %u";
-static const char boot_log_dc_fmt_50[] __attribute__((section("__DATA_CONST,__const"))) = "[touch doze] requests=%u refused=%u wakes after the last=%u last frame type=%u";
+static const char boot_log_dc_fmt_50[] __attribute__((section("__DATA_CONST,__const"))) = "[touch doze] requests=%u failures=%u wakes=%u disabled=%u";
 static const char boot_log_dc_fmt_51[] __attribute__((section("__DATA_CONST,__const"))) = "[export] pieces=%u refused=%u generation=%u bytes=%u | complete generation=%u bytes=%u";
 static const char boot_log_dc_fmt_52[] __attribute__((section("__DATA_CONST,__const"))) = "[wifi] st=%d v8=%x v0=%x gdsc=%x off=%x gpio=%06x ltssm=%x id=%08x lnk=%08x phy=%x";
 static const char boot_log_dc_fmt_53[] __attribute__((section("__DATA_CONST,__const"))) = "[wifi-pmic] arb=%x apids=%u regs=%u/%u gpio3=%x before=%08x.%08x.%08x write=%x after=%08x.%08x.%08x";

@@ -250,6 +250,8 @@ IOReturn GpuDevice::wait(GpuConnection *c,const void *input,size_t bytes)
         for(uint32_t i=0;i<request.count;++i)reached+=c->slots.load(slots[i].slot)>=slots[i].value;
         return request.flags&GpuWaitAny?reached!=0:reached==request.count;
     });
+    if(!status)GpuSchedStats::count(liuqinGpuStats.waits);
+    else if(status==kIOReturnTimeout)GpuSchedStats::count(liuqinGpuStats.timeouts);
     if(slots!=few)IODeleteData(slots,Slot,request.count);
     return status;
 }

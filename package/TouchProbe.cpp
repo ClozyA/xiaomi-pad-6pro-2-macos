@@ -25,6 +25,8 @@ extern "C" {
 #include "NvtTouchCore.h"
 #include "TouchBoard.h"
 #include "TouchCharger.h"
+#include "TouchDoze.h"
+extern volatile uint32_t sheng_system_sleeping __attribute__((weak_import));
 #include "TouchLid.h"
 #include "TouchReload.h"
 #include "TouchTrace.h"
@@ -437,9 +439,7 @@ extern "C" {volatile uint32_t native_touch_jitter[3];}
 // then frames of type 2 and type 4, then the smoothed steps of the jitter frames (summed, largest), merges, then the most maxima in a frame, frames that overflowed the
 // peak table and frames that moved the reference.
 extern "C" {volatile uint32_t native_touch_hold[14];}
-// The controller leaves its doze mode at the first touch and then announces a frame for every scan for good, whatever the frame's type;
-// the host puts it back (the same host command as after the firmware download) once no finger has been down for three seconds.
-// [0] requests, [1] requests the firmware did not take, [2] wakes after the last request, [3] the type of the last frame announced.
+// Experimental packet-mode doze: requests, failures, successful wakes, disabled after failure.
 extern "C" {volatile uint32_t native_touch_doze[4];}
 // Where the touch thread's time goes: [0] wakes, [1] peeks, [2] peeks with no new frame, [3] invalid headers, [4] full reads,
 // [5] frames processed, then microseconds in [6] peeks, [7] full reads, [8] processing and publishing.
@@ -657,6 +657,14 @@ extern "C" int armcpu_spi_share(uint32_t, void (*)(void *), void *) __attribute_
 extern "C" {volatile uint32_t native_touch_irq_stats[4];}   // [0] 0 not armed, 1 armed, 2 attach failed, [1] interrupts, [2] spurious, [3] attach status
 static volatile uint32_t gTouchIrqEvents;
 static volatile uint32_t gTouchIrqFrameEvents;
+// Panel and PM callbacks never touch SPI. The event sequence closes the
+// race between a notification (including one during entry) and assert_wait.
+static bool gDozeEnabled;
+extern "C" void liuqin_touch_wake(void) {
+    if (!__atomic_load_n(&gDozeEnabled, __ATOMIC_ACQUIRE)) return;
+    __atomic_fetch_add(&gTouchIrqEvents, 1, __ATOMIC_RELEASE);
+    thread_wakeup((event_t)&gTouchIrqEvents);
+}
 static volatile int32_t gTouchChargerWanted = TouchChargerUnknown;
 static volatile uint32_t *gTouchPin;
 static struct {
@@ -960,7 +968,7 @@ static void touchThread(void *, wait_result_t) {
         const auto syncCharger = [&]() {
             const int32_t wanted = __atomic_load_n(&gTouchChargerWanted, __ATOMIC_ACQUIRE);
             if (wanted >= 0) touch_charger_update(&charger, wanted);
-            if (!touch_charger_needs_sync(&charger, chargerModeEnabled != 0)) return;
+            if (!touch_charger_needs_sync(&charger, chargerModeEnabled != 0)) return true;
             const bool on = charger.wanted == TouchChargerOn;
             const int rc = nvt_set_charger_mode(&s->chip, on ? 1 : 0);
             touch_charger_record(&charger, rc);
@@ -969,6 +977,7 @@ static void touchThread(void *, wait_result_t) {
             native_touch_charger_diag[2] = static_cast<int32_t>(charger.failures);
             native_touch_charger_diag[3] = charger.last_rc;
             IOLog("liuqin touch: charger mode %s (cmd=0x%02x, rc=%d)\n", on ? "on" : "off", on ? 0x53u : 0x51u, rc);
+            return rc == 0;
         };
         syncCharger();
         uint32_t seen = __atomic_load_n(&gTouchIrqEvents, __ATOMIC_ACQUIRE);
@@ -981,8 +990,25 @@ static void touchThread(void *, wait_result_t) {
         constexpr size_t kCoordPacketLen = 65;
         uint8_t pkt[kCoordPacketLen] = {};
         struct touch_reload reload = {};
+        unsigned dozeArg = 0;
+        PE_parse_boot_argn("touch-doze", &dozeArg, sizeof dozeArg);
+        touch_doze_state doze = {0, false, dozeArg != 1 || !irqArmed || info.defaulted};
+        uint64_t idle = 0, watchdog = 0, budget = 0;
+        if (!doze.dozeDisabled) {
+            nanoseconds_to_absolutetime(3000000000ull, &idle);
+            nanoseconds_to_absolutetime(5000000000ull, &watchdog);
+            nanoseconds_to_absolutetime(400000000ull, &budget);
+            doze.deadline = touchTicks() + idle;
+            __atomic_store_n(&gDozeEnabled, true, __ATOMIC_RELEASE);
+        }
+        const auto restoreCharger = [&]() {
+            touch_charger_invalidate(&charger);
+            native_touch_charger_diag[0] = charger.applied;
+            return syncCharger();
+        };
         const auto loadAgain = [&](touch_reload_reason why) {
-            static const char *const names[] = {"", "the cover was opened", "it was reset", "its watchdog ran out", "frames without a finger"};
+            static const char *const names[] = {"", "the cover was opened", "it was reset", "its watchdog ran out",
+                                                "frames without a finger", "doze recovery"};
             const nvt_contact none[1] = {};
             if (prevCount) publish(0, none);
             native_touch_contacts = prevCount = 0;
@@ -995,12 +1021,8 @@ static void touchThread(void *, wait_result_t) {
                 IOSleep(200);
             }
             gSpiWait.armed = sleeps;
-            if (!rc) {
-                touch_charger_invalidate(&charger);
-                native_touch_charger_diag[0] = charger.applied;
-                syncCharger();
-            }
-            native_touch_wake_diag[why - 1] = native_touch_wake_diag[why - 1] + 1;
+            if (!rc) restoreCharger();
+            if (why != TouchReloadDoze) native_touch_wake_diag[why - 1] = native_touch_wake_diag[why - 1] + 1;
             native_touch_wake_diag[4] = (uint32_t)rc;
             native_touch_wake_diag[5] = (uint32_t)pkt[0] << 24 | (uint32_t)pkt[1] << 16 | (uint32_t)pkt[2] << 8 | pkt[3];
             uint64_t ns = 0;
@@ -1009,18 +1031,73 @@ static void touchThread(void *, wait_result_t) {
                   "%02x %02x %02x %02x %02x\n", names[why], rc, (unsigned)(ns / 1000000), pkt[0], pkt[1], pkt[2], pkt[3], pkt[4], pkt[5], pkt[6],
                   pkt[7], pkt[60], pkt[61], pkt[62], pkt[63], pkt[64]);
         };
+        // The coordinate firmware boots in packet mode. nvt_start_scanning
+        // selects THP matrices and re-enters doze, so only restore normal
+        // scanning and idle baseline here, then check the firmware identity.
+        const auto runDoze = [&](touch_doze_action action, uint64_t end) {
+            if (action == TouchDozeAttempt) {
+                native_touch_doze[0] = native_touch_doze[0] + 1;
+                return !nvt_set_doze_delay(&s->chip, 120) && touchTicks() < end &&
+                       !nvt_set_custom_cmd(&s->chip, 0x01, 0x02);
+            }
+            nvt_fw_info check = {};
+            if (nvt_set_custom_cmd(&s->chip, 0x01, 0x00) || touchTicks() >= end ||
+                nvt_set_custom_cmd(&s->chip, 0x19, 0x00) || touchTicks() >= end ||
+                nvt_get_fw_info(&s->chip, &check) || check.fw_ver != info.fw_ver ||
+                check.pid != info.pid || touchTicks() >= end) return false;
+            if (!restoreCharger() || touchTicks() >= end ||
+                nvt_read(&s->chip, s->chip.map->event_buf, pkt, sizeof pkt)) return false;
+            // Reject reset/watchdog reports and a floating bus. An empty
+            // coordinate packet is valid without a finger on the glass.
+            bool reset = true, fault = true, floating = true;
+            for (unsigned i = 0; i < 6; ++i) {
+                reset &= pkt[i] == 0x77;
+                fault &= pkt[i] == 0xfd || pkt[i] == 0xfe;
+                floating &= pkt[i] == 0xff;
+            }
+            return !reset && !fault && !floating;
+        };
         (void)touchUs;
         (void)recordPaths;
         for (;;) {
+            bool wakePacket = false;
+            uint32_t wakeFrame = 0;
+            const uint32_t before = seen;
             if (irqArmed) {
                 if (prevCount > 0) assert_wait_deadline((event_t)&gTouchIrqEvents, THREAD_UNINT, mach_absolute_time() + liftGuardTicks);
+                else if (!doze.dozeDisabled) assert_wait_deadline((event_t)&gTouchIrqEvents, THREAD_UNINT, doze.deadline);
                 else assert_wait((event_t)&gTouchIrqEvents, THREAD_UNINT);
                 if (__atomic_load_n(&gTouchIrqEvents, __ATOMIC_ACQUIRE) != seen) clear_wait(current_thread(), THREAD_AWAKENED);
                 else thread_block(THREAD_CONTINUE_NULL);
                 seen = __atomic_load_n(&gTouchIrqEvents, __ATOMIC_ACQUIRE);
             }
+            if (!doze.dozeDisabled) {
+                const bool sleeping = &sheng_system_sleeping && __atomic_load_n(&sheng_system_sleeping, __ATOMIC_ACQUIRE);
+                const bool activity = before != seen || prevCount || gScriptedDown;
+                const auto action = touch_doze_wake(&doze, touchTicks(), idle, activity, sleeping);
+                if (sleeping) continue;
+                if (action != TouchDozeNone) {
+                    const uint64_t end = touchTicks() + budget;
+                    // Do not consume a frame IRQ arriving after the verification read.
+                    if (action == TouchDozeWake) wakeFrame = __atomic_load_n(&gTouchIrqFrameEvents, __ATOMIC_ACQUIRE);
+                    const bool ok = runDoze(action, end);
+                    if (touch_doze_result(&doze, action, touchTicks(), end, idle, watchdog, ok)) {
+                        __atomic_store_n(&gDozeEnabled, false, __ATOMIC_RELEASE);
+                        native_touch_doze[1] = native_touch_doze[1] + 1;
+                        native_touch_doze[3] = 1;
+                        IOLog("liuqin touch: doze action %u failed or timed out, disabled until reboot\n", (unsigned)action);
+                        loadAgain(TouchReloadDoze);
+                        continue;
+                    }
+                    if (action == TouchDozeWake) {
+                        native_touch_doze[2] = native_touch_doze[2] + 1;
+                        wakePacket = true;
+                    }
+                }
+                if (doze.asked) continue;
+            }
             syncCharger();
-            const uint32_t curFrame = __atomic_load_n(&gTouchIrqFrameEvents, __ATOMIC_ACQUIRE);
+            const uint32_t curFrame = wakePacket ? wakeFrame : __atomic_load_n(&gTouchIrqFrameEvents, __ATOMIC_ACQUIRE);
             if (irqArmed && prevCount == 0 && curFrame == seenFrame) continue;
             seenFrame = curFrame;
             native_touch_cost[0] = native_touch_cost[0] + 1;
@@ -1038,7 +1115,7 @@ static void touchThread(void *, wait_result_t) {
             if (high) ++s->irqSeen;
             native_touch_loop_step = 4;
             const uint64_t readAt = touchTicks();
-            if (nvt_read(&s->chip, s->chip.map->event_buf, pkt, sizeof pkt)) {
+            if (!wakePacket && nvt_read(&s->chip, s->chip.map->event_buf, pkt, sizeof pkt)) {
                 fail(11, NVT_ERR_BUS);
                 IOSleep(10);
                 continue;

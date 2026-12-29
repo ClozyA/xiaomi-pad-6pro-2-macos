@@ -9,6 +9,8 @@
 >
 > 触摸和键盘输入可提前唤醒调频线程。随后启动的 Metal 应用可在初始化和首次提交时分别短暂延长 CPU、GPU 提频。[开关与对照方法](docs/OPTIMIZATION.md#应用启动)已列出，启动耗时和功耗待实机测量。
 >
+> [触控休眠与 GPU 调度观测](docs/OPTIMIZATION.md#触控休眠与-gpu-调度观测)仅完成主机验证。发行镜像不启用 `touch-doze`，GPU 队列计数可从 `LiuqinStatus` 读取。
+>
 > [CPU 亮屏空闲退避](docs/OPTIMIZATION.md#亮屏空闲退避)默认关闭。加 `cpufreq-idle-backoff=1` 可测试静置 3 秒和 10 秒后的 32 / 64 ms 等待，功耗和响应延迟待实机测量。
 
 > [刷新率测试](docs/OPTIMIZATION.md#软件刷新率测试)可按启动镜像选择 60、120 或 144 Hz，发行版保持 60 Hz。仅完成主机验证，天马和华星面板的物理扫描率均未知。

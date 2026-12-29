@@ -47,7 +47,8 @@ struct Bus {
     std::map<unsigned, unsigned> regs;
     std::vector<unsigned> writes;
     uint64_t now = 0, next[2] = {1000, 1000};
-    unsigned period, commits = 0, reads = 0;
+    unsigned period, commits = 0, reads = 0, jitterAt = 99, edges[2]{};
+    bool drift = false;
     bool freeze = false, badRate = false, dropHost = false, lostOwner = false, noRestore = false;
     explicit Bus(bool fast = false, bool fetch = true) : period(fast ? 8333 : 16667) {
         regs[0] = 0x80050000;
@@ -82,6 +83,12 @@ struct Bus {
         for (unsigned i : {0u, 1u}) if (now >= next[i]) {
             if (!(i && freeze)) ++regs[0x350ac + i * 0x1000];
             next[i] += period;
+            // The average of four intervals is exact, but each is off.
+            if (commits == jitterAt) {
+                if (++edges[i] & 1) next[i] += 900;
+                else next[i] -= 900;
+            }
+            if (i && drift) next[i] += 200;
         }
     }
     unsigned read(unsigned a) {
@@ -144,6 +151,24 @@ int main() {
             assert(b.regs.at(0x9302c + 0x2000 * i) == (3121 << 16 | 447));
             if (fetch) assert(b.regs.at(0x35170 + 0x1000 * i) == (3122 - 8 - i) * 448 + 1);
         }
+    }
+    for (bool fast : {false, true}) {
+        Bus b(fast);
+        b.jitterAt = 0;
+        assert(run(b, change).state == State::Counter && b.writes.empty());
+        Bus wrap(fast);
+        wrap.next[1] += wrap.period - 200; // first sample straddles a counter edge
+        assert(run(wrap, TmRequest::Probe).state == State::Probe && wrap.writes.empty());
+    }
+    {
+        Bus b;
+        b.drift = true; // each period is within tolerance, but the two halves walk apart
+        assert(run(b, change).state == State::Counter && b.writes.empty());
+        Bus after;
+        after.jitterAt = 1;
+        const auto r = run(after, change);
+        assert(r.state == State::Restored && r.hz == 60 && after.commits == 2);
+        assert(r.afterUs[0] > 9000 && r.afterUs[0] < 9500);
     }
     for (auto a : {0u, 0x35000u, 0x36008u, 0x3600cu, 0x3501cu, 0x35024u, 0x350a8u, 0x36170u,
                    0x93004u, 0x95024u, 0x93028u, 0x9502cu, 0x932a0u, 0x150f4u}) {

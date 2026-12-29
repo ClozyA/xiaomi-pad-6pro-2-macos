@@ -89,7 +89,7 @@ template<class Bus>
 bool measure(Bus &b, uint32_t lines, uint32_t (&us)[2]) {
     uint32_t frame[2] = {b.read(intf(0) + kFrame), b.read(intf(1) + kFrame)};
     unsigned edges[2] = {};
-    uint64_t first[2] = {};
+    uint64_t edge[2][5] = {};
     const auto begin = b.nowUs();
     const unsigned nominal = lines == kFast ? 8333 : 16667;
     for (unsigned n = 0; n < 1200; ++n) {
@@ -99,18 +99,27 @@ bool measure(Bus &b, uint32_t lines, uint32_t (&us)[2]) {
         for (unsigned i = 0; i < 2; ++i) {
             const auto current = b.read(intf(i) + kFrame);
             if (current == frame[i]) continue;
-            if (current - frame[i] != 1 || ++edges[i] > 5) return false;
+            if (current - frame[i] != 1 || edges[i] >= 5) return false;
             frame[i] = current;
-            if (edges[i] == 1) first[i] = now;
-            if (edges[i] == 5) {
-                us[i] = uint32_t((now - first[i] + 2) / 4);
-                if (us[i] < nominal * 98 / 100 || us[i] > nominal * 102 / 100) return false;
+            const auto j = edges[i]++;
+            edge[i][j] = now;
+            if (j) {
+                // Validate each interval. Alternating long and short frames
+                // can give a nominal four-frame mean on both interfaces.
+                const auto interval = now - edge[i][j - 1];
+                if (interval < nominal * 98 / 100 || interval > nominal * 102 / 100) {
+                    us[i] = uint32_t(interval); // retain the rejected sample for the boot log
+                    return false;
+                }
             }
+            if (j == 4) us[i] = uint32_t((now - edge[i][0] + 2) / 4);
+            if (edges[1 - i] <= j) continue;
+            // The first pair of reads may straddle a frame boundary. Keep
+            // comparing phase on every edge to catch drifting halves.
+            const auto skew = now - edge[1 - i][j];
+            if (skew >= 500 && (skew <= nominal - 500 || skew >= nominal + 500)) return false;
         }
-        if (edges[0] == 5 && edges[1] == 5) {
-            const auto skew = first[0] > first[1] ? first[0] - first[1] : first[1] - first[0];
-            return skew < 500 || (skew > nominal - 500 && skew < nominal + 500);
-        }
+        if (edges[0] == 5 && edges[1] == 5) return true;
     }
     return false;
 }

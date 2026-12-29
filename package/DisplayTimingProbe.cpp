@@ -21,7 +21,8 @@ struct Window {
         if (!memory) return false;
         mapping = memory->map(kIOMapAnywhere | kIOMapInhibitCache);
         memory->release();
-        if (mapping) address = mapping->getVirtualAddress();
+        if (mapping && mapping->getLength() >= bytes && mapping->getPhysicalAddress() == kMdp + offset)
+            address = mapping->getVirtualAddress();
         return address != 0;
     }
     void close() { if (mapping) mapping->release(); }

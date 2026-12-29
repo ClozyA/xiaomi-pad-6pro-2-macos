@@ -3,7 +3,7 @@
 //   1  read-only: report each domain's enable bit, current/requested level and its highest LUT entry
 //   2  additionally request that highest non-turbo level in domain 0 (the boot CPU's cluster)
 //   3  the same in every domain once it reads enabled, and the highest L3 level
-//   4  mode 3's L3 vote, and a governor for the domains (below)
+//   4  govern CPU domains and scale L3 with the highest relative CPU level
 // Optional `cpufreq-cap=<MHz>`: mode 3 requests the highest non-turbo level at or below it (domains and L3).
 // Register layout is the qcom-cpufreq-hw "epss" data of the pinned mainline tree (reg_enable 0x0, reg_domain_state 0x20,
 // reg_dcvs_ctrl 0xb0, reg_freq_lut 0x100 with 4-byte rows, reg_perf_state 0x320, per-core perf_state rows +4*i for the
@@ -196,26 +196,36 @@ constexpr int kCpuDomain[] = {0, 0, 0, 0, 1, 1, 1, 2};
 constexpr unsigned kCpus = sizeof kCpuDomain / sizeof kCpuDomain[0];
 struct Levels {
     unsigned count;
-    uint8_t index[kLutEntries];   // LUT rows in ascending frequency, non-turbo, within the floor and the cap
+    uint8_t index[kLutEntries];   // LUT rows in ascending frequency
     uint32_t khz[kLutEntries];
 };
 Levels gLevels[3];
+Levels gL3Levels;
+unsigned gCur[3] = {}, gL3Cur = 0; // protected by gLock
 uint32_t gFloorKHz;
 unsigned gBoostMs, gFrameMs, gFramePct;
 
-void buildLevels(unsigned d) {
-    Levels &l = gLevels[d];
+void readLevels(Levels &l, uintptr_t va, bool turboMatters) {
     l.count = 0;
     uint32_t prev = 0;
     for (unsigned i = 0; i < kLutEntries; ++i) {
-        const uint32_t row = rd32(gDomain[d].va, kRegFreqLut + i * 4), khz = lutKHz(row);
+        const uint32_t row = rd32(va, kRegFreqLut + i * 4), khz = lutKHz(row);
         if (i > 0 && khz == prev) break;
         prev = khz;
-        if (((row >> 16) & 7) == 1 || (gCapKHz && khz > gCapKHz)) continue;
+        if ((turboMatters && ((row >> 16) & 7) == 1) || (gCapKHz && khz > gCapKHz)) continue;
         unsigned at = l.count;
         while (at > 0 && l.khz[at - 1] > khz) {l.khz[at] = l.khz[at - 1]; l.index[at] = l.index[at - 1]; --at;}
         l.khz[at] = khz; l.index[at] = (uint8_t)i; ++l.count;
     }
+}
+
+void buildL3Levels() {
+    readLevels(gL3Levels, gL3.va, false);
+}
+
+void buildLevels(unsigned d) {
+    Levels &l = gLevels[d];
+    readLevels(l, gDomain[d].va, true);
     // Drop the levels under the floor, keeping at least the highest.
     unsigned first = 0;
     while (first + 1 < l.count && l.khz[first] < gFloorKHz) ++first;
@@ -233,6 +243,41 @@ void setLevel(unsigned d, unsigned at) {
     w.votedKHz = gLevels[d].khz[at];
 }
 
+void setL3Level(unsigned at) {
+    wr32(gL3.va, kRegL3Vote, gL3Levels.index[at]);
+    gL3.voted = gL3Levels.index[at];
+    gL3.votedKHz = gL3Levels.khz[at];
+}
+
+void updateL3(const bool ready[3], bool screenOff, bool &l3Ready, unsigned &l3Down) {
+    if (!gL3.va || !(rd32(gL3.va, kRegEnable) & 1)) return;
+    if (!l3Ready) {
+        buildL3Levels();
+        if (!gL3Levels.count) return;
+        gL3Cur = gL3Levels.count - 1;
+        setL3Level(gL3Cur);
+        l3Ready = true;
+    }
+    unsigned maxRatioPm = 0;
+    for (unsigned d = 0; d < 3; ++d) {
+        const unsigned count = gLevels[d].count;
+        if (!ready[d] || !count) continue;
+        const unsigned ratio = count > 1 ? (gCur[d] * 1000u) / (count - 1u) : 1000u;
+        if (ratio > maxRatioPm) maxRatioPm = ratio;
+    }
+    const unsigned top = gL3Levels.count - 1u;
+    unsigned l3Want = screenOff ? 0u : (maxRatioPm * top + 500u) / 1000u;
+    if (l3Want > top) l3Want = top;
+    if (screenOff && gL3Cur > l3Want) l3Down = 4;
+    if (l3Want > gL3Cur || (l3Want < gL3Cur && ++l3Down >= 4)) {
+        gL3Cur = l3Want;
+        l3Down = 0;
+        setL3Level(l3Want);
+    } else if (l3Want == gL3Cur) {
+        l3Down = 0;
+    }
+}
+
 // Touches on the screen and input from the keyboard cover.
 uint32_t userInputs() {
     return (&native_hid_input_events ? native_hid_input_events[6] : 0) + (&native_keyboard_input_count ? native_keyboard_input_count : 0);
@@ -247,7 +292,9 @@ uint32_t gpuSubmits() {
 void governorThread(void *, wait_result_t) {
     uint64_t lastIdle[kCpus] = {}, lastT = mach_absolute_time();
     for (unsigned c = 0; c < kCpus; ++c) lastIdle[c] = sheng_cpu_idle_mach((int)c);
-    unsigned cur[3] = {}, down[3] = {}, quiet[3] = {};
+    unsigned down[3] = {}, quiet[3] = {};
+    bool l3Ready = false;
+    unsigned l3Down = 0;
     bool ready[3] = {};
     uint64_t boostAbs = 0, boostEnd = 0;
     nanoseconds_to_absolutetime((uint64_t)gBoostMs * 1000000, &boostAbs);
@@ -302,7 +349,13 @@ void governorThread(void *, wait_result_t) {
         rec.abs = t;
         rec.flags = (boost ? 1 : 0) | (framing ? 2 : 0);
         IOLockLock(gLock);
-        for (unsigned d = 0; d < 3; ++d) {
+        auto &cur = gCur;
+        for (unsigned d = 0; d <= 3; ++d) {
+            // Vote L3 last, even when the final CPU domain is disabled.
+            if (d == 3) {
+                updateL3(ready, screenOff, l3Ready, l3Down);
+                break;
+            }
             Window &w = gDomain[d];
             if (!w.va || !(rd32(w.va, kRegEnable) & 1)) continue;
             Levels &l = gLevels[d];
@@ -396,6 +449,22 @@ void governorThread(void *, wait_result_t) {
         }
     }
 }
+}
+
+extern "C" void sheng_cpufreq_sleep_quiesce(void) {
+    if (!gLock) return;
+    IOLockLock(gLock);
+    for (unsigned d = 0; d < 3; ++d) {
+        if (gDomain[d].va && (rd32(gDomain[d].va, kRegEnable) & 1) && gLevels[d].count) {
+            setLevel(d, 0);
+            gCur[d] = 0;
+        }
+    }
+    if (gL3.va && (rd32(gL3.va, kRegEnable) & 1) && gL3Levels.count) {
+        setL3Level(0);
+        gL3Cur = 0;
+    }
+    IOLockUnlock(gLock);
 }
 
 extern "C" void sheng_cpufreq_poll(void) {

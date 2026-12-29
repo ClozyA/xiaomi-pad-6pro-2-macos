@@ -18,6 +18,7 @@
 #include <pexpert/pexpert.h>
 extern "C" {
 #include "ShengSleep.h"
+#include "ShengPowerPolicy.h"
 #include "TouchBoard.h"
 }
 #include "LiuqinSleep.h"
@@ -133,6 +134,8 @@ IOReturn sleepWake(void *, void *, UInt32 message, IOService *, void *, vm_size_
         IOLog("liuqin sleep: going to sleep, lid %s\n", lidClosed() ? "closed" : "open");
         sheng_wifi_awdl_sleep_quiesce();
         sheng_wifi_sleep_radio(1);
+        if (sheng_cpufreq_sleep_quiesce) sheng_cpufreq_sleep_quiesce();
+        if (sheng_gpu_sleep_quiesce) sheng_gpu_sleep_quiesce();
         break;
     case kIOMessageSystemWillNotSleep:
         __atomic_store_n(&sheng_system_sleeping, 0u, __ATOMIC_RELEASE);

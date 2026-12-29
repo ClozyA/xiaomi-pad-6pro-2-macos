@@ -149,3 +149,11 @@ Windows Python 3.13 + MinGW 下，`scripts/check-telemetry-sync.py` 读取温度
 MiPadTools 直接从 LiuqinStatus 读取 `gpu-busy-pct`，省去每次轮询时导出并解析 `kern.unixnu_disp_diag` 的开销。DCVS 启用时，`native_gpu_dcvs[4]` 表示最近两秒的 GPU 忙碌时间占比，空闲时也发布 0%。DCVS 未启用时不发布该属性。
 
 `scripts/check-status.py` 在 Windows MinGW UCRT64 下通过 143 项检查。尚未上机测量开销变化。
+
+## 12 · L3 动态调频、GPU 低带宽去 ACV=8、初始档对齐与睡眠前降频
+
+- `cpufreq=4` 时，L3 按各就绪 CPU 域中最高的相对档位调频，升档立即生效，连续 4 个窗口要求降档才下调，熄屏当轮降至最低档。L3 沿用频率上限，不套用 CPU 最低频率或 turbo 过滤。
+- GPU 总线档 0–5 的 ACV 只保留提交位（`0x40000000`），仍提交 SH0/MC0。档 6–11 保留 ACV=8（`0x60000008`）。DCVS 从 `liuqin-gpu-pwrlevel` 对应的 HFI 档位起步。
+- 系统将睡眠时，Wi-Fi 关停后请求已启用且建表的 CPU 域和 L3 降至最低档，GPU 降至第 1 档（220 MHz）。睡眠与调频线程共用各自的锁和档位状态，GPU 投票失败后会重试。
+
+Windows MinGW 主机检查通过，覆盖功耗表、L3 调频模拟、睡眠调用顺序、HFI、熄屏策略和遥测同步。尚未上机验证睡眠唤醒或功耗变化。

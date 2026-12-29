@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Host checks of fast charging: package/ShengChargeAuth.c against a model of liuqin's charger firmware with Xiaomi's gauges and adapter
-(property numbers of Xiaomi's kernel source), the properties package/ShengBattmgr.c reads, and package/ConnectorTemp.h against a model of
-the PMIC's converter. What must hold: fast charging is permitted only after both gauges and the adapter answered right and while the
+(property numbers of Xiaomi's kernel source) and with chargers of other makers, the properties package/ShengBattmgr.c reads, and package/ConnectorTemp.h against a model of
+the PMIC's converter. What must hold: fast charging is permitted only after both gauges answered right, to a charger that did so too or that has a PPS contract, and while the
 connector's temperature reaches the firmware, the battery is not hot and the system is awake; and nothing sets a voltage or a current."""
 import ctypes
 import hashlib
@@ -57,9 +57,9 @@ int adc_run(unsigned value, unsigned wait, int fault, int *temperature, unsigned
     return rc;
 }
 static ShengChargeAuth a;
-void auth_init(void (*random)(void *, uint32_t), void (*hmac)(const uint8_t *, uint32_t, const uint8_t *, uint32_t, uint8_t *)) {
+void auth_init(void (*random)(void *, uint32_t), void (*hmac)(const uint8_t *, uint32_t, const uint8_t *, uint32_t, uint8_t *), int standard) {
     const ShengChargeCrypto crypto = {random, hmac};
-    sheng_charge_auth_init(&a, random ? &crypto : NULL);
+    sheng_charge_auth_init(&a, random ? &crypto : NULL, standard);
 }
 void auth_observe(int online, uint64_t now) {sheng_charge_auth_observe(&a, online, now);}
 void auth_reconnect(uint64_t now) {sheng_charge_auth_reconnect(&a, now);}
@@ -78,6 +78,7 @@ int auth_state(void) {return (int)a.state;}
 int auth_written(void) {return a.written;}
 uint32_t auth_blocked(void) {return a.blocked;}
 int auth_attempts(void) {return a.attempts;}
+int auth_standard(void) {return a.standard;}
 int auth_host_wait(void) {return a.state == ChargeHostRole;}
 int auth_finished(void) {return a.state == ChargeDone || a.state == ChargeFailed;}
 int auth_failed(void) {return a.state == ChargeFailed;}
@@ -120,14 +121,14 @@ def words(data):
 class Tablet:
     """The firmware with what hangs on it, and the owner's loop (ShengBattery.cpp pump)."""
 
-    def __init__(self, lib, crypto, enabled=True, **supply):
+    def __init__(self, lib, crypto, enabled=True, standard=1, **supply):
         self.lib, self.now, self.online = lib, 1000, False
         self.supply = dict(real=8, port=31, pdo2=0x9c, svid=0x2717, genuine=True, contract_ms=0, host=1) | supply
         self.gauges = [GAUGE_KEY, TABLES['gauge_keys'][1]]
         self.props, self.log, self.problems, self.challenge, self.permit = {AUTHENTIC: 0, SLAVE: 0}, [], [], None, None
         self.connector, self.battery, self.refuse, self.silent, self.host_asked = 300, 3000, {}, {}, 0
         self.attached_ms = self.last_battery = 0
-        lib.auth_init(*(crypto if enabled else (type(crypto[0])(), type(crypto[1])())))
+        lib.auth_init(*(crypto if enabled else (type(crypto[0])(), type(crypto[1])())), standard)
 
     def attach(self, on=True):
         self.online, self.attached_ms = on, self.now
@@ -295,17 +296,40 @@ def main():
         for late in (3000, 30000):
             t = tablet(contract_ms=late); t.attach(); t.run(late + 25000); check(t.permit == 1, f'contract after {late} ms')
         t = tablet(real=6, pdo2=0); t.attach(); t.run(20000); check(t.permit == 1, 'a fixed PD contract of a Xiaomi charger')
-        # Supplies that are not Xiaomi's.
-        for name, supply, asked in (('a dedicated charger', dict(real=2, svid=0), 0), ('a computer', dict(real=7, svid=0), 0),
-                                    ('a PD charger', dict(real=6, svid=0), 0), ('a PPS charger', dict(real=8, svid=0), 1),
-                                    ('a counterfeit', dict(genuine=False), 3), ('no data role', dict(host=0), 3)):
-            t = tablet(**supply); t.attach(); t.run(60000)
-            check(1 not in t.writes(PERMIT) and t.permit == 0 and lib.auth_attempts() == asked, f'{name}: {lib.auth_attempts()} tries')
-            check(1 not in t.writes(VDM + 6), f'{name}: not told it is verified')
-            check(bool(t.host_asked) == bool(asked), f'{name}: data role')
+        # Supplies that get no permission, whatever may be charged with; and with charge-auth=2 also none that is not Xiaomi's.
+        fixed = (('a dedicated charger', dict(real=2, svid=0), 0), ('a computer', dict(real=7, svid=0), 0),
+                 ('a PD charger with fixed voltages', dict(real=6, svid=0), 0), ('PPS without its offer', dict(svid=0, pdo2=0), 0),
+                 ('a counterfeit with fixed voltages', dict(real=6, genuine=False), 3))
+        others = (('a PPS charger', dict(svid=0), 1), ('a PPS charger that keeps its data role', dict(svid=0, host=0), 1),
+                  ('a counterfeit', dict(genuine=False), 3), ('no data role', dict(host=0), 3))
+        for allowed, cases in ((1, fixed), (0, fixed + others)):
+            for name, supply, asked in cases:
+                t = tablet(standard=allowed, **supply); t.attach(); t.run(60000)
+                check(1 not in t.writes(PERMIT) and t.permit == 0 and lib.auth_attempts() == asked, f'{name}: {lib.auth_attempts()} tries')
+                check(1 not in t.writes(VDM + 6), f'{name}: not told it is verified')
+                check(bool(t.host_asked) == bool(asked), f'{name}: data role')
+        # Chargers of other makers with PPS: the permission after the tries at Xiaomi's challenge, and for as long as the contract stands.
+        for name, supply, asked in others:
+            t = tablet(**supply); t.attach(); t.run(45000)
+            check(t.writes(PERMIT) == [0, 1] and lib.auth_attempts() == asked and lib.auth_standard(), f'{name}: {t.writes(PERMIT)}')
+            check(1 not in t.writes(VDM + 6) and not lib.auth_failed(), f'{name}: not told it is verified')
+        t = tablet(svid=0); t.attach(); t.run(20000); check(t.permit == 1, 'a PPS charger within 20 s')
+        t.supply['port'] = 29; t.run(30000); check(t.writes(PERMIT) == [0, 1], 'the port between two requests of the contract')
+        t.supply['port'] = 31; t.supply['real'] = 6; t.run(11000); check(t.permit == 0, 'its contract turned into a fixed one')
+        t.run(30000); check(t.permit == 0, 'and stays one')
+        t.supply['real'] = 8; t.run(21000); check(t.permit == 1, 'and back')
+        t.supply['real'] = 6; t.run(10000); t.supply['real'] = 8; t.run(6000); check(t.permit == 1, 'and back at once')
+        t.battery = 4500; t.run(11000); check(t.permit == 0, 'a PPS charger and a hot battery')
+        t.battery = 3000; t.run(11000); check(t.permit == 1, 'which cooled')
+        t.connector = 700; t.run(2100); check(t.permit == 0, 'a PPS charger and a hot connector')
+        check(t.host_asked == 1, 'one change of the data role')
+        t.attach(False); t.run(1000); check(not t.permit, 'a PPS charger unplugged')
+        # A Xiaomi charger that shows its vendor only once the tablet is the data host.
+        t = tablet(svid=0); t.attach(); t.run(20000); t.supply['svid'] = 0x2717; t.run(15000)
+        check(t.permit == 1 and 1 in t.writes(VDM + 6), 'a vendor that shows late')
         # A gauge that is not Xiaomi's.
         for which in (0, 1):
-            t = tablet(); t.gauges[which] = bytes(32); t.attach(); t.run(60000)
+            t = tablet(svid=0x2717 * which); t.gauges[which] = bytes(32); t.attach(); t.run(60000)
             check(1 not in t.writes(PERMIT) and lib.auth_failed() and lib.auth_attempts() == 0 and lib.auth_blocked() & 2, f'gauge {which + 1}')
         # Left permitted by whatever ran before.
         t = tablet(); t.permit = 1; t.props[PERMIT] = 1; t.run(12000); check(t.permit == 0, 'a permission found at the start')

@@ -78,16 +78,27 @@ static void diagnostics(ShengChargeAuth *a, int result) {
     memset(a->expected, 0, sizeof a->expected);
 }
 static void decided(ShengChargeAuth *a, int result) {a->outcomes++; a->parked = 0; diagnostics(a, result);}
+static unsigned tries_allowed(const ShengChargeAuth *a) {return a->diagnostic[ChargeAdapterSvid] == XiaomiSvid ? Attempts : 1;}
+/* Asked again for a while, then with each refresh. */
+static void no_contract(ShengChargeAuth *a, uint64_t now) {
+    if (a->standard) {a->standard = 0; a->deadline_ms = now + ContractWaitMs;}
+    a->contract_step = 0;
+    if (now < a->deadline_ms) {a->due_ms = now + ContractPollMs; return;}
+    a->parked = 1; diagnostics(a, a->adapter_result);
+}
 static void failure(ShengChargeAuth *a, int result, uint64_t now) {
     a->errors++; a->last_result = result;
     if (a->state >= ChargeGaugeCheck && a->state <= ChargeGaugeMark) {
         if (a->tries < 10) {a->retries++; a->state = ChargeGaugeChallenge; a->due_ms = now + 200; return;}
     } else if (a->state == ChargeContract) {    /* not an answer about the adapter: asked again like a contract that is not there yet */
-        if (now < a->deadline_ms) {a->contract_step = 0; a->due_ms = now + ContractPollMs; return;}
-        a->parked = 1; diagnostics(a, 0); return;
-    } else if (a->attempts < (a->diagnostic[ChargeAdapterSvid] == XiaomiSvid ? Attempts : 1)) {
-        a->retries++; a->state = ChargeContract; a->contract_step = 0;
-        a->due_ms = now + 1000u * a->attempts; a->deadline_ms = a->due_ms + ContractWaitMs; return;
+        no_contract(a, now); return;
+    } else {
+        const int again = a->attempts < tries_allowed(a);
+        a->adapter_result = result;
+        if (again || a->allow_standard) {       /* once more, or as another maker's charger: either way its contract first */
+            a->retries += (uint32_t)again; a->state = ChargeContract; a->contract_step = 0;
+            a->due_ms = now + (again ? 1000u * a->attempts : 0u); a->deadline_ms = a->due_ms + ContractWaitMs; return;
+        }
     }
     decided(a, result);
 }
@@ -112,23 +123,25 @@ static void contract(ShengChargeAuth *a, uint32_t value, uint64_t now) {
     int go = 0;
     switch (a->contract_step) {
     case 0: go = value == TypePd || value == TypePps; break;
-    case 1: go = value == SinkReady; break;
+    case 1: go = value == SinkReady || a->standard; break;  /* a PPS contract is asked for anew all the time while it charges */
     case 2: go = value || !pps; break;
-    default: if (value == XiaomiSvid || pps) {adapter_begin(a, now); return;}
+    default:
+        if ((value == XiaomiSvid || pps) && a->attempts < tries_allowed(a)) {adapter_begin(a, now); return;}
+        if (pps && a->attempts && a->allow_standard) {      /* looked at again with each refresh */
+            if (!a->standard) {a->standard = 1; a->outcomes++;}
+            a->parked = 1; diagnostics(a, 0); return;
+        }
     }
-    if (go) {a->contract_step++; return;}
-    a->contract_step = 0;
-    if (now < a->deadline_ms) {a->due_ms = now + ContractPollMs; return;}
-    a->parked = 1; diagnostics(a, 0);
+    if (go) a->contract_step++; else no_contract(a, now);
 }
-void sheng_charge_auth_init(ShengChargeAuth *a, const ShengChargeCrypto *crypto) {
+void sheng_charge_auth_init(ShengChargeAuth *a, const ShengChargeCrypto *crypto, int allow_standard) {
     memset(a, 0, sizeof *a);
-    a->written = -1;
+    a->written = -1; a->allow_standard = allow_standard != 0;
     if (crypto) {a->crypto = *crypto; a->enabled = crypto->random && crypto->hmac;}
 }
 void sheng_charge_auth_reconnect(ShengChargeAuth *a, uint64_t now) {
     const ShengChargeAuth old = *a;
-    sheng_charge_auth_init(a, &old.crypto);
+    sheng_charge_auth_init(a, &old.crypto, old.allow_standard);
     a->generation = old.generation; a->due_ms = now;
     a->outcomes = old.outcomes; a->permissions = old.permissions; a->connector_fed = old.connector_fed;
     a->battery_hundredths = old.battery_hundredths; a->battery_ms = old.battery_ms; a->battery_hot = old.battery_hot;
@@ -143,7 +156,7 @@ void sheng_charge_auth_observe(ShengChargeAuth *a, int online, uint64_t now) {
     if (!a->enabled) return;
     if (!a->online) {
         a->online = 1; a->generation++; a->state = ChargeGaugeCheck; a->due_ms = now;
-    } else if (a->state == ChargeDone && a->parked) {
+    } else if ((a->state == ChargeDone || a->state == ChargeFailed) && a->parked) {
         a->parked = 0; a->state = ChargeContract; a->contract_step = 0; a->due_ms = a->deadline_ms = now;
     } else if (a->state == ChargeDone || a->state == ChargeFailed) {
         a->diagnostic_due = 1;
@@ -166,7 +179,7 @@ int sheng_charge_auth_exclusive(const ShengChargeAuth *a) {
 }
 static uint32_t blocked(const ShengChargeAuth *a, uint64_t now) {
     return (a->online ? 0u : ChargeNoSupply) | (a->gauge_verified == BothGauges ? 0u : ChargeGaugesOpen) |
-           (a->adapter_verified ? 0u : ChargeAdapterOpen) | (a->battery_hot ? ChargeBatteryHot : 0u) |
+           (a->adapter_verified || a->standard ? 0u : ChargeAdapterOpen) | (a->battery_hot ? ChargeBatteryHot : 0u) |
            (a->connector_ms && now - a->connector_ms <= ConnectorFreshMs ? 0u : ChargeConnectorUnknown) |
            (a->battery_ms && now - a->battery_ms <= BatteryFreshMs ? 0u : ChargeBatteryUnknown) |
            (a->connector_hot ? ChargeConnectorHot : 0u) | (a->asleep ? ChargeAsleep : 0u);

@@ -11,6 +11,10 @@
  * temperature reaches the firmware as well (which protects the connector by it but cannot measure it), the battery is not hot and the
  * system is awake; it is taken back when one of these ends.
  *
+ * Chargers of other makers: one with a programmable contract (USB PD's PPS) gets the permission too when it does not answer Xiaomi's
+ * challenge, for as long as that contract stands. Xiaomi's system does not go that far; the Linux port of this tablet does. The firmware
+ * asks only for what the charger offers. A charger with fixed voltages alone is left to the firmware, which takes 9 V and 2 A.
+ *
  * The property numbers are liuqin's: those of sheng (Pad 6S Pro), which this file had before, differ from the fifth on. Sources:
  * Xiaomi's kernel source for this tablet (MiCode, liuqin-t-oss, qti_battery_charger) and yzddmr6/xiaomipad-6pro-mainline, whose
  * docs/FASTCHARGE.md describes the sequence as it works on this hardware. */
@@ -46,6 +50,8 @@ typedef struct {
     int32_t result, last_result, host_ready;
     uint8_t online, enabled, slave, tries, seed_index, vdm_command, diagnostic_cursor, diagnostic_due, cancelled;
     uint8_t purpose, contract_step, attempts, parked, matched;
+    uint8_t allow_standard, standard;   /* other makers' PPS chargers: whether they may, and whether this is one with its contract */
+    int32_t adapter_result;       /* how the last try at Xiaomi's challenge ended */
     uint8_t challenge[32], expected[32];
     /* the permission */
     int8_t written, writing;      /* what the firmware holds: 0, 1, or -1 not known */
@@ -56,7 +62,7 @@ typedef struct {
     uint8_t battery_hot, connector_hot, asleep;
 } ShengChargeAuth;
 
-void sheng_charge_auth_init(ShengChargeAuth *, const ShengChargeCrypto *);
+void sheng_charge_auth_init(ShengChargeAuth *, const ShengChargeCrypto *, int allow_standard);
 /* Retire an attachment. An outstanding exchange keeps its queue slot until its
  * reply or timeout, so the reply cannot advance a replacement attachment. */
 void sheng_charge_auth_reconnect(ShengChargeAuth *, uint64_t now_ms);

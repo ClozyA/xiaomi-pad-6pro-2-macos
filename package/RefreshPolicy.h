@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
 #pragma once
 
-// A software presentation target only. Parse whole tokens because the numeric
-// boot parser also accepts prefixes, suffixes and overflowing integers.
+// DisplayTimingProbe runs once before the display and frequency governors
+// start. A request for a hardware switch must never publish an unverified Hz.
+extern "C" unsigned liuqin_tm_scan_hz(void);
+
 namespace liuqin {
 struct Refresh {
     unsigned hz;
@@ -16,7 +18,9 @@ struct Refresh {
     }
 };
 
-inline Refresh refresh(const char *args) {
+// Parse whole tokens because the numeric boot parser also accepts prefixes,
+// suffixes and overflowing integers.
+inline Refresh requestedRefresh(const char *args) {
     unsigned hz = 0;
     bool seen = false, fixed = false;
     if (!args) return {60, true};
@@ -40,6 +44,50 @@ inline Refresh refresh(const char *args) {
     }
     if (!hz || (hz > 60 && !fixed)) return {60, true};
     return {hz, false};
+}
+
+enum class TmRequest { Off, Invalid, Probe, Hz120 };
+
+// Require a single, explicit opt-in. A touch firmware selection by itself
+// cannot identify a panel. The physical mode also needs a matching handoff.
+inline TmRequest tmRequest(const char *args, Refresh requested) {
+    const char *p = args;
+    if (!p) return TmRequest::Off;
+    TmRequest result = TmRequest::Off;
+    bool tm = false, inherited = false, invalid = false;
+    while (*p) {
+        if (*p == ' ' || *p == '\t') { ++p; continue; }
+        const char *start = p;
+        while (*p && *p != ' ' && *p != '\t') ++p;
+        const auto len = p - start;
+        auto key = [&](const char *s, int n) {
+            return len >= n && (len == n || start[n] == '=') && !__builtin_memcmp(start, s, unsigned(n));
+        };
+        if (key("tm-dsi", 6)) {
+            if (result != TmRequest::Off) return TmRequest::Invalid;
+            if (len == 12 && !__builtin_memcmp(start + 7, "probe", 5)) result = TmRequest::Probe;
+            else if (len == 10 && !__builtin_memcmp(start + 7, "120", 3)) result = TmRequest::Hz120;
+            else return TmRequest::Invalid;
+        } else if (key("touch-fw", 8)) {
+            invalid |= tm || len != 10 || start[9] != '1';
+            tm = true;
+        } else if (key("dpu-scanout", 11)) {
+            invalid |= inherited || len != 13 || start[12] != '0';
+            inherited = true;
+        } else if (key("dpu", 3)) invalid = true;
+    }
+    if (result == TmRequest::Off) return result;
+    if (invalid || !tm || !inherited || requested.fallback ||
+        requested.hz != (result == TmRequest::Probe ? 60u : 120u)) return TmRequest::Invalid;
+    return result;
+}
+
+inline Refresh refresh(const char *args) {
+    const auto requested = requestedRefresh(args);
+    const auto request = tmRequest(args, requested);
+    if (request == TmRequest::Invalid ||
+        (request == TmRequest::Hz120 && liuqin_tm_scan_hz() != 120)) return {60, true};
+    return requested;
 }
 } // namespace liuqin
 

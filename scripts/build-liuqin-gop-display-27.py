@@ -1015,7 +1015,7 @@ sources = [
     hid_probe,
     KITS / 'CpuFreqProbe.cpp', KITS / 'InputWake.h', KITS / 'RefreshPolicy.h',
     KITS / 'BacklightProbe.cpp',
-    KITS / 'DisplayTimingProbe.cpp',
+    KITS / 'DisplayTimingProbe.cpp', KITS / 'TmDsi.h',
     KITS / 'BoardClock.cpp',
     KITS / 'BoardClock.h',
     KITS / 'BootScreen.c', BOOT_SCREEN / 'BootScreen.h', BOOT_SCREEN / 'BootScreenArt.h',

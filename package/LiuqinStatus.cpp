@@ -13,6 +13,7 @@
 //   gpu-mhz, gpu-max-mhz             two-second mean GPU clock (current if unavailable) and maximum clock in MHz
 //   gpu-busy-pct                     GPU busy share over the last two seconds while DCVS is active
 //   refresh-hz                       software refresh target (60 Hz fallback)
+//   boot-scan-hz, tm-dsi-state       nominal boot DPU scan from both counters (0 unknown), TmDsi.h state
 //   pending-next                     "fastboot" or "update" while the next restart goes there
 // Settable by root and by the user at the screen:
 //   request-next = "fastboot"        the next restart goes to fastboot: the reboot reason in the power chip (BootReset.c), the same cell
@@ -38,6 +39,7 @@
 #include "HeatLimit.h"
 
 extern "C" volatile uint32_t native_usb_stats[56] __attribute__((weak_import));
+extern "C" unsigned liuqin_tm_scan_state(void);
 extern kmod_info_t g_kernel_kmod_info;
 extern "C" {
 // CpuFreqProbe.cpp: per cluster the sum of MHz x ns since the governor started, the ns it covers, and the highest level in MHz
@@ -134,6 +136,8 @@ public:
         if (!lock) return false;
         nanoseconds_to_absolutetime(500 * 1000 * 1000ull, &interval);
         number("refresh-hz", liuqin::refresh(PE_boot_args()).hz);
+        number("boot-scan-hz", liuqin_tm_scan_hz());
+        number("tm-dsi-state", liuqin_tm_scan_state());
         update();
         return true;
     }

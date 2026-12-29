@@ -98,12 +98,13 @@ static inline OskTarget osk_target(OskFacts now) {
     return target;
 }
 
-// Whether the system's keyboard has to be switched. Where it is the only way to type it comes back whenever it is closed;
-// otherwise it is closed once and is then the user's to open. LAST is what was wanted before.
-static inline bool osk_switches(enum OskState *last, enum OskState wanted, bool enabled) {
+// Whether the system's keyboard has to be switched. ENABLED is the setting, RUNNING its process: the setting outlives a restart, the
+// process does not (as in the source since 1.0.1). Where it is the only way to type it comes back whenever it is closed; otherwise it
+// is closed once and is then the user's to open. LAST is what was wanted before.
+static inline bool osk_switches(enum OskState *last, enum OskState wanted, bool enabled, bool running) {
     const bool changed = wanted != *last;
     *last = wanted;
-    return wanted == OSK_ON ? !enabled : wanted == OSK_OFF && enabled && changed;
+    return wanted == OSK_ON ? !(enabled && running) : wanted == OSK_OFF && (enabled || running) && changed;
 }
 
 #ifdef __cplusplus

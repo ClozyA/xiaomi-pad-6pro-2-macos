@@ -80,27 +80,32 @@ static void testStart() {
     }
 }
 
-// The system's keyboard through SEQUENCE: what is wanted, whether the keyboard is on, whether it has to be switched.
+// The system's keyboard through SEQUENCE: what is wanted, whether the setting is on and the program runs, whether it has to be switched.
 struct Step {
     OskState wanted;
-    bool enabled, switches;
+    bool enabled, running, switches;
 };
 
 static void testSystemKeyboard() {
     const Step sequence[] = {
-        {OSK_OFF, true, true},      // at startup with a keyboard attached, still on from the last session
-        {OSK_OFF, true, false},     // the user opened it
-        {OSK_OFF, false, false},    // and closed it
-        {OSK_ON, false, true},      // the only way to type
-        {OSK_ON, true, false},
-        {OSK_ON, false, true},      // the user closed it: it comes back
-        {OSK_OFF, true, true},      // the touch keyboard or a real one is there
-        {OSK_LEAVE, false, false},  // Switch Control is on
-        {OSK_LEAVE, true, false},
-        {OSK_ON, false, true},
+        {OSK_OFF, true, true, true},       // at startup with a keyboard attached, still on from the last session
+        {OSK_OFF, true, true, false},      // the user opened it
+        {OSK_OFF, false, false, false},    // and closed it
+        {OSK_ON, false, false, true},      // the only way to type
+        {OSK_ON, true, true, false},
+        {OSK_ON, false, false, true},      // the user closed it: it comes back
+        {OSK_ON, true, false, true},       // its program ended, or never started
+        {OSK_OFF, true, true, true},       // the touch keyboard or a real one is there
+        {OSK_LEAVE, false, false, false},  // Switch Control is on
+        {OSK_LEAVE, true, true, false},
+        {OSK_ON, false, true, true},
+        {OSK_OFF, false, true, true},      // the program without the setting goes too
     };
     OskState last = OSK_LEAVE;
-    for (const Step &step : sequence) assert(osk_switches(&last, step.wanted, step.enabled) == step.switches);
+    for (const Step &step : sequence) assert(osk_switches(&last, step.wanted, step.enabled, step.running) == step.switches);
+    // The login page after a restart: the setting is still on from the time before, and nothing runs yet (start 35).
+    last = OSK_LEAVE;
+    assert(osk_switches(&last, OSK_ON, true, false));
 }
 
 int main() {

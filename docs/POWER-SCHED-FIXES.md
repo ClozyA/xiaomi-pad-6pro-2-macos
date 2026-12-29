@@ -76,3 +76,9 @@ TurnipMetal 仅在提交成功且 `ibs > 0` 时递增独立计数。WindowServer
 CPUFreq 合计 TurnipMetal 和 m2v 方法 5、19、21 的提交次数，最近 4 个采样窗口中至少 2 个有提交时维持频率下限。m2v 统计数组的声明与弱定义统一为 `[22][4]`。
 
 Windows Python 3.13 + MinGW 下，`scripts/check-gpu-feedback.py` 通过。`scripts/check-gpu-core.py` 因 MinGW 缺少 `GpuHost.h` 所需的 `sys/mman.h` 未能编译。尚未上机验证。
+
+## 06 · 修正调度补丁的 SM8475（4+3+1）大核掩码
+
+SM8475 的 CPU0–3 属于 E 核。P 核集合为 `0xF0`，其中 CPU4–6 是同一频域的 A710 Gold（`0x70`），CPU7 是 X2 Prime（`0x80`）。角色 2 和 RT 应优先选择空闲 Gold，仅 CPU7 空闲时选 CPU7。两处停车判断均要求推荐的 P 核有 1–3 个且不含 CPU6，四核全推荐时不触发停车策略。
+
+`python scripts/check-sched-topology.py` 检查两个补丁的 hunk 行数和衔接，并编译提取的 C 代码，遍历 16 种 P 核组合。尚未上机验证。

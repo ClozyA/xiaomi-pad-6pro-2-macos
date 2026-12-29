@@ -19,6 +19,10 @@ for path in ('package/CpuFreqProbe.cpp', 'package/BootDiagExport.c', 'package/Bo
     if not shapes or any(re.sub(r'\s', '', shape) != '[22][4]' for shape in shapes):
         raise SystemExit(f'{path}: expected native_adreno_method_stats[22][4], found {shapes}')
 
+display27 = (ROOT / 'scripts/build-liuqin-gop-display-27.py').read_text(encoding='utf-8')
+if 'weak, visibility("hidden"))) volatile uint32_t native_liuqin_gpu_submits = 0;' not in display27:
+    raise SystemExit('build-liuqin-gop-display-27.py: missing weak default for native_liuqin_gpu_submits')
+
 
 def section(source, start, end):
     begin = source.index(start)

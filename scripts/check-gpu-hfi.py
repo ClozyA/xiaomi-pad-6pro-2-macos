@@ -86,8 +86,22 @@ int main(void) {
         CHECK(vote(8) == PongGpuSuccess && elapsed == times[i] && !dev.hfi.pending_header);
     }
     start(5100);
-    CHECK(vote(13) == PongGpuTimeout && elapsed == 5000 && dev.hfi.pending_header == wire);
+    unsigned cur = 5;
+    int vote_dirty = 0;
+    if (vote(13) == PongGpuSuccess) { cur = 13; vote_dirty = 0; } else { vote_dirty = 1; }
+    CHECK(cur == 5 && vote_dirty == 1 && elapsed == 5000 && dev.hfi.pending_header == wire);
     uint32_t old = wire;
+    wait_us(NULL, 100); /* old ACK arrives between calls; hardware is now at 13 while cur == 5 */
+    delay = 200;
+    /* Next window wants 5 (== cur): vote_dirty forces re-sync instead of leaving hardware at 13. */
+    CHECK(5 != cur || vote_dirty);
+    if (vote(5) == PongGpuSuccess) { cur = 5; vote_dirty = 0; }
+    CHECK(cur == 5 && !vote_dirty && sent == 2 && level == 5 && wire != old);
+    CHECK(elapsed == 200 && !dev.hfi.pending_header && reply[10] == reply[11]);
+
+    start(5100);
+    CHECK(vote(13) == PongGpuTimeout && elapsed == 5000 && dev.hfi.pending_header == wire);
+    old = wire;
     wait_us(NULL, 100); /* old ACK arrives between calls */
     delay = 200;
     CHECK(vote(1) == PongGpuSuccess && sent == 2 && level == 1 && wire != old);
@@ -151,3 +165,6 @@ with tempfile.TemporaryDirectory(prefix='liuqin-gpu-hfi-') as directory:
     subprocess.run([cc, '-std=c11', '-Wall', '-Wextra', '-Werror', '-O1', '-I', DRIVER,
                     *sources, '-o', binary], check=True, env=env)
     subprocess.run([binary], check=True, env=env)
+
+platform_src = (DRIVER / 'PongAdrenoPlatform.cpp').read_text(encoding='utf-8')
+assert 'if (want != cur || vote_dirty)' in platform_src, 'PongAdrenoPlatform.cpp must re-sync after failed vote'

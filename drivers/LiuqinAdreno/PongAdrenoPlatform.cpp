@@ -693,6 +693,7 @@ static void gpu_dcvs_loop(void *, wait_result_t)
     uint64_t win_busy = 0, win_ns = 0, win_mhz = 0;
     uint32_t touches = user_inputs();
     bool idle = false;
+    bool vote_dirty = false;
 
     for (;;) {
         IOSleep(16);
@@ -756,14 +757,16 @@ static void gpu_dcvs_loop(void *, wait_result_t)
             if (want > top) want = top;
         }
 
-        if (want != cur) {
+        if (want != cur || vote_dirty) {
             const unsigned bus = PongAdrenoPowerLevels[PongAdrenoPowerLevelCount - want].bus;
             if (PongAdrenoGmuVotePerfLevel(&gmu, want, bus) == PongGpuSuccess) {
                 cur = want;
+                vote_dirty = false;
                 native_gpu_dcvs[1] = cur;
                 native_gpu_dcvs[2] = native_gpu_dcvs[2] + 1;
                 native_liuqin_gpu_stats[4] = mhz[cur];
             } else {
+                vote_dirty = true;
                 native_gpu_dcvs[3] = native_gpu_dcvs[3] + 1;
             }
         }

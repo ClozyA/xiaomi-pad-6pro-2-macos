@@ -90,3 +90,14 @@ CPUFreq 按刚结束窗口的投票档位和调档前的硬件读数记账。原
 温度读者按序列号校验整组快照，重试 64 次仍冲突就跳过本次更新。CPUFreq 先写完整记录再以 release 发布计数，启动诊断以 acquire 读取。新增 `heat-cpu0` 至 `heat-cpu2`（有效上限，千分比）和 `power-mode`（1 为低电量模式）。GPU 扩展字段缺失时显示 `-`，保留 MiPadTools 的 `busy` 百分比格式。
 
 Windows Python 3.13 + MinGW 下，`scripts/check-telemetry-sync.py` 读取温度快照和环形缓冲区尾记录各 100 万次，均无错配。MinGW 缺少 ASan、UBSan 库，`scripts/check-status.py` 去掉这两个编译选项并使用临时 .exe 后通过 142 项检查。尚未上机验证。
+
+## 07b · 复核修补：GPU 超时后同档重同步与跨 kit 弱符号兜底
+
+### 改动
+
+- `drivers/LiuqinAdreno/PongAdrenoPlatform.cpp` 在 `gpu_dcvs_loop` 增加 `vote_dirty` 标记：投票失败时置位，成功时清零，并将触发条件改为 `if (want != cur || vote_dirty)`。若高档投票超时但 GMU 稍后实际完成切档，下一拍即使回落到 `want == cur` 也会立即回收迟到 ACK 并把硬件同步回目标档位。
+- `scripts/build-liuqin-gop-display-27.py` 为 `native_liuqin_gpu_submits` 增加隐藏弱定义 `= 0`，避免不链接 Adreno kit 时 `CpuFreqProbe.cpp` 出现未定义符号。
+
+### 主机验证
+
+`scripts/check-gpu-hfi.py` 与 `scripts/check-gpu-feedback.py` 均通过。尚未上机验证。

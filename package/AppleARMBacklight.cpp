@@ -40,6 +40,8 @@
 // GeniI2c.h error, or a setup code), [10] interrupts from engine a, [11] from engine b, [12] interrupt mode (0 polling, 1 attached, else
 // the attach result), [13] transfer timeouts, [14] attach tries, [15] transfers done
 extern "C" {extern volatile int32_t native_backlight_stats[16];}
+extern "C" {uint32_t native_backlight_edges;}
+extern "C" void sheng_cpufreq_panel_wake(void) __attribute__((weak_import));
 // The last brightness asked for: [0] level, [1] fade in milliseconds; [2] request timer runs, [3] fades begun from a request; [4] interrupts
 // with no status bit set, [5] the last status an interrupt saw.
 extern "C" {volatile int32_t native_backlight_request[6];}
@@ -140,6 +142,14 @@ void ioWrite(void *ctx, uint32_t reg, uint32_t value) {wr(static_cast<volatile u
 void fail(int step, int error) {native_backlight_stats[9] = error; native_backlight_stats[0] = -step;}
 void bump(int index) {native_backlight_stats[index] = native_backlight_stats[index] + 1;}
 
+void publishBrightness(int32_t level) {
+    const int32_t previous = __atomic_exchange_n(&native_backlight_stats[2], level, __ATOMIC_RELEASE);
+    if ((previous == 0) == (level == 0)) return;
+    // The initial read establishes the lit baseline before the service is ready.
+    if (native_backlight_stats[0] >= 3) __atomic_fetch_add(&native_backlight_edges, 1u, __ATOMIC_RELEASE);
+    if (level != 0 && sheng_cpufreq_panel_wake) sheng_cpufreq_panel_wake();
+}
+
 // Interrupt context: read and clear the engine's status, keep it for the work loop and signal it. Nothing else.
 void seIrq(void *context) {
     const unsigned index = (unsigned)(uintptr_t)context;
@@ -225,7 +235,7 @@ class ShengBacklight : public IOService {
             break;
         case StepWriteMsb:
             e.written = (int32_t)e.sending;
-            if (ok) native_backlight_stats[2] = (int32_t)e.sending;
+            if (ok) publishBrightness((int32_t)e.sending);
             break;
         default:
             break;
@@ -555,7 +565,7 @@ class ShengBacklight : public IOService {
         const int32_t read = native_backlight_stats[3] > 0 ? native_backlight_stats[3] : native_backlight_stats[4];
         level = to = target = read > 0 ? (uint32_t)read : kMaxLevel / 2;
         // The CPU and GPU governors take 0 for a dark panel; until the first brightness write it shows the level read.
-        if (native_backlight_stats[2] == 0) native_backlight_stats[2] = (int32_t)level;
+        if (native_backlight_stats[2] == 0) publishBrightness((int32_t)level);
         // CoreBrightness finds the backlight by backlight-control = true and takes it for the built-in display's only when
         // IOObjectConformsTo(service, "AppleARMBacklight") holds (CBDisplayContaineriOS findBacklight). Only for the built-in display
         // does CoreBrightness start the libEDR server (com.apple.libEDR.Notification) that QuartzCore's IOMFBServer sends to

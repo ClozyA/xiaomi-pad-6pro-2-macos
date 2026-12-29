@@ -44,11 +44,13 @@
 #include <IOKit/IOMemoryDescriptor.h>
 #include <pexpert/pexpert.h>
 #include <kern/thread.h>
+#include <kern/sched_prim.h>
 #include <mach/mach_time.h>
 #include "HeatLimit.h"
 
 extern "C" volatile uint32_t sheng_system_sleeping __attribute__((weak_import));
-extern "C" volatile int32_t native_backlight_stats[8] __attribute__((weak_import));
+extern "C" volatile int32_t native_backlight_stats[16] __attribute__((weak_import));
+extern "C" uint32_t native_backlight_edges __attribute__((weak_import));
 
 extern "C" {
 char native_cpufreq_row[120];
@@ -85,6 +87,13 @@ void sheng_wifi_awdl_panel_power(int on) __attribute__((weak_import));   // Wifi
 }
 static_assert(sizeof(native_cpufreq_rec) == 32, "cpufreq record");
 enum {kCpuFreqRing = 32768};   // BootDiagExport.c CpuFreqRing
+
+static uint32_t gPanelWake;
+
+extern "C" void sheng_cpufreq_panel_wake(void) {
+    __atomic_store_n(&gPanelWake, 1u, __ATOMIC_RELEASE);
+    thread_wakeup(event_t(&gPanelWake));
+}
 
 namespace {
 // SM8475 (liuqin): 3 EPSS domains (4x A510 cpus 0-3, 3x A710 cpus 4-6, 1x X2 cpu 7).
@@ -284,6 +293,31 @@ uint32_t userInputs() {
     return (&native_hid_input_events ? native_hid_input_events[6] : 0) + (&native_keyboard_input_count ? native_keyboard_input_count : 0);
 }
 
+void syncPanelPower(bool screenOff, bool &wasOff) {
+    if (screenOff == wasOff) return;
+    wasOff = screenOff;
+    if (sheng_wifi_awdl_panel_power) sheng_wifi_awdl_panel_power(!screenOff);
+}
+
+bool samplePanel(bool &wasOff, uint32_t &seen) {
+    // Edges alternate from an initially lit panel. Replay even a full off/on
+    // cycle between samples, keeping AWDL work off the backlight work loop.
+    const uint32_t edges = &native_backlight_edges ? __atomic_load_n(&native_backlight_edges, __ATOMIC_ACQUIRE) : seen;
+    const bool screenOff = &native_backlight_stats && native_backlight_stats[0] >= 3 &&
+                           __atomic_load_n(&native_backlight_stats[2], __ATOMIC_ACQUIRE) == 0;
+    while (seen != edges) syncPanelPower((++seen & 1u) != 0, wasOff);
+    // Brightness can already reflect the next edge before its count is published.
+    syncPanelPower(screenOff, wasOff);
+    return screenOff;
+}
+
+void waitForPanelWake() {
+    assert_wait_timeout(event_t(&gPanelWake), THREAD_UNINT, 128, NSEC_PER_MSEC);
+    // Register first so a wake between sampling and registration cannot be lost.
+    if (__atomic_load_n(&gPanelWake, __ATOMIC_ACQUIRE)) thread_wakeup(event_t(&gPanelWake));
+    thread_block(THREAD_CONTINUE_NULL);
+}
+
 uint32_t gpuSubmits() {
     return (&native_adreno_method_stats ? native_adreno_method_stats[5][0] + native_adreno_method_stats[19][0]
                                         + native_adreno_method_stats[21][0] : 0u)
@@ -308,15 +342,16 @@ void governorThread(void *, wait_result_t) {
     uint32_t full[3] = {}, late[3] = {};
     uint64_t fullVote[3] = {}, fullState[3] = {};   // sums of MHz over the windows counted in full
     bool wasOff = false;
+    uint32_t seen = 0;
     for (;;) {
-        const bool screenOff = (&native_backlight_stats && native_backlight_stats[0] >= 3 && native_backlight_stats[2] == 0);
-        if (screenOff != wasOff) {
-            wasOff = screenOff;
-            if (sheng_wifi_awdl_panel_power) sheng_wifi_awdl_panel_power(!screenOff);
-        }
+        __atomic_exchange_n(&gPanelWake, 0u, __ATOMIC_ACQUIRE);
+        const bool offBeforeWait = samplePanel(wasOff, seen);
         const bool sleepPending = &sheng_system_sleeping != nullptr &&
                                   __atomic_load_n(&sheng_system_sleeping, __ATOMIC_ACQUIRE);
-        IOSleep(sleepPending ? 250 : (screenOff ? 128 : 16));
+        if (sleepPending) IOSleep(250);
+        else if (offBeforeWait) waitForPanelWake();
+        else IOSleep(16);
+        const bool screenOff = samplePanel(wasOff, seen);
         const uint64_t t = mach_absolute_time(), dt = t - lastT;
         lastT = t;
         if (!dt) continue;

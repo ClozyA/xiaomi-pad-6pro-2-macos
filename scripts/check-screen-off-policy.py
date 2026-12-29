@@ -39,11 +39,25 @@ def check_sources():
     backlight = PACKAGE / "AppleARMBacklight.cpp"
     off = "native_backlight_stats[0] >= 3 && native_backlight_stats[2] == 0"
     sleeping = "&sheng_system_sleeping != nullptr && __atomic_load_n(&sheng_system_sleeping, __ATOMIC_ACQUIRE);"
-    check("CPU", cpu, f"const bool screenOff = (&native_backlight_stats && {off});",
-          "const bool sleepPending = " + sleeping, "IOSleep(sleepPending ? 250 : (screenOff ? 128 : 16));",
+    source = (PACKAGE / "CpuFreqProbe.cpp").read_text(encoding="utf-8")
+    check("panel", source, 'extern "C" void sheng_cpufreq_panel_wake(void) {',
+          "__atomic_store_n(&gPanelWake, 1u, __ATOMIC_RELEASE);", "thread_wakeup(event_t(&gPanelWake));",
+          "bool samplePanel(", "native_backlight_stats[0] >= 3 &&",
+          "__atomic_load_n(&native_backlight_stats[2], __ATOMIC_ACQUIRE) == 0;",
+          "syncPanelPower(screenOff, wasOff);", "return screenOff;")
+    check("wait", function(PACKAGE / "CpuFreqProbe.cpp", "waitForPanelWake"),
+          "assert_wait_timeout(event_t(&gPanelWake), THREAD_UNINT, 128, NSEC_PER_MSEC);",
+          "if (__atomic_load_n(&gPanelWake, __ATOMIC_ACQUIRE)) thread_wakeup(event_t(&gPanelWake));",
+          "thread_block(THREAD_CONTINUE_NULL);")
+    check("CPU", cpu, "__atomic_exchange_n(&gPanelWake, 0u, __ATOMIC_ACQUIRE);",
+          "const bool offBeforeWait = samplePanel(wasOff, seen);",
+          "const bool sleepPending = " + sleeping, "if (sleepPending) IOSleep(250);",
+          "else if (offBeforeWait) waitForPanelWake();", "else IOSleep(16);",
+          "const bool screenOff = samplePanel(wasOff, seen);", "if (!dt) continue;",
           "IOLockLock(gLock);", "const bool sleeping = " + sleeping,
           "if (!screenOff && !sleeping && boostAbs", "if (!screenOff && !sleeping && frameAbs",
           "const bool framing = !screenOff && !sleeping &&", "const bool boost = !screenOff && !sleeping &&",
+          "for (unsigned d = 0; d <= 3; ++d)", "updateL3(ready, screenOff, sleeping, l3Ready, l3Down);",
           "if (sleeping) { want = 0;",
           "if (prevCur > top || ((screenOff || sleeping) && prevCur > want)) down[d] = 4;", "IOLockUnlock(gLock);")
     check("GPU", gpu, "bool was_screen_off = false, was_sleeping = false;",
@@ -72,6 +86,12 @@ def check_sources():
           "((screenOff && !busyPoll) ? idlePollTicks : pollTicks));",
           "if (gEvents != seen)", "else { IOSleep((screenOff && !busyPoll) ? 200 : 50);")
     check("backlight", backlight.read_text(encoding="utf-8"),
+          'extern "C" void sheng_cpufreq_panel_wake(void) __attribute__((weak_import));',
+          "void publishBrightness(", "__atomic_exchange_n(&native_backlight_stats[2], level, __ATOMIC_RELEASE);",
+          "if ((previous == 0) == (level == 0)) return;",
+          "if (level != 0 && sheng_cpufreq_panel_wake) sheng_cpufreq_panel_wake();",
+          "case StepWriteMsb:", "if (ok) publishBrightness((int32_t)e.sending);",
+          "if (native_backlight_stats[2] == 0) publishBrightness((int32_t)level);",
           "native_backlight_stats[0] = impersonated ? 4 : 3;")
     wake = function(backlight, "wakeFired")
     check("wake", wake, "&gWaking", "sender->setTimeoutMS(20);", "self->darkWatch",
@@ -84,29 +104,113 @@ HOST = r"""
 #include <cassert>
 #include <cstdint>
 #include <initializer_list>
+#include <vector>
 
 volatile uint32_t sheng_system_sleeping;
 struct Levels { unsigned count; uint32_t khz[16]; };
 unsigned cur[3], down[3], quiet[3], changes[3], vote[3];
 void setLevel(unsigned d, unsigned level) { vote[d] = level; }
 
-void tick(const Levels &l, unsigned d, bool screenOff, unsigned load, unsigned top) {
+void tick(const Levels &l, unsigned d, bool screenOff, unsigned load, unsigned top,
+          bool framing = false, bool boost = false) {
     const unsigned prevCur = cur[d];
     uint64_t busy[3] = {};
     busy[d] = load;
     const bool sleeping = __atomic_load_n(&sheng_system_sleeping, __ATOMIC_ACQUIRE);
-    const bool framing = false, boost = false;
-    const unsigned gFramePct = 0;
+    const unsigned gFramePct = 75;
     // POLICY
 }
 
+// Only the scheduler and hardware are simulated. An unregistered wake is lost.
+using event_t = void *;
+constexpr int THREAD_UNINT = 0, THREAD_CONTINUE_NULL = 0, NSEC_PER_MSEC = 1000000;
+event_t waiting;
+unsigned elapsed, wakes;
+void (*early)(), (*during)();
+void thread_wakeup(event_t event) {
+    ++wakes;
+    if (waiting == event) waiting = nullptr;
+}
+void assert_wait_timeout(event_t event, int, unsigned ms, int scale) {
+    assert(!waiting && ms == 128 && scale == NSEC_PER_MSEC);
+    if (early) early();
+    waiting = event;
+}
+void thread_block(int) {
+    if (waiting && during) { elapsed = 1; during(); }
+    if (waiting) elapsed = 128;
+    waiting = nullptr;
+}
+void IOSleep(unsigned ms) { elapsed = ms; if (during) during(); }
+volatile int32_t stats[16] = {3, 0, 1};
+uint32_t edges, submitsCount, inputs, native_cpufreq_boosts, native_cpufreq_frame[2];
+auto *panel = &stats;
+auto *counter = &edges;
+auto *gpu = &submitsCount;
+auto *sleepFlag = &sheng_system_sleeping;
+#define native_backlight_stats (*panel)
+#define native_backlight_edges (*counter)
+#define native_liuqin_gpu_submits (*gpu)
+#define native_adreno_method_stats (*static_cast<uint32_t *>(nullptr))
+#define sheng_system_sleeping (*sleepFlag)
+uint32_t userInputs() { return inputs; }
+uint32_t gpuSubmits() { return submitsCount; }
+std::vector<int> notifications;
+void (*sheng_wifi_awdl_panel_power)(int) = [](int on) { notifications.push_back(on); };
+// HELPERS
+auto wakeHook = &sheng_cpufreq_panel_wake;
+#define sheng_cpufreq_panel_wake wakeHook
+void publishBrightness(int32_t level) {
+    // PUBLISH
+}
+void light() { publishBrightness(42); }
+void dark() { publishBrightness(0); }
+uint64_t mach_absolute_time() { return elapsed; }
+void cycle(void (*action)(), bool before = false) {
+    static bool wasOff;
+    static uint32_t seen, touches, submits, recent = 1;
+    uint64_t lastT = 0, boostAbs = 300, frameAbs = 100, boostEnd = 0, frameEnd = 0;
+    early = before ? action : nullptr;
+    during = before ? nullptr : action;
+    elapsed = 0;
+    do {
+        // WAIT
+        const bool sleeping = false;
+        // FEEDBACK
+        Levels l = {12, {}};
+        for (unsigned i = 0; i < l.count; ++i) l.khz[i] = (i + 1) * 100000;
+        for (unsigned d = 0; d < 3; ++d) tick(l, d, screenOff, 1000, 11, framing, boost);
+    } while (false);
+}
+
 int main() {
+    cycle(dark);
+    assert(elapsed == 16 && cur[0] == 6 && cur[1] == 4 && cur[2] == 4);
+    assert(notifications == std::vector<int>{0});
+    ++inputs; ++submitsCount;
+    cycle(light);
+    assert(elapsed == 1 && native_cpufreq_boosts == 1 && native_cpufreq_frame[1] == 1);
+    assert(cur[0] == 11 && cur[1] == 11 && cur[2] == 11);
+    assert((notifications == std::vector<int>{0, 1}));
+    const unsigned previous = wakes;
+    publishBrightness(43);
+    assert(wakes == previous);
+    cycle(dark);
+    cycle(light, true);  // dt == 0, wake just before assert_wait_timeout
+    assert(elapsed == 0 && (notifications == std::vector<int>{0, 1, 0, 1}));
+    cycle(dark);
+    cycle([] { light(); dark(); light(); });
+    cycle(nullptr);
+    assert(elapsed == 16 && (notifications == std::vector<int>{0, 1, 0, 1, 0, 1, 0, 1}));
+    cycle(dark);
+    cycle(nullptr);
+    assert(elapsed == 128 && notifications.size() == 9 && notifications.back() == 0);
     for (unsigned count : {3u, 12u, 13u}) {
         Levels l = {count, {}};
         for (unsigned i = 0; i < count; ++i) l.khz[i] = (i + 1) * 100000;
         const unsigned top = count - 1;
         for (unsigned d = 0; d < 3; ++d) {
-            cur[d] = down[d] = 0;
+            cur[d] = down[d] = quiet[d] = 0;
             tick(l, d, false, 1000, top);
             assert(cur[d] == top && vote[d] == top);
             __atomic_store_n(&sheng_system_sleeping, 1u, __ATOMIC_RELEASE);
@@ -143,6 +247,14 @@ def simulate(cpu):
     floors = cpu.index("if (framing)", telemetry)
     end = cpu.index("const uint64_t voteNs", floors)
     policy = cpu[start:telemetry] + cpu[floors:end]
+    source_text = (PACKAGE / "CpuFreqProbe.cpp").read_text(encoding="utf-8")
+    helpers = source_text[source_text.index("static uint32_t gPanelWake;"):source_text.index("namespace {")]
+    helpers += source_text[source_text.index("void syncPanelPower("):source_text.index("uint32_t gpuSubmits()")]
+    publish = function(PACKAGE / "AppleARMBacklight.cpp", "publishBrightness")
+    wait = cpu[cpu.index("__atomic_exchange_n(&gPanelWake"):cpu.index("uint64_t busy[3]")]
+    feedback = cpu[cpu.index("if (!screenOff && !sleeping && boostAbs"):cpu.index("rec.flags =")]
+    program = HOST.replace("// POLICY", policy).replace("// HELPERS", helpers).replace("// PUBLISH", publish)
+    program = program.replace("// WAIT", wait).replace("// FEEDBACK", feedback)
     windows = os.name == "nt"
     compiler = os.getenv("CXX", "g++" if windows else "c++")
     env = os.environ.copy()
@@ -155,7 +267,7 @@ def simulate(cpu):
     with tempfile.TemporaryDirectory() as tmp:
         source = Path(tmp) / "policy.cpp"
         exe = Path(tmp) / ("policy.exe" if windows else "policy")
-        source.write_text(HOST.replace("// POLICY", policy), encoding="utf-8")
+        source.write_text(program, encoding="utf-8")
         subprocess.run([compiler, *flags, str(source), "-o", str(exe)], check=True, env=env)
         subprocess.run([str(exe)], check=True, env=env)
 

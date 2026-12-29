@@ -1,0 +1,80 @@
+--- a/dp_rx.c
++++ b/dp_rx.c
+@@ -2424,6 +2424,8 @@
+ 
+ #include "pong_awdl.h"
+ #include "awdl_rx.inc"
++#include "pong_reorder.h"
++#include "reorder_rx.inc"
+ 
+ static void ath11k_dp_rx_deliver_msdu(struct ath11k *ar, struct napi_struct *napi,
+ 				      struct sk_buff *msdu,
+@@ -3751,7 +3753,8 @@
+ }
+ 
+ static int
+-ath11k_dp_process_rx_err_buf(struct ath11k *ar, u32 *ring_desc, int buf_id, bool drop)
++ath11k_dp_process_rx_err_buf(struct ath11k *ar, u32 *ring_desc, int buf_id, bool drop,
++			     struct pong_reorder_round *outside)
+ {
+ 	struct ath11k_pdev_dp *dp = &ar->dp;
+ 	struct dp_rxdma_ring *rx_ring = &dp->rx_refill_buf_ring;
+@@ -3780,7 +3783,8 @@
+ 			 DMA_FROM_DEVICE);
+ 
+ 	if (drop) {
+-		dev_kfree_skb_any(msdu);
++		if (!outside || !pong_reorder_keep(ar, outside, msdu, (struct hal_reo_dest_ring *)ring_desc))
++			dev_kfree_skb_any(msdu);
+ 		return 0;
+ 	}
+ 
+@@ -3839,8 +3843,10 @@
+ 	dma_addr_t paddr;
+ 	u32 *desc;
+ 	bool is_frag;
+-	u8 drop = 0;
+-
++	u8 drop;
++	struct pong_reorder_round round = {};
++
++	__skb_queue_head_init(&round.vital);
+ 	tot_n_bufs_reaped = 0;
+ 	quota = budget;
+ 
+@@ -3857,7 +3863,9 @@
+ 	while (budget &&
+ 	       (desc = ath11k_hal_srng_dst_get_next_entry(ab, srng))) {
+ 		struct hal_reo_dest_ring *reo_desc = (struct hal_reo_dest_ring *)desc;
+-
++		bool outside;
++
++		drop = 0;
+ 		ab->soc_stats.err_ring_pkts++;
+ 		ret = ath11k_hal_desc_reo_parse_err(ab, desc, &paddr,
+ 						    &desc_bank);
+@@ -3885,6 +3893,7 @@
+ 		/* Process only rx fragments with one msdu per link desc below, and drop
+ 		 * msdu's indicated due to error reasons.
+ 		 */
++		outside = !is_frag && pong_reorder_entry(&round, reo_desc);
+ 		if (!is_frag || num_msdus > 1) {
+ 			drop = 1;
+ 			/* Return the link desc back to wbm idle list */
+@@ -3901,7 +3910,7 @@
+ 
+ 			ar = ab->pdevs[mac_id].ar;
+ 
+-			if (!ath11k_dp_process_rx_err_buf(ar, desc, buf_id, drop)) {
++			if (!ath11k_dp_process_rx_err_buf(ar, desc, buf_id, drop, outside ? &round : NULL)) {
+ 				n_bufs_reaped[mac_id]++;
+ 				tot_n_bufs_reaped++;
+ 			}
+@@ -3930,6 +3939,7 @@
+ 		ath11k_dp_rxbufs_replenish(ab, i, rx_ring, n_bufs_reaped[i],
+ 					   ab->hw_params.hal_params->rx_buf_rbm);
+ 	}
++	pong_reorder_finish(ab, napi, &round);
+ 
+ 	return tot_n_bufs_reaped;
+ }

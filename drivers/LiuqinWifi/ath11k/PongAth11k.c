@@ -14,6 +14,7 @@
 #include "debug.h"
 #include "peer.h"
 #include "pong_recovery.h"
+#include "pong_reorder.h"
 #include <linux/mhi.h>
 
 int pong_ath11k_pci_init(void);
@@ -219,6 +220,12 @@ void nw_wifi_tx_reasons(char *out, int n)
     snprintf(out, n, "tx_pend=%d mgmt_pend=%d desc_na=%u/%u/%u misc_fail=%d", atomic_read(&ar->dp.num_tx_pending),
              atomic_read(&ar->num_pending_mgmt_tx), s->tx_err.desc_na[0], s->tx_err.desc_na[1], s->tx_err.desc_na[2],
              atomic_read(&s->tx_err.misc_fail));
+}
+/* What the chip refused to hand over (reorder/reorder_rx.inc). */
+void nw_wifi_rx_refused(char *out, int n)
+{
+    out[0] = 0;
+    if (g_hw) pong_reorder_state(((struct ath11k *)g_hw->priv)->ab, out, n);
 }
 void nw_wifi_rx_state(char *out, int n)
 {

@@ -115,9 +115,9 @@
 
    在 `fastboot` 所在的文件夹里运行；Windows PowerShell 写成 `.\fastboot`，macOS 和 Linux 写成 `./fastboot`。
 
-2. **在平板上安装**：点“安装 macOS”，选给安卓留多少空间（默认 16 GB，剩下的全部给 macOS），连 Wi‑Fi，确认。平板自己下载、写入、核对。中途断开可以接着装。
+2. **在平板上安装**：点“安装 macOS”，选给安卓留多少空间（双系统默认 16 GB；选 0 GB 就是只装 macOS 的单系统），选语言和地区，再选“使用默认账户”（`admin` / `admin`）或者自己设置管理员用户名和密码，连 Wi‑Fi，确认。平板自己下载、写入、核对。中途断开可以接着装。
 3. **开机选系统**：重新启动后先出现选择页，点一下要进的系统，或者按一下对应的键：**音量上**进 macOS，**音量下**进安卓，**电源键**进“安装与更新”。
-4. **改密码**：默认账户和密码都是 `admin`，装好以后请马上改，方法见[账户和密码](docs/INSTALL.md#账户和密码)。自动登录存的还是旧密码：想继续开机直接进桌面，改完要重新选一次“自动以此身份登录”。
+4. **改密码**：用了默认账户的话，账户和密码都是 `admin`，装好以后请马上改，方法见[账户和密码](docs/INSTALL.md#账户和密码)。自动登录存的还是旧密码：想继续开机直接进桌面，改完要重新选一次“自动以此身份登录”。自己设置过账户的，用安装时设的用户名和密码。
 
 | 平板上的安装程序 | 开机选择页 |
 | :---: | :---: |
@@ -133,7 +133,7 @@ macOS 和安卓装在同一台平板里，各用各的空间，每次开机选�
 
 **配置**
 
-1. **分空间**：安装时有一页“给安卓留多少空间？”，拖动滑块或点按钮。默认给安卓 16 GB，剩下的全部给 macOS；安卓里要装很多应用就多留一些。以后要改只能重新安装。
+1. **分空间**：安装时有一页“给安卓留多少空间？”，拖动滑块或点按钮。默认给安卓 16 GB，剩下的全部给 macOS；安卓里要装很多应用就多留一些。0–16 GB 之间滑块会磁吸到 0 GB 或 16 GB，不会出现 1–15 GB。选 **0 GB** 就是只装 macOS 的单系统：不给安卓留空间，开机选择页没有安卓入口。以后想用回安卓，先在“安装与更新”里点“把空间还给安卓”，再用电脑刷小米的官方线刷包。以后要改比例只能重新安装。
 2. **第一次进安卓**：重新启动，在选择页点 Android（或按**音量下**）。平板会进小米的 recovery，因为安卓的数据分区还没有格式化。选“清除数据”，再重新启动，在选择页再点一次 Android，然后像新平板一样设置。这一步只清安卓自己的空间，macOS 里的文件和设置都在。只有第一次需要这样做。
 
 **切换系统**：重新启动，在选择页点要进的那个。
@@ -232,6 +232,7 @@ macOS 自己的“软件更新”装不上，请在系统设置里关掉自动�
 | [Mesa](https://gitlab.freedesktop.org/mesa/mesa)（Turnip）、[UniXNU/AdrenoMetal](https://github.com/UniXNU/AdrenoMetal)、[llvm/llvm-project](https://github.com/llvm/llvm-project) | 显卡驱动和着色器编译器 |
 | [lenzhang/UniXNU-xiaomipad8pro](https://github.com/lenzhang/UniXNU-xiaomipad8pro)、[Droid-VM/UniXNU](https://github.com/Droid-VM-UniXNU/UniXNU)、[Thxsry/unixnu-elden](https://github.com/Thxsry/unixnu-elden) | 显卡驱动里的几个 Mesa 补丁 |
 | [yzddmr6/linux-sm8450-liuqin](https://github.com/yzddmr6/linux-sm8450-liuqin)、[yzddmr6/xiaomipad-6pro-mainline](https://github.com/yzddmr6/xiaomipad-6pro-mainline) | 小米平板 6 Pro 的主线 Linux：键盘保护套、扬声器、快充流程和板级资料；安装程序就运行在它的内核上 |
+| [linux-apfs/linux-apfs-rw](https://github.com/linux-apfs/linux-apfs-rw) | 安装程序的 `apfs.ko`：在平板上把选好的账户、语言和地区写进新的数据卷 |
 | [FFT-infra/QcomXnuUsbDebug](https://github.com/FFT-infra/QcomXnuUsbDebug)、[AsahiLinux/m1n1](https://github.com/AsahiLinux/m1n1) | 经 USB 输出启动日志 |
 | [linux-firmware](https://gitlab.com/kernel-firmware/linux-firmware) | 蓝牙固件 |
 | [lvgl/lvgl](https://github.com/lvgl/lvgl)、[DaveGamble/cJSON](https://github.com/DaveGamble/cJSON)、[Ubuntu](https://ubuntu.com)、[notofonts/noto-cjk](https://github.com/notofonts/noto-cjk) | 安装程序的界面、工具和字体 |

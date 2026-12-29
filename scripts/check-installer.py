@@ -99,6 +99,11 @@ def partitions(folder):
         expect(storage.table.entries == before, 'the table is not the factory one after giving the space back')
         refused(lambda: storage.shared(8), 'too little for Android was accepted')
         refused(lambda: storage.shared(100000), 'more than the storage was accepted')
+        storage.apply(storage.shared(0))
+        expect(storage.tail == ['macos'] and storage.userdata is None and storage.macos.last == storage.table.last_usable and
+               storage.macos.first % disk.ALIGN == 0 and storage.table.entries[:34 * 128] == others, 'the single-system layout is wrong')
+        refused(lambda: storage.whole(), 'a single-system table was given back to Android')
+        refused(lambda: storage.shared(16), 'a single-system table accepted Android space')
     # A damaged or foreign table is refused and nothing is written.
     for name, change in (('entry', (2 * BLOCK + 5000, 1)), ('header', (BLOCK + 60, 1)), ('backup', ((sectors - 1) * BLOCK + 60, 1))):
         factory(path)

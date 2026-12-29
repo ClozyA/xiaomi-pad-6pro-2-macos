@@ -58,9 +58,29 @@ Linux、触屏界面和选择页取自以前的镜像，安装程序自己的 Py
 | `firmware/StartStage/` | 开机选择页。它是启动分区里最先运行的代码，决定进 macOS、安卓还是安装程序 |
 | `installer/tablet/` | 平板上的安装程序：分区表、从 Apple 下载和解密、核对、数据卷、启动镜像、Wi‑Fi |
 | `installer/tablet/model.py` | 检测内存、存储和屏幕，判断安装包里有没有这台平板的版本，哪些算社区适配 |
+| `installer/tablet/seedcfg.py` | 把选好的账户、语言和地区写进新的数据卷；选默认的就原样用安装包里的 |
 | `installer/ui/` | 触屏界面 |
+| `installer/apfs.ko` | 安装程序的 Linux 用来挂载数据卷的内核模块，来源和重新编译的办法见[下面](#重新编译-apfsko) |
 | `installer/init`、`installer/inputs.toml` | 安装环境的第一个程序、外部文件的版本和校验值 |
 | `scripts/start_image.py` | 把选择页、macOS、安卓和安装程序放进一个启动镜像，也能从里面取回安卓的镜像 |
+
+数据卷模板（`pack/版本/seed`）从 0.1.18 之后带着简体中文、中国大陆和上海时区。沿用以前的模板也能装，只是选默认设置时安装程序要在平板上现写一次；删掉 `seed` 重新做一次 `pack` 就有了。
+
+### 重新编译 apfs.ko
+
+仓库里的 `installer/apfs.ko` 是 [@Dimerry](https://github.com/Dimerry) 编译的 [linux-apfs-rw](https://github.com/linux-apfs/linux-apfs-rw)（GPL-2.0）提交 `03187127`，加上 `installer/patches/linux-apfs-rw-empty-free-queue.patch`。它只能装进安装程序现在的内核 `6.17.0-rc1-liuqin-next20261112b-gc25f056e0c20`，换内核就要重新编译。用同一版 GCC（Ubuntu 15.2.0-16ubuntu1）从源码再编译过一次，代码、数据和重定位都一样，不同的只有版本字符串和一个源文件路径。
+
+内核源码是 [yzddmr6/linux-sm8450-liuqin](https://github.com/yzddmr6/linux-sm8450-liuqin) 的 `c25f056e0c20`，配置藏在内核自己里面（`scripts/extract-ikconfig`）：
+
+```sh
+export ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu-
+cp 安装程序内核的配置 linux/.config
+make -C linux olddefconfig modules_prepare
+git -C linux-apfs-rw apply installer/patches/linux-apfs-rw-empty-free-queue.patch
+(cd linux-apfs-rw && ./genver.sh)
+make -C linux M=$PWD/linux-apfs-rw KBUILD_MODPOST_WARN=1 modules
+aarch64-linux-gnu-strip --strip-debug linux-apfs-rw/apfs.ko
+```
 
 检查，改了上面任何一样都要跑：
 
@@ -68,7 +88,7 @@ Linux、触屏界面和选择页取自以前的镜像，安装程序自己的 Py
 | --- | --- |
 | `scripts/check-installer.py --core UniXNU --seed pack/0.1.5/seed` | 各种内存、存储和屏幕的检测与拒绝，两种内存的版本放在一个安装包里；分区表（含损坏的和不认识的）、断线续传、文件损坏、每一种大小的数据卷；用内核自己的代码读结果 |
 | `scripts/check-start-stage.py`、`scripts/check-start-menu.py`、`scripts/check-start-touch.py` | 选择页在 QEMU 里用按键和触摸启动三种系统，按键和手指的各种顺序，触摸芯片的模型收到完整固件并报出手指的位置 |
-| `scripts/check-installer-vm.py installer.img …` | 整个 `installer.img` 在一台虚拟平板里：别的内存和屏幕会被拒绝或标成社区适配（`--memory 8 --panel tm` 换一台虚拟平板走完全部步骤）；点触屏安装、中途断电、继续、从选择页进安装程序、联网更新、恢复安卓。约 8 分钟 |
+| `scripts/check-installer-vm.py installer.img …` | 整个 `installer.img` 在一台虚拟平板里：别的内存和屏幕会被拒绝或标成社区适配（`--memory 8 --panel tm` 换一台虚拟平板走完全部步骤）；点触屏安装、中途断电、继续、从选择页进安装程序、联网更新、恢复安卓；`install-single look-single restore-single` 是 0 GB 的单系统。约 8 分钟 |
 
 # 开发时从 Mac 启动
 

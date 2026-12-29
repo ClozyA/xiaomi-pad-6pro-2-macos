@@ -33,6 +33,7 @@ import model  # noqa: E402
 import net  # noqa: E402
 import payload  # noqa: E402
 import seed  # noqa: E402
+import seedcfg  # noqa: E402
 import start_image  # noqa: E402
 import system  # noqa: E402
 from disk import GIB, Refused, need  # noqa: E402
@@ -148,11 +149,12 @@ class Tablet:
         self.changed = set()      # what was written since the start: 'storage', 'boot'
         for _ in range(60):
             self.nodes = disk.nodes()
-            if {'userdata', 'metadata', 'boot_a', 'boot_b'} <= self.nodes.keys():
+            if {'metadata', 'boot_a', 'boot_b'} <= self.nodes.keys() and ('userdata' in self.nodes or 'macos' in self.nodes):
                 break
             time.sleep(0.5)
-        need({'userdata', 'metadata', 'boot_a', 'boot_b'} <= self.nodes.keys(), 'the storage was not found')
-        self.disk = self.nodes['userdata'][1]
+        need({'metadata', 'boot_a', 'boot_b'} <= self.nodes.keys() and ('userdata' in self.nodes or 'macos' in self.nodes),
+             'the storage was not found')
+        self.disk = (self.nodes.get('userdata') or self.nodes.get('macos'))[1]
         self.storage = disk.Storage(self.disk)
         suffix = self.words.get('androidboot.slot_suffix', '')
         if suffix not in ('_a', '_b'):    # the bootloader's own mark in the partition table
@@ -214,6 +216,8 @@ class Tablet:
 
     def macos_in_userdata(self):
         """macOS as it was installed from a Mac, in the place of Android's data."""
+        if 'userdata' not in self.nodes:
+            return False
         with open(self.nodes['userdata'][0], 'rb') as part:
             return part.read(8) == b'SHNGROOT'
 
@@ -335,6 +339,46 @@ class Installer:
 
     def message(self, title, text, button='知道了', **fields):
         self.ui.choose(title, text, [dict(id='ok', kind='main', title=button)], **fields)
+
+    def region(self):
+        items = [dict(id=code, title=info['title'], text=info['zone']) for code, info in seedcfg.REGIONS.items()]
+        return self.ui.choose('语言和地区', '选择语言、地区和时区。装好以后也可以在系统设置里改。', items, small=True, back=True)
+
+    def account(self):
+        choice = self.ui.choose('macOS 管理员',
+                                '安装时会创建管理员账户并启用自动登录。默认账户是 admin，密码也是 admin，登录后请马上改掉；也可以自己设置。',
+                                [dict(id='default', kind='main', title='使用默认账户', text='admin / admin'),
+                                 dict(id='custom', kind='main', title='自己设置用户名和密码', text='创建管理员账户并启用自动登录')], back=True)
+        if choice == 'default':
+            return seedcfg.DEFAULT_USER, seedcfg.DEFAULT_PASSWORD
+        error, user = '', ''
+        while True:
+            user = self.ui.ask('type', title='用户名',
+                               text=error or '以小写字母开头，只能包含小写字母、数字和下划线，最长 31 个字符。',
+                               button='下一步', least=1, value=user, back=True)['text']
+            fault = seedcfg.account_fault(user, 'x')
+            if fault == 'user':
+                error = '用户名要以小写字母开头，只能包含小写字母、数字和下划线，最长 31 个字符。'
+            elif fault == 'reserved':
+                error = '这是系统账户名，请换一个。'
+            else:
+                break
+        error = ''
+        while True:
+            password = self.ui.ask('type', title='密码', text=error or '为管理员账户设置密码。', button='下一步', least=1, value='', mask=True, back=True)['text']
+            confirm = self.ui.ask('type', title='确认密码', text='再输入一遍密码。', button='下一步', least=1, value='', mask=True, back=True)['text']
+            if password != confirm:
+                error = '两次输入的密码不一样，请重新输入。'
+                continue
+            if seedcfg.account_fault(user, password):
+                error = '密码不能为空。'
+                continue
+            return user, password
+
+    def settings(self):
+        region = self.region()
+        user, password = self.account()
+        return dict(user=user, password=password, region=region)
 
     def network(self, always=False):
         """Until there is one: a cable if there is one, otherwise the user's choice of Wi-Fi."""
@@ -479,27 +523,45 @@ class Installer:
     def install(self):
         tablet, storage = self.tablet, self.tablet.storage
         self.fitting()
-        self.ready()
+        self.ready(android=storage.userdata is not None)
+        # Without its boot image or its partition there is no Android to keep: Xiaomi's own fastboot package brings both back.
+        has_android = tablet.present.android is not None and storage.userdata is not None
         room = storage.room
         least_macos = -(-(self.pack.system['image_bytes'] + system.RESERVE) // GIB) + 1 + LEAST_MACOS
-        need(room >= disk.LEAST_ANDROID + least_macos, 'the storage is too small')
-        answer = self.ui.ask('share', title='给安卓留多少空间？', text='拖动滑块，或者点下面的按钮。剩下的全部给 macOS。', button='下一步', total=room,
-                             least=disk.LEAST_ANDROID, most=room - least_macos, value=disk.LEAST_ANDROID, back=True,
-                             note='macOS 系统本身占 18 GB 左右，其余放你的文件。以后想改这个比例，只能重新安装。')
+        need(room >= least_macos, 'the storage is too small')
+        if has_android:
+            answer = self.ui.ask('share', title='给安卓留多少空间？',
+                                 text='拖动滑块，或者点下面的按钮。剩下的全部给 macOS。0–16 GB 之间会磁吸到 0 GB 或 16 GB。',
+                                 button='下一步', total=room, least=0, most=room - least_macos, value=disk.LEAST_ANDROID,
+                                 android_least=disk.LEAST_ANDROID, back=True,
+                                 note='选 0 GB 只装 macOS（单系统），不给安卓留空间，开机也不再出现安卓入口。macOS 系统本身占 18 GB 左右，其余放你的文件。以后想改这个比例，只能重新安装。')
+            android_gib = answer['value']
+        else:
+            android_gib = 0
+        settings = self.settings()
         self.network()
-        lost = '安卓里的全部数据' if not tablet.mounted_macos() and not tablet.macos_in_userdata() else '安卓和现在这个 macOS 里的全部数据'
-        self.ui.choose('最后确认', f'安卓 {answer["value"]} GB，macOS {room - answer["value"]} GB。\n{lost}都会清空，照片、文件和软件都找不回来。',
+        if android_gib == 0:
+            space = f'只安装 macOS（单系统），全部 {room} GB 给 macOS，不给安卓留空间。'
+            lost = '平板上的全部数据（安卓、原来的 macOS 和两个系统的启动入口）'
+        else:
+            space = f'安卓 {android_gib} GB，macOS {room - android_gib} GB。'
+            lost = '安卓里的全部数据' if not tablet.mounted_macos() and not tablet.macos_in_userdata() else '安卓和现在这个 macOS 里的全部数据'
+        region_title = seedcfg.REGIONS[settings['region']]['title']
+        self.ui.choose('最后确认', f'{space}\n管理员账户 {settings["user"]}，语言和地区 {region_title}。\n{lost}都会清空，照片、文件和软件都找不回来。',
                        [dict(id='go', kind='danger', title='清空并安装', text='下载约 14 GB，时间主要看网速。')], back=True)
-        self.do_install(answer['value'])
+        self.do_install(android_gib, settings)
 
     def go_on(self):
         self.fitting()
         self.ready()
-        self.network()
-        if self.own_data():      # an update that stopped: the user's files are still there
+        own = self.own_data()
+        if own:      # an update that stopped: the user's files are still there
+            self.network()
             self.do_update()
         else:
-            self.do_install(None)
+            settings = self.settings()
+            self.network()
+            self.do_install(None, settings)
 
     def own_data(self):
         """The seed and the number of the macOS in the boot partition, if the data on the storage are that macOS's."""
@@ -535,21 +597,23 @@ class Installer:
             work.next()
             target.check()
 
-    def do_install(self, android):
+    def do_install(self, android, settings=None):
         """ANDROID: GiB for Android, None to go on with the partitions as they are."""
         tablet, pack = self.tablet, self.pack
+        settings = seedcfg.settings(**(settings or {}))
         steps = ['划分存储', '从苹果下载并写入系统', '核对写入的内容', '制作这台平板的启动部分', '写入启动分区']
         work = Work(self.ui, '正在安装 macOS', steps, [1, 70, 12, 14, 3], 1, self.stop)
         number = self.number()
         work.next()
         if android is not None:
-            writable(tablet.disk, True)
-            tablet.changed.add('storage')
-            tablet.storage.apply(tablet.storage.shared(android))
-            tablet.open_storage()
-            device = tablet.macos_device
-            wipe(tablet.nodes['userdata'][0])
-            wipe(tablet.nodes['metadata'][0])
+            if tablet.storage.userdata is not None:
+                writable(tablet.disk, True)
+                tablet.changed.add('storage')
+                tablet.storage.apply(tablet.storage.shared(android))
+                tablet.open_storage()
+            for name in ('userdata', 'metadata'):
+                if name in tablet.nodes:
+                    wipe(tablet.nodes[name][0])
         device = tablet.macos_device
         writable(device, True)
         work.next()
@@ -558,14 +622,17 @@ class Installer:
             self.put_system(target, work)
             work.next()
             blob, size, identity = seed.for_size(pack.seeds, system.largest_seed(target.bytes, pack.system['image_bytes']))
+            blob, identity = seedcfg.apply(blob, identity, settings)
             target.new_store(size, identity)
             image = self.boot_image(blob, number, work)
             target.finish(pack.manifest())
         finally:
             target.close()
         self.write_boot(image, work)
+        account = ('账户是 admin，密码也是 admin，进去以后请马上改掉。' if (settings['user'], settings['password']) == (seedcfg.DEFAULT_USER, seedcfg.DEFAULT_PASSWORD)
+                   else f'账户是 {settings["user"]}，密码是你刚才设置的。')
         self.message('装好了', '点下面的按钮重新启动。开机会先停在选择页：点 macOS，或者按一下音量上键。\n\n'
-                     '第一次进 macOS 要多等一两分钟。账户是 admin，密码也是 admin，进去以后请马上改掉。', '重新启动')
+                     '第一次进 macOS 要多等一两分钟。' + account, '重新启动')
         restart()
 
     def boot_image(self, blob, number, work):
@@ -579,7 +646,8 @@ class Installer:
             volume = self.pack.volume(lambda start, length: self.fetch(start, length, count), folder)
         touch = self.tablet.model.touch
         installer = bootimage.environment(self.pack, INITRD.read_bytes(), touch) if INITRD.exists() else None
-        return bootimage.build(self.pack, volume, blob, number, self.tablet.present.android, installer, touch,
+        android = self.tablet.present.android if self.tablet.storage.userdata is not None else None
+        return bootimage.build(self.pack, volume, blob, number, android, installer, touch,
                                lambda done, total: work.report(total + 2 * done, 3 * total))
 
     def write_boot(self, image, work):

@@ -1,16 +1,19 @@
 /* SPDX-License-Identifier: BSD-2-Clause-Patent */
 /* How much of its highest frequency a hot part may still use, and any part in Low Power Mode: pure rules, shared by ThermalProbe.cpp and scripts/check-heat-limit.py.
  * Nothing on this tablet lowers a clock for heat by itself: on 2026-12-26 a music player's animation kept the processor at 94 to 96
- * degrees for minutes, cores 4 to 6 at their highest 2745 MHz and the GPU around 800 MHz. The temperature is looked at four times a
- * second. It is held at 85 degrees, not at the 90 (GPU 85) where Linux starts on this chip: the tablet has no fan and is held in the
+ * degrees for minutes, cores 4 to 6 at their highest 2745 MHz and the GPU around 800 MHz. The temperature is checked four times a
+ * second except when cool and dark. It is held at 85 degrees, not at the 90 (GPU 85) where Linux starts on this chip: the tablet has no fan and is held in the
  * hand. jcs66/UniXNU-liuqin-ipados27 has a limit too (package/ThermalCap.h), in steps of a fifth of the levels. */
 #ifndef LIUQIN_HEAT_LIMIT_H
 #define LIUQIN_HEAT_LIMIT_H
 
+#include <stdbool.h>
 #include <stdint.h>
 
 enum {
     HEAT_PERIOD_MS = 250,
+    HEAT_IDLE_PERIOD_MS = 1000,
+    HEAT_COOL_MC = 65000,
     HEAT_CPU_MC = 85000,
     HEAT_GPU_MC = 85000,     /* in start 19 it was 80: the processor beside it kept the GPU at its lowest limit */
     HEAT_FAR_MC = 5000,      /* so much above it the limit falls three steps at a time */
@@ -23,6 +26,14 @@ enum {
 };
 
 struct heat_limit { uint32_t pm, cool; };
+
+static inline uint32_t heat_limit_period_ms(bool screen_off, bool limited, const int32_t mc[4])
+{
+    if (!screen_off || limited) return HEAT_PERIOD_MS;
+    for (unsigned i = 0; i < 4; ++i)
+        if (mc[i] == INT32_MIN || mc[i] >= HEAT_COOL_MC) return HEAT_PERIOD_MS;
+    return HEAT_IDLE_PERIOD_MS;
+}
 
 /* MC is INT32_MIN when the sensors gave nothing: that is not cool. */
 static inline void heat_limit_next(struct heat_limit *s, int32_t hold_mc, int32_t mc)

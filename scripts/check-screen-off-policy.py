@@ -68,12 +68,27 @@ def check_sources():
           "was_sleeping = sleeping;", "if (screen_off || sleeping) { want = 1; idle = true; load = {};",
           "if (want != cur || vote_dirty)", "IOLockUnlock(g_dcvs_lock);")
     check("thermal", thermal.read_text(encoding="utf-8"),
-          'extern "C" { extern volatile int32_t native_backlight_stats[8] __attribute__((weak_import));')
+          'extern "C" { extern volatile int32_t native_backlight_stats[8] __attribute__((weak_import));',
+          'extern "C" void sheng_thermal_panel_wake(void) {',
+          "__atomic_store_n(&gHeatPanelWake, 1u, __ATOMIC_RELEASE);", "thread_wakeup(event_t(&gHeatPanelWake));")
     check("sampler", function(thermal, "samplerThread"),
           f"const bool screenOff = &native_backlight_stats != nullptr && {off};",
           "IOSleep(screenOff && gPeriodMs < 1000 ? 1000 : gPeriodMs);")
-    check("heat", (PACKAGE / "HeatLimit.h").read_text(encoding="utf-8"), "HEAT_PERIOD_MS = 250,")
-    check("heat", function(thermal, "heatThread"), "IOSleep(HEAT_PERIOD_MS);")
+    check("heat", (PACKAGE / "HeatLimit.h").read_text(encoding="utf-8"),
+          "HEAT_PERIOD_MS = 250,", "HEAT_IDLE_PERIOD_MS = 1000,", "HEAT_COOL_MC = 65000,")
+    check("heat wait", function(thermal, "waitForHeatPanelWake"),
+          "assert_wait_timeout(event_t(&gHeatPanelWake), THREAD_UNINT, HEAT_IDLE_PERIOD_MS, NSEC_PER_MSEC);",
+          "if (__atomic_load_n(&gHeatPanelWake, __ATOMIC_ACQUIRE)) thread_wakeup(event_t(&gHeatPanelWake));",
+          "thread_block(THREAD_CONTINUE_NULL);")
+    check("heat", function(thermal, "heatThread"), "uint32_t periodMs = HEAT_PERIOD_MS;",
+          "if (periodMs == HEAT_IDLE_PERIOD_MS) waitForHeatPanelWake(); else IOSleep(HEAT_PERIOD_MS);",
+          "if (!sheng_thermal_snapshot(groups)) { periodMs = HEAT_PERIOD_MS; continue; }",
+          "mc[i] = groups[group[i]];", "now |= limit[i].pm != HEAT_FULL;",
+          "__atomic_exchange_n(&gHeatPanelWake, 0u, __ATOMIC_ACQUIRE);",
+          "const bool screenOff = &native_backlight_stats != nullptr && native_backlight_stats[0] >= 3 &&",
+          "__atomic_load_n(&native_backlight_stats[2], __ATOMIC_ACQUIRE) == 0;",
+          "periodMs = heat_limit_period_ms(screenOff, now, mc);",
+          "if (now == limited && (!now || ++looks < 60000 / HEAT_PERIOD_MS)) continue;")
     check("buttons", buttons, "nanoseconds_to_absolutetime(50000000ull, &pollTicks);",
           "nanoseconds_to_absolutetime(200000000ull, &idlePollTicks);",
           "const bool blReady = (&native_backlight_stats && native_backlight_stats[0] >= 3);",
@@ -87,9 +102,11 @@ def check_sources():
           "if (gEvents != seen)", "else { IOSleep((screenOff && !busyPoll) ? 200 : 50);")
     check("backlight", backlight.read_text(encoding="utf-8"),
           'extern "C" void sheng_cpufreq_panel_wake(void) __attribute__((weak_import));',
+          'extern "C" void sheng_thermal_panel_wake(void) __attribute__((weak_import));',
           "void publishBrightness(", "__atomic_exchange_n(&native_backlight_stats[2], level, __ATOMIC_RELEASE);",
           "if ((previous == 0) == (level == 0)) return;",
-          "if (level != 0 && sheng_cpufreq_panel_wake) sheng_cpufreq_panel_wake();",
+          "if (level != 0) {", "if (sheng_cpufreq_panel_wake) sheng_cpufreq_panel_wake();",
+          "if (sheng_thermal_panel_wake) sheng_thermal_panel_wake();", "}",
           "case StepWriteMsb:", "if (ok) publishBrightness((int32_t)e.sending);",
           "if (native_backlight_stats[2] == 0) publishBrightness((int32_t)level);",
           "native_backlight_stats[0] = impersonated ? 4 : 3;")
@@ -105,6 +122,7 @@ HOST = r"""
 #include <cstdint>
 #include <initializer_list>
 #include <vector>
+#include "HeatLimit.h"
 
 volatile uint32_t sheng_system_sleeping;
 struct Levels { unsigned count; uint32_t khz[16]; };
@@ -125,20 +143,22 @@ void tick(const Levels &l, unsigned d, bool screenOff, unsigned load, unsigned t
 using event_t = void *;
 constexpr int THREAD_UNINT = 0, THREAD_CONTINUE_NULL = 0, NSEC_PER_MSEC = 1000000;
 event_t waiting;
-unsigned elapsed, wakes;
+static uint32_t gHeatPanelWake;
+unsigned elapsed, wakes, timeoutMs;
 void (*early)(), (*during)();
 void thread_wakeup(event_t event) {
     ++wakes;
     if (waiting == event) waiting = nullptr;
 }
 void assert_wait_timeout(event_t event, int, unsigned ms, int scale) {
-    assert(!waiting && ms == 128 && scale == NSEC_PER_MSEC);
+    assert(!waiting && ms == (event == &gHeatPanelWake ? 1000u : 128u) && scale == NSEC_PER_MSEC);
+    timeoutMs = ms;
     if (early) early();
     waiting = event;
 }
 void thread_block(int) {
     if (waiting && during) { elapsed = 1; during(); }
-    if (waiting) elapsed = 128;
+    if (waiting) elapsed = timeoutMs;
     waiting = nullptr;
 }
 void IOSleep(unsigned ms) { elapsed = ms; if (during) during(); }
@@ -159,6 +179,8 @@ std::vector<int> notifications;
 void (*sheng_wifi_awdl_panel_power)(int) = [](int on) { notifications.push_back(on); };
 // HELPERS
 auto wakeHook = &sheng_cpufreq_panel_wake;
+auto heatWakeHook = &sheng_thermal_panel_wake;
+#define sheng_thermal_panel_wake heatWakeHook
 #define sheng_cpufreq_panel_wake wakeHook
 void publishBrightness(int32_t level) {
     // PUBLISH
@@ -205,6 +227,15 @@ int main() {
     cycle(dark);
     cycle(nullptr);
     assert(elapsed == 128 && notifications.size() == 9 && notifications.back() == 0);
+    for (unsigned timing : {0u, 1u, 2u}) {
+        dark();
+        __atomic_exchange_n(&gHeatPanelWake, 0u, __ATOMIC_ACQUIRE);
+        early = timing == 1 ? light : nullptr;
+        during = timing == 2 ? light : nullptr;
+        elapsed = 0;
+        waitForHeatPanelWake();
+        assert(elapsed == (timing == 0 ? 1000u : timing == 1 ? 0u : 1u));
+    }
     for (unsigned count : {3u, 12u, 13u}) {
         Levels l = {count, {}};
         for (unsigned i = 0; i < count; ++i) l.khz[i] = (i + 1) * 100000;
@@ -250,6 +281,10 @@ def simulate(cpu):
     source_text = (PACKAGE / "CpuFreqProbe.cpp").read_text(encoding="utf-8")
     helpers = source_text[source_text.index("static uint32_t gPanelWake;"):source_text.index("namespace {")]
     helpers += source_text[source_text.index("void syncPanelPower("):source_text.index("uint32_t gpuSubmits()")]
+    thermal = PACKAGE / "ThermalProbe.cpp"
+    heat = thermal.read_text(encoding="utf-8")
+    helpers += heat[heat.index('extern "C" void sheng_thermal_panel_wake'):heat.index("namespace {")]
+    helpers += "void waitForHeatPanelWake() {" + function(thermal, "waitForHeatPanelWake") + "\n}\n"
     publish = function(PACKAGE / "AppleARMBacklight.cpp", "publishBrightness")
     wait = cpu[cpu.index("__atomic_exchange_n(&gPanelWake"):cpu.index("uint64_t busy[3]")]
     feedback = cpu[cpu.index("if (!screenOff && !sleeping && boostAbs"):cpu.index("rec.flags =")]
@@ -261,7 +296,7 @@ def simulate(cpu):
     if windows and (binary := shutil.which(compiler)):
         # Let MinGW's compiler helpers and the test load matching runtime DLLs.
         env["PATH"] = str(Path(binary).parent) + os.pathsep + env["PATH"]
-    flags = ["-std=c++17", "-Wall", "-Wextra"]
+    flags = ["-std=c++17", "-Wall", "-Wextra", "-I", str(PACKAGE)]
     if not windows:
         flags.append("-fsanitize=address,undefined")
     with tempfile.TemporaryDirectory() as tmp:
@@ -274,4 +309,4 @@ def simulate(cpu):
 
 if __name__ == "__main__":
     simulate(check_sources())
-    print("Screen-off source checks and CPU governor simulation passed.")
+    print("Screen-off source checks, CPU governor and thermal wake simulations passed.")

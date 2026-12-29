@@ -75,7 +75,7 @@
 | --- | --- | --- | --- |
 | CPU 调频 | [CpuFreqProbe.cpp](../package/CpuFreqProbe.cpp#L316) | 亮屏 16 ms，熄屏 128 ms | 亮屏长静置时尝试渐进退避，输入或 GPU 活动即时恢复 |
 | GPU 看门狗 | [LiuqinGpuStart.cpp](../drivers/LiuqinGpu/LiuqinGpuStart.cpp#L48-L68) / [LiuqinGpuHang.h](../drivers/LiuqinGpu/LiuqinGpuHang.h#L11) | 每 **250 ms** 无条件唤醒读寄存器，每 60 s 打印 8 KiB `IOLog` | GPU 完全空闲（`fence == lastSubmitted` 且无排队）或熄屏时退避至 1–2 s 或事件唤醒，降低日志刷屏 |
-| 温控保护 | [ThermalProbe.cpp](../package/ThermalProbe.cpp#L204-L234) / [HeatLimit.h](../package/HeatLimit.h) | `heatThread` 恒定每 **250 ms** 扫全部 3 个 TSENS 控制器 | 保留亮屏/高温 250 ms 保护；熄屏且未限频、温度远低于阈值（如 < 65 °C）时可退避至 1000 ms，升温或亮屏立即恢复 |
+| 温控保护 | [ThermalProbe.cpp](../package/ThermalProbe.cpp#L217-L262) / [HeatLimit.h](../package/HeatLimit.h) | 仅熄屏、未触发热限频且四组读数均有效并低于 65 °C 时，`heatThread` 才从 **250 ms** 退避至 **1000 ms** | 亮屏立即唤醒。采样发现任一组 ≥ 65 °C、读数缺失或快照失败，下一拍恢复 250 ms。已通过主机检查，未真机验证 |
 | 睡眠日志线程 | [LiuqinSleep.cpp](../package/LiuqinSleep.cpp#L127) | 已移除 1000 ms 轮询，注册完成后线程退出 | HasPoweredOn、WillNotSleep 和 WillSleep 按计数去重，暗唤醒在下次通知时补记最近一次等待。已做主机检查，未真机验证 |
 | BootLog 稳态扫描 | [BootLog.c](../package/BootLog.c#L1072-L1087) / [BootLog.c](../package/BootLog.c#L3175) | 已在 `diag != 1` 时跳过全进程和内核线程扫描，不启动每 5 s 唤醒的 `round_watch` | 保留稳态默认 15 s 写盘和 panic 同步刷盘。已做主机源码检查，未真机验证 |
 | 触控 | [TouchProbe.cpp](../package/TouchProbe.cpp#L934) | 正常使用 IRQ，挂接失败回退 8 ms，强制轮询 4 ms | 实机记录 IRQ 挂接成功率与回退时长 |
@@ -129,7 +129,7 @@
 
 ## 本地复测
 
-在仓库根目录使用 PowerShell 7、uv、Python 3.13 和 MinGW GCC/G++。以下 15 项在主机检查中通过（含 456 项温控检查、61,457 项 GPU 档位检查、5,000 次 HFI 投票与 319,323 项背光曲线检查）：
+在仓库根目录使用 PowerShell 7、uv、Python 3.13 和 MinGW GCC/G++。以下 15 项在主机检查中通过（含 1,480 项温控检查、61,457 项 GPU 档位检查、5,000 次 HFI 投票与 319,323 项背光曲线检查）：
 
 ```powershell
 $env:PYTHONUTF8 = '1'

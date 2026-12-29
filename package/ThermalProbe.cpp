@@ -29,6 +29,7 @@
 #include <IOKit/IOMemoryDescriptor.h>
 #include <IOKit/IODeviceMemory.h>
 #include <kern/thread.h>
+#include <kern/sched_prim.h>
 #include <kern/clock.h>
 #include <mach/mach_time.h>
 #include <pexpert/pexpert.h>
@@ -66,6 +67,13 @@ void sheng_thermal_probe(void);
 void sheng_thermal_sample(void);
 bool sheng_thermal_snapshot(int32_t out[THERMAL_GROUPS]);
 unsigned sheng_thermal_row(unsigned index, char *row, unsigned size);
+}
+
+static uint32_t gHeatPanelWake;
+
+extern "C" void sheng_thermal_panel_wake(void) {
+    __atomic_store_n(&gHeatPanelWake, 1u, __ATOMIC_RELEASE);
+    thread_wakeup(event_t(&gHeatPanelWake));
 }
 
 namespace {
@@ -206,13 +214,22 @@ void applyEffectiveHeatLimits() {
     } while (__atomic_load_n(&gHeatApplySeq, __ATOMIC_ACQUIRE) != seq);
 }
 
+void waitForHeatPanelWake() {
+    assert_wait_timeout(event_t(&gHeatPanelWake), THREAD_UNINT, HEAT_IDLE_PERIOD_MS, NSEC_PER_MSEC);
+    // Catch a panel transition between the brightness read and wait registration.
+    if (__atomic_load_n(&gHeatPanelWake, __ATOMIC_ACQUIRE)) thread_wakeup(event_t(&gHeatPanelWake));
+    thread_block(THREAD_CONTINUE_NULL);
+}
+
 void heatThread(void *, wait_result_t) {
     static const uint8_t group[4] = {THERMAL_GROUP_CPU_D0, THERMAL_GROUP_CPU_D1, THERMAL_GROUP_CPU_D2, THERMAL_GROUP_GPU};
     heat_limit limit[4] = {{HEAT_FULL, 0}, {HEAT_FULL, 0}, {HEAT_FULL, 0}, {HEAT_FULL, 0}};
     bool limited = false;
     unsigned looks = 0;
+    uint32_t periodMs = HEAT_PERIOD_MS;
     for (;;) {
-        IOSleep(HEAT_PERIOD_MS);
+        if (periodMs == HEAT_IDLE_PERIOD_MS) waitForHeatPanelWake();
+        else IOSleep(HEAT_PERIOD_MS);
         // Another sampler's values are as fresh.
         if (!__atomic_test_and_set(&gBusy, __ATOMIC_ACQUIRE)) {
             sampleTemperatures();
@@ -220,7 +237,10 @@ void heatThread(void *, wait_result_t) {
         }
         bool now = false;
         int32_t groups[THERMAL_GROUPS], mc[4];
-        if (!sheng_thermal_snapshot(groups)) continue;
+        if (!sheng_thermal_snapshot(groups)) {
+            periodMs = HEAT_PERIOD_MS;
+            continue;
+        }
         for (unsigned i = 0; i < 4; ++i) mc[i] = groups[group[i]];
         for (unsigned i = 0; i < 4; ++i) {
             heat_limit_next(&limit[i], i < 3 ? HEAT_CPU_MC : HEAT_GPU_MC, heat_limit_by(i, mc));
@@ -228,7 +248,11 @@ void heatThread(void *, wait_result_t) {
             now |= limit[i].pm != HEAT_FULL;
         }
         applyEffectiveHeatLimits();
-        // The first and the last, and one a minute between them.
+        __atomic_exchange_n(&gHeatPanelWake, 0u, __ATOMIC_ACQUIRE);
+        const bool screenOff = &native_backlight_stats != nullptr && native_backlight_stats[0] >= 3 &&
+                               __atomic_load_n(&native_backlight_stats[2], __ATOMIC_ACQUIRE) == 0;
+        periodMs = heat_limit_period_ms(screenOff, now, mc);
+        // Only sustained limiting counts toward the minute, always at HEAT_PERIOD_MS.
         if (now == limited && (!now || ++looks < 60000 / HEAT_PERIOD_MS)) continue;
         limited = now;
         looks = 0;

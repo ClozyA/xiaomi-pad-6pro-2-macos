@@ -541,6 +541,7 @@ extern void liuqin_wifi_start_optional(void) __attribute__((weak_import));
 extern "C" void liuqin_crash_report_log_start(void);
 extern "C" void liuqin_cpu_log_start(void);
 extern "C" void liuqin_login_log_start(void);
+extern "C" void liuqin_login_first_start(void);
 extern void native_hid_input_probe(void);
 extern volatile uint32_t armcpu_smp_running, armcpu_gic_boot[8], armcpu_smp_step[8], armcpu_smp_fail[8];
 extern volatile uint32_t armcpu_core_timer[8], armcpu_core_sgi[8];
@@ -687,6 +688,7 @@ void native_legacy_display_late_probe(void) {
     liuqin_crash_report_log_start();
     liuqin_cpu_log_start();
     liuqin_login_log_start();
+    liuqin_login_first_start();
     if (sheng_bluetooth_probe) sheng_bluetooth_probe();
     sheng_buttons_probe();
 #if defined(XNU_TARGET_OS_OSX) && XNU_TARGET_OS_OSX

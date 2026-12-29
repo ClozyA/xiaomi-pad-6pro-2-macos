@@ -783,6 +783,9 @@ board_objects.append(board_dir / 'CpuLog.o')
 # What the programs that build the desktop wait for after a login, into it as well.
 compile_c(KITS / 'LoginLog.c', board_dir / 'LoginLog.o', 'bsd/DEVELOPMENT/kern_exec.o.json')
 board_objects.append(board_dir / 'LoginLog.o')
+# The desktop's programs before the others after a login.
+compile_c(KITS / 'LoginFirst.c', board_dir / 'LoginFirst.o', 'bsd/DEVELOPMENT/kern_exec.o.json')
+board_objects.append(board_dir / 'LoginFirst.o')
 tm_bytes = tm_fw.read_bytes()
 (board_dir / 'NvtFirmwareTm.c').write_text(
     '/* Generated vendor TM touch firmware; build output only. */\n#include <stdint.h>\n'
@@ -1147,6 +1150,7 @@ sources = [
     KITS / 'CrashReportText.h',
     KITS / 'CpuLog.c',
     KITS / 'LoginLog.c',
+    KITS / 'LoginFirst.c',
     KITS / 'BatteryProbe.cpp',
     KITS / 'ShengBattery.cpp',
     KITS / 'LiuqinStatus.cpp',

@@ -163,6 +163,25 @@ int main() {
 		desktop = 60000; assert(!d.awaitsPage() && !offer(d, dock) && dock.idle());   // a full black window later is no matter
 		d.stopBootScreen();
 	}
+	{   // the desktop comes without its picture, and windows cover more than half of the black (0.1.17)
+		static Frame bare, night, terminal; bare.picture(0, 1000); bare.fill(1000, 1800, 0xff000000);
+		night.picture(0, 1200); night.fill(1200, 1800, 0xff000000); terminal.picture(0, 1250); terminal.fill(1250, 1800, 0xff000000);
+		NativeLegacyDisplay d; start(d);
+		offer(d, page); run(d, 5000); assert(shown == 1 && !d.screenHeld);
+		desktop = 9000; assert(!offer(d, page) && offer(d, bare)); run(d, 8000); assert(d.screenHeld && shown == 1);
+		assert(offer(d, page)); const unsigned ms = run(d, 5000);
+		assert(!d.screenHeld && shown == 2 && ms <= 600 && bare.idle() && page.idle());
+		assert(!offer(d, terminal) && terminal.idle());   // the desktop is up: a black window is a window
+		d.stopBootScreen();
+		NativeLegacyDisplay e; start(e);   // a picture that is a third black itself
+		offer(e, night); run(e, 5000); assert(shown == 1 && !e.screenHeld);
+		desktop = 1; assert(!offer(e, night) && night.idle());
+		e.stopBootScreen();
+		NativeLegacyDisplay f; start(f);   // it never comes: the limit
+		offer(f, page); run(f, 5000); desktop = 1; assert(offer(f, bare)); run(f, 60000);
+		assert(!f.screenHeld && shown == 2 && desktop >= 40000 && desktop <= 40400 && bare.idle());
+		f.stopBootScreen();
+	}
 	{   // the password is accepted: the page fades, the screen is black before and after the Dock's start, and once more with the desktop
 		NativeLegacyDisplay d; start(d);
 		offer(d, page); run(d, 5000); assert(shown == 1);

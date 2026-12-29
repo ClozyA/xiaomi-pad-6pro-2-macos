@@ -13,6 +13,7 @@ TEST = r"""
 #include <stdio.h>
 #include <string.h>
 #include "pong_reorder.h"
+#include "pong_counts.h"
 
 static unsigned after(unsigned first, unsigned step, unsigned every_ms, unsigned most)
 {
@@ -61,6 +62,21 @@ int main(void)
     e[57] = 0x24; assert(!pong_reorder_vital(e, n));
     assert(!pong_reorder_vital(e, 57));
     puts("reorder: 24 cases pass");
+
+    {   /* the firmware's answer: another block first, then the one with the counts, each word its own number */
+        unsigned char a[4 + 8 + 4 + 4 * 60]; struct pong_firmware_counts c = {0};
+        memset(a, 0xee, sizeof a);
+        a[0] = 27; a[1] = 8 << 4; a[2] = a[3] = 0;                          /* tag 27, 8 bytes */
+        a[12] = PONG_COUNTS_BLOCK; a[13] = (240 & 15) << 4; a[14] = 240 >> 4; a[15] = 0;
+        for (unsigned i = 0; i < 60; i++) {a[16 + 4 * i] = i; a[17 + 4 * i] = 1; a[18 + 4 * i] = a[19 + 4 * i] = 0;}
+        assert(pong_counts_read(a, sizeof a, &c));
+        assert(c.whole == 256 + 2 && c.broken == 256 + 3 && c.group == 256 + 41 && c.all == 256 + 42 && c.single == 256 + 43 &&
+               c.dropped == 256 + 45 && c.kept == 256 + 46);
+        assert(!pong_counts_read(a, sizeof a - 1, &c) && !pong_counts_read(a, 12, &c) && !pong_counts_read(a, 3, &c));
+        a[13] = 8 << 4; a[14] = 0;                                          /* too short a block is not read */
+        assert(!pong_counts_read(a, 24, &c));
+    }
+    puts("counts: 6 cases pass");
 }
 """
 
@@ -79,3 +95,6 @@ for name in re.findall(r'^static bool (pong_reorder_(?:entry|keep))|^static void
 # A frame refused for its packet number may be an old one sent again by somebody else.
 assert 'PN_CHECK_FAILED' not in code and 'PN_ERR_FLAG_SET' not in code
 print('reorder: the patch calls what it adds')
+for call in ('pong_counts_answer(ab, skb);', 'pong_counts_group(msdu->data, is_decrypted, err_bitmap);', '#include "counts_rx.inc"'):
+    assert added.count(call) == 1, f'{call} is not there exactly once'
+print('counts: the patch takes both')

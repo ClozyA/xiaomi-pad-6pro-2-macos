@@ -59,6 +59,7 @@ extern "C" ifnet_t sheng_ethernet_ifnet(void);
 #endif
 extern "C" void sheng_wifi_awdl_radio_power(int on) __attribute__((weak_import));
 extern "C" void nw_wifi_rx_refused(char *out, int n);   // PongAth11k.c
+extern "C" void nw_wifi_rx_groups(char *out, int n);
 extern "C" void native_wifi_logf(int level, const char *fmt, ...);
 extern "C" int sheng_wifi_file(const char *name, const uint8_t **data, size_t *size);
 extern "C" void sheng_wifi_wake(void);   // WifiProbe.cpp: the WiFi thread sends the queued frame now
@@ -1157,6 +1158,8 @@ void log_traffic() {
   log(6, "wifi-net: tx %s", tx);
   char refused[120]; nw_wifi_rx_refused(refused, sizeof refused);   // fits the 160-byte log line
   log(6, "wifi-net: rx refused %s", refused);
+  char groups[140]; nw_wifi_rx_groups(groups, sizeof groups);
+  log(6, "wifi-net: chip %s", groups);
   log(6, "wifi-net: in arp %u ip4 %u dhcp %u ip6 %u other %u, to all %u, to groups %u", gKindsIn.arp, gKindsIn.ip4, gKindsIn.dhcp, gKindsIn.ip6, gKindsIn.other, gKindsIn.all, gKindsIn.groups);
   log(6, "wifi-net: out arp %u ip4 %u dhcp %u ip6 %u other %u", gKindsOut.arp, gKindsOut.ip4, gKindsOut.dhcp, gKindsOut.ip6, gKindsOut.other);
   log(6, "wifi-net: input stalls %u, kicks %u, cleared after a kick %u, longest %u s", gStall.count, gStall.kicks, gStall.cleared, gStall.longest);

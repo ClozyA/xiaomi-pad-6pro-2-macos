@@ -9,10 +9,11 @@ enum {VerifyDigest = 1, ConnectorTemperature = 2, Authentic = 3, RealType = 6, V
       AdapterSvid = 18, PdVerified = 19, Pdo2 = 20, VdmState = 21, Pump1Current = 24, InputSuspend = 37, SlaveAuthentic = 139};
 enum {ChargeLimit = 10};             /* of the battery's properties: Xiaomi's thermal level, 0 to 15 */
 enum {VdmSeed = 4, VdmChallenge = 5, VdmVerified = 6, VdmCompensation = 7};
-enum {TypePd = 6, TypePps = 8, SinkReady = 31, XiaomiSvid = 0x2717, BothGauges = 3};
+enum {TypePd = 6, TypePps = 8, SinkReady = 31, XiaomiSvid = 0x2717, BothGauges = 3, NoHost = -95 /* the data role was refused */};
 enum {ForState, ForPermission, ForLevel, ForConnector, ForSuspend, ForResume, ForCheck};   /* what the request in flight is for */
 enum {
     ContractPollMs = 250, OffPollMs = 3000, ContractWaitMs = 8000, HostWaitMs = 8000, Attempts = 3,
+    UnnamedMs = 2500,                                    /* a PD charger without a vendor: how long that may still come by itself */
     ConnectorFreshMs = 10000, BatteryFreshMs = 75000,    /* the owner reads them every second and every minute at least */
     BatteryHot = 4500, BatteryCool = 4200,               /* hundredths of a degree */
     ConnectorHot = 650, ConnectorCool = 500,             /* tenths */
@@ -96,7 +97,10 @@ static void diagnostics(ShengChargeAuth *a, int result) {
     memset(a->expected, 0, sizeof a->expected);
 }
 static void decided(ShengChargeAuth *a, int result) {a->outcomes++; a->parked = 0; diagnostics(a, result);}
-static unsigned tries_allowed(const ShengChargeAuth *a) {return a->diagnostic[ChargeAdapterSvid] == XiaomiSvid ? Attempts : 1;}
+static unsigned tries_allowed(const ShengChargeAuth *a) {
+    if (a->diagnostic[ChargeAdapterSvid] == XiaomiSvid) return Attempts;
+    return !a->diagnostic[ChargeAdapterSvid] && a->diagnostic[ChargeRealType] == TypePd && a->adapter_result == NoHost ? 2 : 1;
+}
 /* Asked again for a while, then with each refresh. */
 static void no_contract(ShengChargeAuth *a, uint64_t now) {
     if (a->leaving) {a->contract_step = 0; a->due_ms = now + OffPollMs; return;}
@@ -112,9 +116,10 @@ static void failure(ShengChargeAuth *a, int result, uint64_t now) {
     } else if (a->state == ChargeContract) {    /* not an answer about the adapter: asked again like a contract that is not there yet */
         no_contract(a, now); return;
     } else {
-        const int again = a->attempts < tries_allowed(a);
         a->adapter_result = result;
-        if (again || a->allow_standard) {       /* once more, or as another maker's charger: either way its contract first */
+        const int again = a->attempts < tries_allowed(a);
+        /* once more, or as another maker's charger, or it may have shown its vendor meanwhile: either way its contract first */
+        if (again || a->allow_standard || !a->diagnostic[ChargeAdapterSvid]) {
             a->retries += (uint32_t)again; a->state = ChargeContract; a->contract_step = 0;
             a->due_ms = now + (again ? 1000u * a->attempts : 0u); a->deadline_ms = a->due_ms + ContractWaitMs; return;
         }
@@ -134,7 +139,11 @@ static void adapter_begin(ShengChargeAuth *a, uint64_t now) {
     a->attempts++; a->matched = 0; a->state = ChargeHostRole; a->host_ready = a->host_asked = 0; a->deadline_ms = now + HostWaitMs;
 }
 /* The supply's kind and the port's state, then the adapter's vendor. Whatever is missing may still come: the first contract is a fixed
- * one, the vendor is asked for after it. A computer's port never gets further, so it keeps its data role. */
+ * one, the vendor is asked for after it. The firmware asks for it only as the data host, which the tablet is not at first: Xiaomi's 33 W
+ * charger gets named without this side, the 67 W one stays without a vendor. So a PD charger without one is tried as well, and the data
+ * role that this takes gets it named. The firmware also keeps the last vendor when the cable is pulled (the 67 W charger was
+ * recognised as soon as the 33 W one had been there), so 0x2717 may be read from anything after a charger of Xiaomi's. A computer keeps
+ * its data role all the same: the port's owner refuses the request (QcomUcsi.h). */
 static void contract(ShengChargeAuth *a, uint32_t value, uint64_t now) {
     static const uint8_t slot[4] = {ChargeRealType, ChargePortState, ChargePdo2, ChargeAdapterSvid};
     a->diagnostic[slot[a->contract_step]] = (int32_t)value; a->diagnostic_valid |= 1u << slot[a->contract_step];
@@ -146,7 +155,9 @@ static void contract(ShengChargeAuth *a, uint32_t value, uint64_t now) {
     case 1: go = value == SinkReady || a->standard; break;  /* a PPS contract is asked for anew all the time while it charges */
     case 2: go = value || !pps; break;
     default:
-        if ((value == XiaomiSvid || pps) && a->allow_standard != ChargePpsUntried && a->attempts < tries_allowed(a)) {
+        if (!value && !pps && !a->unnamed_ms) a->unnamed_ms = now;
+        if ((value == XiaomiSvid || pps || (!value && now - a->unnamed_ms >= UnnamedMs)) &&
+            a->allow_standard != ChargePpsUntried && a->attempts < tries_allowed(a)) {
             adapter_begin(a, now); return;
         }
         if (pps && (a->attempts || a->allow_standard == ChargePpsUntried) && a->allow_standard) {   /* looked at again with each refresh */

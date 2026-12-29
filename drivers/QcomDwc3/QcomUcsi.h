@@ -95,7 +95,7 @@ struct QcomUcsi {
     int change_pending, change_read;   /* connector change latched; status read and awaiting ACK_CI */
     int connected, partner, usb, status_valid;   /* latest GET_CONNECTOR_STATUS */
     int data_host_requested, data_host_error, connect_change_latched;
-    uint32_t role_asked, role_busy, role_why;   /* SET_UOR: how often sent, how often BUSY was read, the last error status (bit 31: cancelled) */
+    uint32_t role_asked, role_busy, role_why;   /* SET_UOR: how often sent, how often BUSY was read, the last error status (bit 31: cancelled, bit 29: not sent to a computer) */
     /* SharkyWoA UCSI 1.2/2.0 metadata & recovery tracking */
     uint8_t num_connectors, init_conn_idx, active_conn, pending_conn_change;
     uint16_t features;
@@ -460,13 +460,15 @@ static inline uint32_t ucsi_tick(struct QcomUcsi *u, uint8_t *out) {
 }
 /* MiPPS authentication uses the host data role. SET_UOR leaves the power role
  * and the firmware's PD/PPS contract unchanged. Sent once until ucsi_data_host_again, as soon as the port shows a PD contract with a
- * source that is the host; before that and after it the port's status is asked for again. */
+ * source that is the host; before that and after it the port's status is asked for again. A computer, which says in its offer that it
+ * speaks USB, keeps its role: the connection to it would end. */
 static inline uint32_t ucsi_request_data_host(struct QcomUcsi *u, uint8_t *out) {
     if (u->state != kUcsiReady || !u->connected || u->data_host_error || u->partner == kUcsiPartnerUfp) return 0;
     if (u->data_host_requested || u->power_op_mode != kUcsiPwrOpModePd || u->partner != kUcsiPartnerDfp) {
         u->active_conn = 1;
         return ucsi_command(u, kUcsiAskStatus, out, kUcsiStatus);
     }
+    if (u->usb) {u->data_host_error = 1; u->role_why = 1u << 29; return 0;}
     u->data_host_requested = 1; u->role_asked++; u->role_why = 0;
     return ucsi_command(u, kUcsiSetDataHost, out, kUcsiDataHost);
 }

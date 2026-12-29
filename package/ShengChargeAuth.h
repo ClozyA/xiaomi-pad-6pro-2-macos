@@ -75,6 +75,7 @@ typedef struct {
     uint8_t allow_standard, standard;   /* other makers' PPS chargers: ChargeXiaomiOnly and so on, and whether this is one with its contract */
     uint8_t host_asked;           /* the owner has asked for the data role in this try */
     int32_t adapter_result;       /* how the last try at Xiaomi's challenge ended */
+    uint64_t unnamed_ms;          /* since when a PD charger is there without a vendor */
     uint8_t challenge[32], expected[32];
     /* the permission */
     int8_t written, writing;      /* what the firmware holds: 0, 1, or -1 not known */

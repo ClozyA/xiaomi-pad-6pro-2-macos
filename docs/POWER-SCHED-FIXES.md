@@ -42,3 +42,21 @@ GPU 空闲至少 80 ms 后再次活跃，原来在 50 ms 唤醒期内每 16 ms �
 ### 真机待确认
 
 尚未上机验证轻载唤醒时的 GPU 实际频率、DDR 投票、功耗和首帧延迟。
+
+## 03 · 正式安装包移除默认 usb=4 与 exec-log=1
+
+### 问题根因
+
+`boot` 和 `pack` 共用的 `package()` 强制传入 `usb=4` 和 `exec-log=1`，安装器又原样复制 `payload.img` 和 `kernel_args`。正式包因此跳过 Apple USB 栈，启动两个每 2 ms 轮询 DWC3 的线程及其他日志任务，并持续写入进程执行日志。
+
+### 改动
+
+将两个调试参数移到 `boot()` 的 `"$@"` 之前，保留临时启动的线缆日志和调用方覆盖能力。`pack` 继承 `board.toml` 的 `usb=1`。公共构建标签和 TurnipMetal 条件参数保持不变。
+
+### 主机验证
+
+Windows 上使用 Python 3.13 运行 `python scripts/check-build-args.py` 通过，Git Bash 的 `bash -n scripts/build-mac.sh` 通过。静态检查能拦截旧脚本、正式包或板级配置误加调试参数，以及临时启动参数顺序错误。
+
+### 真机待确认
+
+尚未构建正式包或上机。待核对成品内核参数，验证正式安装后的 USB 枚举、空闲唤醒和功耗，以及临时启动的线缆日志与参数覆盖。

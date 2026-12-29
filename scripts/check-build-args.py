@@ -1,0 +1,44 @@
+"""Check release and debug kernel defaults without running the macOS build."""
+
+import re
+import tomllib
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def check_release(source, args):
+    for flag in ("usb=4", "exec-log=1"):
+        if flag in args:
+            raise SystemExit(f"{source}: unexpected debug default {flag}")
+
+
+def body(script, name):
+    # Top-level functions in build-mac.sh end with an unindented brace.
+    match = re.search(rf"^{name}\(\) \{{[^\n]*\n(.*?)^}}$", script, re.M | re.S)
+    if not match:
+        raise SystemExit(f"Cannot locate {name}()")
+    return re.sub(r"(?m)[ \t]*#.*$", "", match[1].replace("\\\n", ""))
+
+
+def main():
+    board = tomllib.loads((ROOT / "board.toml").read_text(encoding="utf-8"))
+    args = board["payload"]["kernel_args"]
+    if "usb=1" not in args:
+        raise SystemExit("board.toml: missing usb=1")
+    check_release("board.toml", args)
+
+    script = (ROOT / "scripts/build-mac.sh").read_text(encoding="utf-8")
+    check_release("package()", body(script, "package"))
+    pack = body(script, "pack")
+    check_release("pack()", pack)
+    if not re.search(r"(?m)^[ \t]*package[ \t]+\S", pack):
+        raise SystemExit("pack(): missing package call")
+    boot = body(script, "boot")
+    if not re.search(r'(?m)^[ \t]*package[ \t]+.+[ \t]+usb=4[ \t]+exec-log=1[ \t]+"\$@"$', boot):
+        raise SystemExit('boot(): expected package ... usb=4 exec-log=1 "$@"')
+    print("PASS: pack inherits usb=1; boot supplies overridable debug defaults")
+
+
+if __name__ == "__main__":
+    main()

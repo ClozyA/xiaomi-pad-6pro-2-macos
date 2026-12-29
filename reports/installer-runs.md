@@ -227,10 +227,10 @@
 - “桌面与文稿文件夹”：机主打开开关，它自己跳回关。后台其实接上了：`fileproviderctl dump` 里 supported 和 replicated 都是 `desktop,documents`，两个文件夹都在原位，带着 `com.apple.file-provider-domain-id` 和同步根标记（`EF_IS_SYNC_ROOT`），没有归档文件夹，没有冲突。机主确认同步正常。
 - 错的是访达的判断：`Finder expected detached state to be correct for 3 got 0`，之后 `FXICloudDriveDesktop` 是 0。开机时访达向 `fileproviderd` 要文件夹的信息，等 5 秒超时（11:07:49.8 PST），而 `fileproviderd` 到 50.6 才列出它的域，51.0 才准备好；到 11:08:29 最后一次检查只对上了桌面。推断是开机太忙，访达问早了，没有证实。
 - 0.2.3 第一次启动又是一样：访达 02.9 秒就开始问，`fileproviderd` 18.0 秒才列出域，18.3 秒准备好，之后访达还有一次等满 5 秒没有等到（18.5 到 23.5）；判断一直是关，最后一次在 49.5 秒。换了平板自己的 Wi-Fi 地址，账户还在，“查找”的登记回答 200。
-- 已改（`package/LoginFirst.c`，`login-first=` 的第 8 位，默认打开）：登录后的前 20 秒，`fileproviderd`、`bird` 和 iCloud 云盘的扩展和画壁纸的程序一样先跑。电脑上的检查 `scripts/check-login-first.py` 通过，还没有在平板上试过。`fileproviderd` 慢是不是因为没有分到核心，日志还没有证实。
-- 装上以后看：访达最后一次 `Finder cloud State` 是不是 `syncDesktop=true`；壁纸出现的时间有没有变晚；日志里 `LIUQIN LOGIN` 一行的 `did not fit` 是不是 0。
+- 已改（`package/LoginFirst.c`，`login-first=` 的第 8 位，默认打开）：登录后的前 20 秒，`fileproviderd`、`bird` 和 iCloud 云盘的扩展和画壁纸的程序一样先跑。电脑上的检查 `scripts/check-login-first.py` 通过。0.2.3 的日志里 `fileproviderd` 从启动到准备好的 14 秒几乎都在一个线程上断断续续地跑，扩展从启动到写出第一行又用了 6 秒，像是分不到核心，没有直接的证据。
+- 0.2.4 第一次启动（2026-12-30 04:38 +08）：`fileproviderd` 06.9 秒准备好，访达 08.9 秒读到 `syncDesktop=true syncDocuments=true`，之后一直是开，没有超时。账户还在，“查找”的登记回答 200。只看过这一次启动；壁纸的时间和 `LIUQIN LOGIN` 一行（`did not fit` 应该是 0）还要看。
 - 还没有确认：iMessage 和 FaceTime，连一个新的 Wi-Fi。
-- 所有平板的 Wi-Fi 地址现在还是同一个，在苹果那边也会报同一个。发布前先改成每台一个（`local/wifi-address`），改的时候看已登录的账户还在不在。
+- 0.2.0 为止所有平板的 Wi-Fi 地址是同一个，在苹果那边也会报同一个。0.2.1 起每台一个（`local/wifi-address`），第一次用在 0.2.3 上，已登录的账户不受影响。
 
 ## 0.1.17 输完密码后黑的 8 秒（2026-12-29）
 

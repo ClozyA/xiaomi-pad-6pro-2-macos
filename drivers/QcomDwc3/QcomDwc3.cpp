@@ -8,6 +8,7 @@
 #include "QcomEusb2Phy.h"
 #include "GeniI2c.h"
 #include "QcomUcsi.h"
+#include "UsbRole.h"
 #include "QcomRpmh.h"
 #include "AppsSmmuLock.h"
 #include <IOKit/IOLib.h>
@@ -27,12 +28,13 @@ bool sm8550_gcc_update32(volatile uint32_t *, uint32_t, uint32_t);
 // reset, [17] GCTL after reset, [18] GUSB2PHYCFG after reset, [19] start result, [20] power state request result, [21] kext load result,
 // with usb=2, every 2 s: [22] GSBUSCFG0, [23] GSBUSCFG1, [24] GUCTL1, [25] SMMU global fault, [26] DSTS, [27] DALEPENA,
 // [28] GEVNTCOUNT, [29] DEPCMD of EP0 OUT, [30] bypass bank fault status, [31] GEVNTSIZ.
-// [32] retimer: chip id | stage << 16, [33] QMP PCS status, [34] orientation GPIO, [35] VBUS changes | last value << 16,
+// [32] retimer: chip id | stage << 16, [33] QMP PCS status, [34] orientation (0 unknown, 1 normal, 2 reverse), [35] VBUS changes | last value << 16,
 // [44] role applied | wanted << 8 | core << 16, [45] role changes, [46] xHCI load << 16 | start, [47] USBCMD, [48] USBSTS, [49] [50] PORTSC 1 and 2,
 // [51] HCSPARAMS1,
 // [40] UCSI state | version << 16, [41] UCSI connector status, [42] CCI, [43] changes | errors << 16,
 // [36] bit mask of the SuperSpeed link states seen (GDBGLTSSM bits 25:22), [37] GDBGLTSSM, [38] GUSB3PIPECTL, [39] cable test steps.
-volatile uint32_t native_usb_stats[54];
+// [54] DP summary (see ucsiStats), [55] partner DP Mode VDO.
+volatile uint32_t native_usb_stats[56];
 }
 namespace {
 // The DWC3 global, device and OTG registers in the window Apple's class addresses: base + 0xc000.
@@ -244,6 +246,7 @@ void vbusOverride(bool on) {
     native_usb_stats[10] = *hs;
 }
 // USB 2.0 High-Speed only on liuqin for Stage 4C.2 (avoids SM8550-only PS5169 retimer / QMP table).
+// SM8475 combo PHY, lane mux and retimer sequencing have not been verified.
 bool superSpeedInit() {return false;}
 Region gSmmu;
 // Apple's controller driver does no cache maintenance: Apple's fabric is coherent. Here coherence comes from the SMMU's output
@@ -405,7 +408,7 @@ public:
     bool XDCI_KEEP_CONFIGURATIONS() override {return false;}
     bool XDCI_TRANSPORT_ACTIVE() override {return true;}
     // The power the family asks for at each change, including when configd's description starts the stack: off while the host role has the core.
-    uint32_t XDCI_DESIRED_POWER() override {return gDeviceStackAllowed ? AppleUSBXDCI::XDCI_DESIRED_POWER() : 0;}
+    uint32_t XDCI_DESIRED_POWER() override {return __atomic_load_n(&gDeviceStackAllowed, __ATOMIC_ACQUIRE) ? AppleUSBXDCI::XDCI_DESIRED_POWER() : 0;}
     IOReturn XDCI_POWER_ON() override {
         native_usb_stats[12] = native_usb_stats[12] + 1;
         vbusOverride(true);
@@ -510,46 +513,56 @@ bool bringUp() {
 }
 }  // namespace
 QcomDwc3Xdci *gController;
-int gVbusOn = -1, gVbusApplied = -1;
+int gVbusOn = -1;
 QcomUcsi gUcsi;
 // One role at a time, changed on one thread: the system's start and stop paths block, and the battery work loop reports the cable.
-enum Role {kRoleNone, kRoleDevice, kRoleHost};
+UsbRole gRoles;
 IOLock *gRoleLock;
-int gRoleWanted, gRoleApplied, gCoreRole = kRoleDevice;
-bool gForceHost;
+int gCoreRole = kRoleDevice;
+bool gForceHost, gHostLoaded;
+uint32_t gCableGeneration;
 Region gGlobals, gXhciRegs;
 QcomDwc3Nub *gDeviceNub, *gHostNub;
 QcomDwc3Xhci *gHost;
+void requestLocked(int role, bool changed = false) {
+    if (gRoles.request(role, changed)) IOLockWakeup(gRoleLock, &gRoles, false);
+}
 void wantRole(int role) {
     if (!gRoleLock) return;
     IOLockLock(gRoleLock);
-    gRoleWanted = role;
-    IOLockWakeup(gRoleLock, &gRoleWanted, false);
+    requestLocked(role);
     IOLockUnlock(gRoleLock);
 }
-// What is known now, by ucsi_partner_change: the port manager when it answered, which tells a USB host from a charger and a peripheral; the
-// charger firmware's online value until then, or if UCSI does not come up.
+// Only the battery work loop reads gUcsi. Publish a snapshot even before the
+// controller exists, so the delayed probe and forced-role thread never race it.
+uint64_t gCableSnapshot;
+void replayCable(int force = -1) {
+    IOLock *lock = __atomic_load_n(&gRoleLock, __ATOMIC_ACQUIRE);
+    if (!lock) return;
+    IOLockLock(lock);
+    if (force >= 0) gForceHost = force != 0;
+    const uint64_t snapshot = __atomic_load_n(&gCableSnapshot, __ATOMIC_ACQUIRE);
+    const uint32_t generation = snapshot >> 32;
+    const int cableRole = snapshot ? (int)(snapshot & 3) : kRoleDevice;
+    requestLocked(gForceHost ? kRoleHost : cableRole, generation != gCableGeneration);
+    gCableGeneration = generation;
+    IOLockUnlock(lock);
+}
 void cableChanged() {
-    int role = gVbusOn > 0 ? kRoleDevice : kRoleNone;
-    if (gUcsi.status_valid) {
-        role = kRoleNone;
-        if (gUcsi.connected && gUcsi.usb) {
-            if (gUcsi.partner == kUcsiPartnerDfp) role = kRoleDevice;
-            else if (gUcsi.partner == kUcsiPartnerUfp || gUcsi.partner == kUcsiPartnerCableUfp) role = kRoleHost;
-        }
-    }
-    wantRole(gForceHost ? kRoleHost : role);
+    const int role = gUcsi.status_valid ? ucsi_usb_role(&gUcsi) :
+                     (gVbusOn > 0 ? kRoleDevice : kRoleNone);
+    __atomic_store_n(&gCableSnapshot, ((uint64_t)gUcsi.connection_generation << 32) |
+                     4u | (unsigned)role, __ATOMIC_RELEASE);
+    replayCable();
 }
 void forceHostThread(void *seconds, wait_result_t) {
     IOSleep((uint32_t)reinterpret_cast<uintptr_t>(seconds) * 1000);
-    gForceHost = true;
-    cableChanged();
+    replayCable(1);
     // usb-back=<seconds in the host role>: then what the cable says, for an unattended run of the way back.
     unsigned back = 0;
     if (PE_parse_boot_argn("usb-back", &back, sizeof back) && back) {
         IOSleep(back * 1000);
-        gForceHost = false;
-        cableChanged();
+        replayCable(0);
     }
 }
 void leaveRole(int role) {
@@ -562,14 +575,15 @@ void leaveRole(int role) {
     } else if (role == kRoleHost && gHostNub) {
         // A removed PCI controller's path: the family stops its devices and the controller.
         gHostNub->terminate(kIOServiceSynchronous);
+        QcomDwc3Nub::route(nullptr);
         gHostNub->release();
         gHostNub = nullptr; gHost = nullptr;
-        QcomDwc3Nub::route(nullptr);
+        native_usb_stats[52] = 0;
     }
 }
 // __dwc3_set_mode: a core soft reset between the roles, then the port capability.
-void setCoreRole(int role) {
-    if (gCoreRole == role) return;
+bool setCoreRole(int role) {
+    if (gCoreRole == role && role == kRoleDevice) return true;
     volatile uint32_t *gctl = gGlobals.va + 0x110 / 4;
     QcomDwc3Nub::route(nullptr);
     *gctl = *gctl | 1u << 11;
@@ -583,26 +597,28 @@ void setCoreRole(int role) {
     gGlobals.va[0x200 / 4] = gGlobals.va[0x200 / 4] & ~(1u << 6 | 1u << 8);
     gGlobals.va[0x2c0 / 4] = gGlobals.va[0x2c0 / 4] & ~(1u << 17);
     barrier();
+    if (!repeater(false, role == kRoleHost)) {gCoreRole = kRoleNone; return false;}
     gCoreRole = role;
-    gDeviceStackAllowed = role == kRoleDevice;
-    repeater(false, role == kRoleHost);
+    return true;
 }
-// qmp_combo_typec_switch_set and ps5169: the lanes follow the plug. The GPIO means something once a cable is in.
-void followOrientation() {
-    if (!gSuperSpeed) return;
+// UCSI orientation is telemetry only. No SM8550 mux or QMP writes on liuqin.
+void followOrientation(uint8_t orientation) {
+    native_usb_stats[34] = orientation;
 }
-void enterHost() {
+bool enterHost() {
+    if (!gHostLoaded) return false;
     QcomDwc3Nub *nub = OSTypeAlloc(QcomDwc3Nub);
     // DWC3_XHCI_REGS_END: the host registers below the global ones.
     IODeviceMemory *range = IODeviceMemory::withRange(kCore, 0x8000);
     OSArray *ranges = range ? OSArray::withObjects((const OSObject **)&range, 1) : nullptr;
     OSData *zero = OSData::withBytes("\0\0\0\0", 4);
-    bool done = false;
+    bool done = false, attached = false;
     if (nub && nub->init() && ranges && zero) {
         nub->setDeviceMemory(ranges);
         nub->setName("usb-host0");
         nub->setProperty("bus-number", zero);
         if (nub->attach(IOService::getPlatform())) {
+            attached = true;
             nub->registerService();
             QcomDwc3Nub::route(nub);
             QcomDwc3Xhci *host = OSTypeAlloc(QcomDwc3Xhci);
@@ -617,20 +633,27 @@ void enterHost() {
     native_usb_stats[46] = (native_usb_stats[46] & 0xffff0000u) | (done ? 1u : 2u);
     OSSafeReleaseNULL(ranges); OSSafeReleaseNULL(range); OSSafeReleaseNULL(zero);
     if (done) gHostNub = nub;
-    else if (nub) {QcomDwc3Nub::route(nullptr); nub->terminate(kIOServiceSynchronous); nub->release();}
+    else if (nub) {
+        QcomDwc3Nub::route(nullptr);
+        if (attached) nub->terminate(kIOServiceSynchronous);
+        nub->release();
+    }
+    return done;
 }
-void enterRole(int role) {
-    if (role == kRoleNone) return;
-    followOrientation();
-    setCoreRole(role);
+bool enterRole(int role) {
+    if (role == kRoleNone) {QcomDwc3Nub::route(nullptr); return true;}
+    if (!setCoreRole(role)) return false;
     if (role == kRoleHost) {
         vbusOverride(false);
-        enterHost();
+        return enterHost();
     } else {
+        __atomic_store_n(&gDeviceStackAllowed, true, __ATOMIC_RELEASE);
         QcomDwc3Nub::route(gDeviceNub);
         // A USB host on the cable: lockdownd's launch event, then the family goes on the bus when configd's description arrives.
         IOService::getResourceService()->setProperty("AppleUSBCableType", "USBHost");
-        native_usb_stats[20] = (uint32_t)gController->cable(true);
+        const IOReturn result = gController->cable(true);
+        native_usb_stats[20] = (uint32_t)result;
+        return result == kIOReturnSuccess;
     }
 }
 void hostStats() {
@@ -658,35 +681,80 @@ void hostStats() {
 void roleThread(void *, wait_result_t) {
     for (;;) {
         IOLockLock(gRoleLock);
-        while (gRoleWanted == gRoleApplied) {
-            if (gRoleApplied != kRoleHost) IOLockSleep(gRoleLock, &gRoleWanted, THREAD_UNINT);
+        while (!gRoles.pending()) {
+            if (gRoles.applied != kRoleHost) IOLockSleep(gRoleLock, &gRoles, THREAD_UNINT);
             else {
                 uint64_t deadline;
                 clock_interval_to_deadline(1, kSecondScale, &deadline);
-                IOLockSleepDeadline(gRoleLock, &gRoleWanted, deadline, THREAD_UNINT);
+                IOLockSleepDeadline(gRoleLock, &gRoles, deadline, THREAD_UNINT);
+                IOLockUnlock(gRoleLock);
                 hostStats();
+                IOLockLock(gRoleLock);
             }
         }
-        const int role = gRoleWanted;
+        if (unsigned ms = gRoles.delayMs()) {
+            uint64_t deadline;
+            clock_interval_to_deadline(ms, kMillisecondScale, &deadline);
+            const uint64_t generation = gRoles.generation;
+            while (generation == gRoles.generation &&
+                   IOLockSleepDeadline(gRoleLock, &gRoles, deadline, THREAD_UNINT) != THREAD_TIMED_OUT) {}
+        }
+        const int previous = gRoles.applied;
+        const auto request = gRoles.begin();
+        native_usb_stats[44] = (uint32_t)request.role << 8;
         IOLockUnlock(gRoleLock);
-        if (role == kRoleHost) gDeviceStackAllowed = false;
-        leaveRole(gRoleApplied);
-        gRoleApplied = kRoleNone;
-        enterRole(role);
-        gRoleApplied = role;
-        native_usb_stats[44] = (uint32_t)role | (uint32_t)gRoleWanted << 8 | (uint32_t)gCoreRole << 16;
-        native_usb_stats[45] = native_usb_stats[45] + 1;
-        native_usb_stats[35] = ((native_usb_stats[35] & 0xffffu) + 1) | (uint32_t)(role == kRoleDevice) << 16;
+        __atomic_store_n(&gDeviceStackAllowed, false, __ATOMIC_RELEASE);
+        leaveRole(previous);
+        IOLockLock(gRoleLock);
+        const bool current = request.generation == gRoles.generation;
+        IOLockUnlock(gRoleLock);
+        if (!current) continue;
+        const bool success = enterRole(request.role);
+        IOLockLock(gRoleLock);
+        const int cleanup = gRoles.finish(request, success);
+        native_usb_stats[44] = (uint32_t)gRoles.applied | (uint32_t)gRoles.wanted << 8 |
+                               (uint32_t)gCoreRole << 16 | gRoles.failures << 24;
+        if (success && !cleanup) {
+            native_usb_stats[45] = native_usb_stats[45] + 1;
+            native_usb_stats[35] = ((native_usb_stats[35] & 0xffffu) + 1) | (uint32_t)(request.role == kRoleDevice) << 16;
+        }
+        IOLockUnlock(gRoleLock);
+        if (!success || cleanup)
+            IOLog("[usb role] request=%d started=%d cleanup=%d\n", request.role, success, cleanup);
+        if (cleanup) {
+            if (success || (cleanup == kRoleDevice && gCoreRole == kRoleDevice)) leaveRole(cleanup);
+            QcomDwc3Nub::route(nullptr);
+            __atomic_store_n(&gDeviceStackAllowed, false, __ATOMIC_RELEASE);
+            gCoreRole = kRoleNone; // force reset and repeater setup on retry
+        }
     }
 }
 extern "C" void qcom_dwc3_vbus(int online) {
     gVbusOn = online != 0;
     cableChanged();
 }
-extern "C" void qcom_dwc3_host_load(int result) {native_usb_stats[46] = (uint32_t)result << 16;}
+extern "C" void qcom_dwc3_host_load(int result, bool loaded) {gHostLoaded = loaded; native_usb_stats[46] = (uint32_t)result << 16;}
 // The USB-C owner on the PMIC channel; the board's battery service owns the channel and its work loop, and calls these there.
 extern "C" uint32_t qcom_ucsi_start(uint8_t *out) {return ucsi_start(&gUcsi, out);}
 static void ucsiStats() {
+    followOrientation(gUcsi.orientation);
+    const UcsiDp &d = gUcsi.dp;
+    const uint32_t summary = d.capability | d.active << 2 | d.pins << 4 | d.selected << 9 |
+                             d.lanes << 14 | d.hpd << 17 | d.irq << 19;
+    static uint32_t lastSummary, lastStatus, lastMode, lastOrientation, lastGeneration;
+    if (gUcsi.state == kUcsiReady && (summary != lastSummary || gUcsi.status != lastStatus ||
+        d.mode != lastMode || lastOrientation != gUcsi.orientation || lastGeneration != gUcsi.connection_generation)) {
+        lastSummary = summary;
+        lastStatus = gUcsi.status;
+        lastMode = d.mode;
+        lastOrientation = gUcsi.orientation;
+        lastGeneration = gUcsi.connection_generation;
+        IOLog("[usb dock] cc=%u partner=%d source=%u op=%u dp=%u active=%u pins=%x pin=%x lanes=%u hpd=%u irq=%u\n",
+              gUcsi.orientation, gUcsi.partner, gUcsi.power_dir, gUcsi.power_op_mode,
+              d.capability, d.active, d.pins, d.selected, d.lanes, d.hpd, d.irq);
+    }
+    native_usb_stats[54] = summary;
+    native_usb_stats[55] = d.mode;
     native_usb_stats[40] = (uint32_t)gUcsi.state | gUcsi.version << 16;
     native_usb_stats[41] = gUcsi.status;
     native_usb_stats[42] = gUcsi.cci;
@@ -695,7 +763,7 @@ static void ucsiStats() {
 extern "C" uint32_t qcom_ucsi_receive(const uint8_t *data, uint32_t length, uint8_t *out) {
     const uint32_t n = ucsi_receive(&gUcsi, data, length, out);
     ucsiStats();
-    if (gUcsi.state == kUcsiReady && !n) cableChanged();
+    if (gUcsi.status_valid && (gUcsi.ready || !gUcsi.connected)) cableChanged();
     return n;
 }
 extern "C" uint32_t qcom_ucsi_tick(uint8_t *out) {
@@ -703,7 +771,15 @@ extern "C" uint32_t qcom_ucsi_tick(uint8_t *out) {
     ucsiStats();
     return n;
 }
-extern "C" bool qcom_ucsi_polling(void) {return gUcsi.polling != 0;}
+extern "C" bool qcom_ucsi_polling(void) {
+    return gUcsi.state != kUcsiReady && gUcsi.state != kUcsiIdleOff && gUcsi.state != kUcsiFailed;
+}
+extern "C" void qcom_ucsi_stop(void) {
+    gUcsi = {};
+    gVbusOn = 0;
+    ucsiStats();
+    cableChanged();
+}
 extern "C" uint32_t qcom_ucsi_request_data_host(uint8_t *out) {
     const uint32_t bytes = ucsi_request_data_host(&gUcsi, out);
     ucsiStats();
@@ -787,16 +863,13 @@ extern "C" void qcom_dwc3_publish(void) {
         // plugged in and to run the change of role.
         unsigned forced = 0;
         PE_parse_boot_argn("usb-host", &forced, sizeof forced);
-        gRoleLock = IOLockAlloc();
+        __atomic_store_n(&gRoleLock, IOLockAlloc(), __ATOMIC_RELEASE);
         if (!gRoleLock || !mapRegion(gGlobals, kAppleWindow, 0x1000) || !mapRegion(gXhciRegs, kCore, 0x1000) ||
             kernel_thread_start(roleThread, nullptr, &thread) != KERN_SUCCESS) {stage(-17); break;}
         thread_deallocate(thread);
         if (forced && kernel_thread_start(forceHostThread, reinterpret_cast<void *>((uintptr_t)forced), &thread) == KERN_SUCCESS) thread_deallocate(thread);
         __atomic_thread_fence(__ATOMIC_RELEASE);
-        // The cable as the charger firmware reports it; it may have answered before the controller existed. With neither yet, the device
-        // role: a host needs no action from this end to be seen.
-        if (gVbusOn < 0 && !gUcsi.status_valid) gVbusOn = 1;
-        cableChanged();
+        replayCable();
         stage(12);
     } while (false);
 }

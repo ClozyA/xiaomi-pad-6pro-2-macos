@@ -37,6 +37,7 @@
 #include "ShengPowerPolicy.h"
 #include "HeatLimit.h"
 
+extern "C" volatile uint32_t native_usb_stats[56] __attribute__((weak_import));
 extern kmod_info_t g_kernel_kmod_info;
 extern "C" {
 // CpuFreqProbe.cpp: per cluster the sum of MHz x ns since the governor started, the ns it covers, and the highest level in MHz
@@ -69,6 +70,22 @@ class LiuqinStatus : public IOService {
         const uint64_t now = mach_absolute_time();
         if (last && now - last < interval) {IOLockUnlock(lock); return;}
         last = now;
+        if (&native_usb_stats) {
+            const uint32_t dp = native_usb_stats[54], us = native_usb_stats[41];
+            number("usb-role", native_usb_stats[44] & 255);
+            number("usb-orientation", native_usb_stats[34]);
+            number("usb-connected", (us >> 19) & 1);
+            number("usb-partner", us >> 29);
+            number("usb-source", (us >> 20) & 1);
+            number("usb-power-mode", (us >> 16) & 7);
+            number("dp-capability", dp & 3);
+            number("dp-active", (dp >> 2) & 3);
+            number("dp-pins", (dp >> 4) & 31);
+            number("dp-pin", (dp >> 9) & 31);
+            number("dp-lanes", (dp >> 14) & 7);
+            number("dp-hpd", (dp >> 17) & 3);
+            number("dp-irq", (dp >> 19) & 1);
+        }
         uint32_t limit = HEAT_FULL;
         const uint64_t ns = __atomic_load_n(&native_cpufreq_sum_ns, __ATOMIC_ACQUIRE);
         for (unsigned d = 0; d < 3; ++d) {

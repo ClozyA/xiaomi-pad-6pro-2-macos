@@ -22,6 +22,8 @@ struct Ppm {
     bool strictAckViolation = false;
     bool ccPending = false;
     uint32_t pending = 0;
+    uint8_t pin = 8, cam = 3, orientation = 1;
+    bool rejectDp = false, wrongLocal = false;
     uint8_t msg_in[16] = {};
 
     void write(uint64_t c) {
@@ -74,6 +76,35 @@ struct Ppm {
         } else if (cmd == 0x12) {
             cci = kUcsiCciCommandComplete;
             ucsi_put32(msg_in, status);
+            cci |= 11u << 8;
+            msg_in[10] = orientation << 6;
+        } else if (cmd == 0x0c) {
+            const unsigned offset = (c >> 32) & 255;
+            const bool partner = c & (1ull << 16);
+            assert(c == (0x0100000cull | (partner ? 0x10000ull : 0) | ((uint64_t)offset << 32)));
+            assert(partner ? offset <= 1 : offset == cam);
+            cci = rejectDp ? kUcsiCciNotSupported : kUcsiCciCommandComplete | (6u << 8);
+            msg_in[0] = (partner ? offset == 1 : !wrongLocal) ? 1 : 2;
+            msg_in[1] = 0xff;
+            ucsi_put32(msg_in + 2, 0x1c0041);
+        } else if (cmd == 0x0e) {
+            assert(c == 0x1000e);
+            cci = kUcsiCciCommandComplete | (1u << 8);
+            msg_in[0] = cam;
+        } else if (cmd == 0x18) {
+            assert(c == (0x10018ull | ((uint64_t)cam << 24)));
+            cci = kUcsiCciCommandComplete | (10u << 8);
+            msg_in[0] = cam;
+            msg_in[5] = 1;
+            msg_in[6] = 2;
+            msg_in[7] = pin;
+        } else if (cmd == 0x16) {
+            assert(c == 0x10016);
+            cci = kUcsiCciCommandComplete | (11u << 8);
+            msg_in[0] = cam;
+            msg_in[2] = 1;
+            ucsi_put32(msg_in + 3, 0xff018106);
+            ucsi_put32(msg_in + 7, 0x180);
             ccPending = true;
         } else if (c == kUcsiDataHost) {
             cci = rejectRole ? kUcsiCciError : kUcsiCciCommandComplete;
@@ -113,10 +144,99 @@ static void run(QcomUcsi &u, Ppm &p, uint32_t n, uint8_t *out) {
             n = ucsi_receive(&u, in, m, out);
         }
     }
-    assert(!p.strictAckViolation);
+    assert(!n && !p.strictAckViolation);
 }
 
+static void roleTests() {
+    UsbRole r = {};
+    assert(r.request(kRoleHost));
+    for (unsigned ms : {0u, 100u, 200u, 400u}) {
+        assert(r.pending() && r.delayMs() == ms);
+        auto start = r.begin();
+        assert(r.finish(start, false) == kRoleHost && !r.applied);
+        assert(!r.request(kRoleHost)); // duplicate status cannot reopen the retry budget
+    }
+    assert(!r.pending() && r.request(kRoleHost, true));
+    auto start = r.begin();
+    r.request(kRoleNone);
+    assert(r.finish(start, true) == kRoleHost && !r.applied);
+    assert(!r.finish(r.begin(), true) && !r.pending());
+    r.request(kRoleHost);
+    start = r.begin();
+    r.request(kRoleDevice);
+    r.request(kRoleHost);
+    assert(r.finish(start, true) == kRoleHost && !r.applied && r.pending());
+    assert(!r.finish(r.begin(), true) && r.applied == kRoleHost);
+    r.request(kRoleDevice);
+    start = r.begin();
+    r.request(kRoleNone);
+    assert(r.finish(start, false) == kRoleDevice && !r.failures);
+}
+
+static void dockTests() {
+    for (int scenario = 0; scenario < 8; ++scenario) {
+        Ppm p;
+        p.buffer = QCOM_UCSI_V2_BUFFER;
+        p.version = 0x0200;
+        p.features = kUcsiCapAltModeDetails | kUcsiCapGetAttentionVdo;
+        p.status = (4u << 29) | (3u << 16) | (1u << 19) | (3u << 21);
+        p.pin = scenario == 0 ? 4 : scenario == 1 ? 8 : scenario == 2 ? 16 : 12;
+        p.rejectDp = scenario == 4;
+        p.wrongLocal = scenario == 5;
+        if (scenario == 6) p.cam = 255;
+        if (scenario == 7) p.features = 0;
+        QcomUcsi u;
+        uint8_t out[QCOM_UCSI_MAX_MESSAGE], ind[12] = {};
+        ucsi_put32(ind, QCOM_UCSI_OWNER);
+        ucsi_put32(ind + 8, kUcsiOpNotify);
+        run(u, p, ucsi_start(&u, out), out);
+        assert(u.state == kUcsiReady && ucsi_usb_role(&u) == kRoleHost && !u.power_dir);
+        assert(ucsi_data_host(&u) == 1 && u.orientation == 2);
+        if (scenario < 4) {
+            assert(u.dp.capability == 2 && u.dp.active == 2 && u.dp.pins == 28 && u.dp.hpd == 1);
+            assert(u.dp.lanes == (scenario == 3 ? 0 : scenario == 1 ? 2 : 4));
+        } else {
+            assert(!u.dp.hpd && !u.dp.lanes);
+            if (scenario == 6) assert(u.dp.active == 1);
+        }
+        p.orientation = 0;
+        p.status |= 8 | (1u << 20);
+        p.pending = 2;
+        run(u, p, ucsi_receive(&u, ind, sizeof ind, out), out);
+        assert(u.orientation == 1 && u.power_dir && ucsi_usb_role(&u) == kRoleHost);
+        if (scenario < 4) assert(u.dp.hpd == 2 && u.dp.irq);
+        const auto gen = u.connection_generation;
+        p.status = 0;
+        p.pending = 2;
+        run(u, p, ucsi_receive(&u, ind, sizeof ind, out), out);
+        assert(u.connection_generation != gen && !u.dp.capability && !u.orientation && !u.dp.hpd);
+        assert(ucsi_usb_role(&u) == kRoleNone);
+    }
+    QcomUcsi u = {};
+    u.version = 0x0200;
+    u.buffer_bytes = 48;
+    uint8_t msg[16] = {1, 255};
+    ucsi_put32(msg + 2, 0x0801);
+    u.dp.step = dpPartner;
+    ucsi_dp_reply(&u, msg, 6, false);
+    assert(u.dp.pins == 8); // captive plug
+    u.dp = {};
+    u.dp.step = dpPartner;
+    ucsi_dp_reply(&u, msg, 5, false);
+    assert(!u.dp.capability);
+    u.dp.step = dpAttention;
+    ucsi_dp_reply(&u, msg, 11, false);
+    assert(!u.dp.hpd);
+    ucsi_put32(msg, 1u << 19);
+    ucsi_apply_conn_status(&u, msg, 10);
+    assert(!u.orientation);
+    u.version = 0x0110;
+    ucsi_apply_conn_status(&u, msg, 11);
+    assert(!u.orientation);
+}
 int main() {
+    roleTests();
+    dockTests();
     // 1. Full SharkyWoA init sequence for v1.1 (48B, features=0) and v2.0 (528B, features!=0).
     for (uint32_t buffer : {48u, (uint32_t)QCOM_UCSI_V2_BUFFER})
     for (uint32_t latched : {0u, (uint32_t)kUcsiCciResetComplete}) {

@@ -1059,6 +1059,7 @@ sources = [
     USB / 'QcomDwc3.cpp',
     USB / 'QcomEusb2Phy.h',
     USB / 'QcomUcsi.h',
+    USB / 'UsbRole.h',
     usb_abi_path,
     xhci_abi_path,
     csot_fw,

@@ -24,8 +24,9 @@ def body(script, name):
 def main():
     board = tomllib.loads((ROOT / "board.toml").read_text(encoding="utf-8"))
     args = board["payload"]["kernel_args"]
-    if "usb=1" not in args:
-        raise SystemExit("board.toml: missing usb=1")
+    if [a for a in args if a.partition("=")[0] == "usb"] != ["usb=1"] or any(
+            a.partition("=")[0] in ("usb-host", "usb-back") for a in args):
+        raise SystemExit("board.toml: expected automatic usb=1 without forced roles")
     check_release("board.toml", args)
     for token in ("vsync=60", "vsync-fixed=1", "dpu-scanout=0"):
         if [a for a in args if a.partition("=")[0] == token.partition("=")[0]] != [token]:

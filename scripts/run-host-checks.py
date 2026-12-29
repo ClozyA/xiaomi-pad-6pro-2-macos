@@ -16,15 +16,14 @@ SCRIPTS = ROOT / "scripts"
 # sanitizer flags or Clang, which the Windows MinGW toolchain cannot supply.
 PORTABLE = {
     "Python": ("bootlog-period", "build-args", "input-boost", "installer-recovery", "installer-verify", "low-memory", "tm512"),
-    "CC": ("gpu-hfi", "gpu-levels", "sched-topology", "status", "touch-charger", "wifi-scan"),
-    "CXX": ("backlight-curve", "gpu-feedback", "gpu-watchdog", "metal-driver", "refresh", "screen-off-policy", "telemetry-sync", "wifi-sleep"),
+    "CC": ("gpu-hfi", "gpu-levels", "sched-topology", "status", "touch-charger", "usb-log", "wifi-scan"),
+    "CXX": ("backlight-curve", "gpu-feedback", "gpu-watchdog", "metal-driver", "refresh", "screen-off-policy", "telemetry-sync", "usb-dock", "wifi-sleep"),
     "CC + CXX": ("heat-limit", "l3-sleep-power", "power-mode"),
 }
 LINUX = {
     "CC + sanitizers": ("audio-volume", "battery-reserve", "crash-report-log", "sleep", "wifi-recovery"),
     "cc + sanitizers": ("fairplay-identity-host", "start-menu", "start-touch"),
     "cc + c++ + sanitizers": ("boot-screen",),
-    "clang": ("usb-log",),
     "clang + clang++": ("keyboard",),
 }
 EXTERNAL = {

@@ -555,7 +555,7 @@ extern volatile uint32_t armcpu_smp_running, armcpu_gic_boot[8], armcpu_smp_step
 extern volatile uint32_t armcpu_core_timer[8], armcpu_core_sgi[8];
 extern volatile int32_t native_buttons_stats[10], native_backlight_stats[16];
 extern volatile int32_t native_adsp_stats[16], native_battery_stats[16];
-extern volatile uint32_t native_usb_stats[54], native_board_clock[16];
+extern volatile uint32_t native_usb_stats[56], native_board_clock[16];
 extern volatile uint32_t native_liuqin_gpu_stats[8];
 extern char native_liuqin_gpu_phase[64];
 extern uint32_t native_adreno_publish_stats(uint32_t *);

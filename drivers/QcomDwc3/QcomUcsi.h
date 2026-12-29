@@ -13,6 +13,7 @@
 #ifndef QCOM_UCSI_H
 #define QCOM_UCSI_H
 #include <stdint.h>
+#include "UsbRole.h"
 #include <string.h>
 #define QCOM_UCSI_OWNER 32779u
 #define QCOM_UCSI_V2_BUFFER 528u
@@ -79,12 +80,25 @@ enum QcomUcsiState {
     kUcsiIndRead,
     kUcsiAckStaleCc,
     kUcsiCancelling,
-    kUcsiAckCancel
+    kUcsiAckCancel,
+    kUcsiDpQuery, kUcsiDpAck
 };
 enum {kUcsiPartnerDfp = 1, kUcsiPartnerUfp = 2, kUcsiPartnerCableUfp = 4};
 enum {kUcsiPwrOpModePd = 3};
 enum {kUcsiPollMs = 20, kUcsiPollsPerCommand = 250};
+enum {dpIdle, dpPartner, dpCam, dpLocal, dpConfig, dpAttention};
+struct UcsiDp {
+    uint8_t step, offset, cam, pins, selected, lanes;
+    uint8_t capability; // 0 unknown, 1 absent, 2 DP
+    uint8_t active;     // 0 unknown, 1 inactive, 2 DP active
+    uint8_t hpd;        // 0 unknown, 1 low, 2 high
+    uint8_t irq;
+    uint32_t mode;
+};
 struct QcomUcsi {
+    UcsiDp dp;
+    uint8_t orientation, notify_pending;
+    uint32_t watchdog, status_retries;
     int state;
     uint32_t buffer_bytes, version, cci, status, polls, polling, changes, errors, connection_generation;
     int change_pending, change_read;   /* connector change latched; status read and awaiting ACK_CI */
@@ -140,10 +154,18 @@ static inline uint32_t ucsi_start(struct QcomUcsi *u, uint8_t *out) {
     return ucsi_read_request(out);
 }
 static inline uint32_t ucsi_command(struct QcomUcsi *u, int state, uint8_t *out, uint64_t control) {
-    u->state = state; u->polls = 0; u->polling = 0; u->cmd_had_error = 0;
+    u->watchdog = 0;
+    u->state = state; u->polls = 0; u->polling = 0;
+    if (control != kUcsiAckCommand) u->cmd_had_error = 0;
     return ucsi_write_request(u, out, control);
 }
-static inline void ucsi_apply_conn_status(struct QcomUcsi *u, uint32_t status) {
+static inline int ucsi_usb_role(const QcomUcsi *u) {
+    if (!u->connected || !u->usb) return kRoleNone;
+    if (u->partner == kUcsiPartnerDfp) return kRoleDevice;
+    return u->partner == kUcsiPartnerUfp || u->partner == kUcsiPartnerCableUfp ? kRoleHost : kRoleNone;
+}
+static inline void ucsi_apply_conn_status(struct QcomUcsi *u, const uint8_t *mi, unsigned length) {
+    const uint32_t status = ucsi_get32(mi);
     /* UCSI_CONSTAT: change_connect bit 14, opmode bits 18:16, connected bit 19,
      * power_dir bit 20, partner flag USB bit 21, partner type bits 31:29. */
     const int connected = (int)((status >> 19) & 1u);
@@ -152,7 +174,11 @@ static inline void ucsi_apply_conn_status(struct QcomUcsi *u, uint32_t status) {
         u->connection_generation++;
         u->data_host_requested = u->data_host_error = 0;
     }
-    if (connect_change) u->connect_change_latched = 1;
+    u->connect_change_latched = connect_change;
+    u->orientation = connected && u->version >= 0x0200 && length >= 11 ? 1 + ((mi[10] >> 6) & 1) : 0;
+    u->dp = {};
+    if (connected && (status & (1u << 22)) && (u->features & kUcsiCapAltModeDetails))
+        u->dp.step = dpPartner;
     u->status = status;
     u->connected = connected;
     u->power_op_mode = (uint8_t)((status >> 16) & 7u);
@@ -194,8 +220,73 @@ static inline uint32_t ucsi_after_cancel_or_err(struct QcomUcsi *u, int state, u
 static inline uint32_t ucsi_busy_cancel(struct QcomUcsi *u, uint8_t *out) {
     u->cmd_had_error = 1;
     u->errors++;
+    if (u->state == kUcsiDpQuery || u->state == kUcsiDpAck) u->dp.step = dpIdle;
     u->cancel_next_state = u->state;
     return ucsi_command(u, kUcsiCancelling, out, kUcsiCancel);
+}
+// Read-only DP1. Partner offsets and connector CAM indices are different namespaces.
+// Resolve the current connector index back to a local SVID before interpreting status.
+static inline uint64_t ucsi_dp_control(const UcsiDp &d) {
+    switch (d.step) {
+    case dpPartner: return 0x0101000cull | ((uint64_t)d.offset << 32); // SOP, connector 1, one entry
+    case dpCam: return 0x1000e;
+    case dpLocal: return 0x0100000cull | ((uint64_t)d.cam << 32);
+    case dpConfig: return 0x10018ull | ((uint64_t)d.cam << 24);
+    case dpAttention: return 0x10016;
+    default: return 0;
+    }
+}
+static inline void ucsi_dp_status(UcsiDp &d, uint32_t status) {
+    d.hpd = (status & 0x80) ? 2 : 1;
+    d.irq = (status >> 8) & 1;
+}
+static inline void ucsi_dp_reply(QcomUcsi *u, const uint8_t *mi, unsigned n, bool error) {
+    UcsiDp &d = u->dp;
+    const unsigned step = d.step;
+    d.step = dpIdle;
+    if (step == dpConfig && (u->features & kUcsiCapGetAttentionVdo) && (u->status & 8))
+        d.step = dpAttention;
+    if (error || n > (u->buffer_bytes == 48 ? 16u : 255u)) return;
+    switch (step) {
+    case dpPartner:
+        if (!n || (n == 6 && !ucsi_get16(mi))) {d.capability = 1; break;}
+        if (n != 6) break;
+        if (ucsi_get16(mi) != 0xff01) {
+            if (++d.offset < 16) d.step = dpPartner;
+            break;
+        }
+        d.capability = 2;
+        d.mode = ucsi_get32(mi + 2);
+        // Sink pin field swaps for a captive plug versus a receptacle.
+        if (d.mode & 1) d.pins = (d.mode >> ((d.mode & 64) ? 16 : 8)) & 0x1c;
+        d.step = dpCam;
+        break;
+    case dpCam:
+        if (n != 1) break;
+        if (mi[0] == 0xff) {d.active = 1; break;} // ambiguous multi-CAM array
+        d.cam = mi[0];
+        d.step = dpLocal;
+        break;
+    case dpLocal:
+        if (n != 6 || ucsi_get16(mi) != 0xff01) break;
+        d.active = 2;
+        if (u->version >= 0x0200) d.step = dpConfig;
+        break;
+    case dpConfig:
+        if (n < 6 || mi[0] != d.cam || n != 6u + 4u * mi[5]) break;
+        ucsi_dp_status(d, ucsi_get32(mi + 1));
+        if (mi[5] == 1 && (mi[6] & 3) == 2 && (mi[7] & d.pins) &&
+            (mi[7] == 4 || mi[7] == 8 || mi[7] == 16)) {
+            d.selected = mi[7];
+            d.lanes = d.selected == 8 ? 2 : 4;
+        }
+        break;
+    case dpAttention:
+        if (n == 11 && ucsi_get16(mi) == d.cam && (mi[2] & 7) == 1 &&
+            (ucsi_get32(mi + 3) & 0xffff80dfu) == 0xff018006u)
+            ucsi_dp_status(d, ucsi_get32(mi + 7));
+        break;
+    }
 }
 /* A complete read answer. */
 static inline uint32_t ucsi_advance(struct QcomUcsi *u, uint8_t *out, const uint8_t *buffer) {
@@ -221,6 +312,17 @@ static inline uint32_t ucsi_advance(struct QcomUcsi *u, uint8_t *out, const uint
         u->pending_conn_change = (uint8_t)conn;
     }
     switch (u->state) {
+    case kUcsiDpQuery:
+        if (cci & (kUcsiCciCommandComplete | kUcsiCciError | kUcsiCciNotSupported)) {
+            const bool error = (cci & (kUcsiCciError | kUcsiCciNotSupported)) != 0;
+            if (error) ++u->errors;
+            ucsi_dp_reply(u, mi, (cci >> 8) & 255u, error);
+            return ucsi_command(u, kUcsiDpAck, out, kUcsiAckCommand);
+        }
+        break;
+    case kUcsiDpAck:
+        if (cci & kUcsiCciAckComplete) {u->state = kUcsiReady; return 0;}
+        break;
     case kUcsiFirstRead:
         if (!u->version) {u->state = kUcsiFailed; u->polling = 0; return 0;}
         /* SharkyWoA: if RESET_COMPLETE is latched, clear via SET_NTFY_ENABLE(0) first. */
@@ -287,7 +389,7 @@ static inline uint32_t ucsi_advance(struct QcomUcsi *u, uint8_t *out, const uint
     case kUcsiGetInitStatus:
         if (cci & (kUcsiCciCommandComplete | kUcsiCciError | kUcsiCciNotSupported)) {
             if (cci & (kUcsiCciError | kUcsiCciNotSupported)) {u->errors++; u->cmd_had_error = 1;}
-            else if (u->init_conn_idx == 1u) ucsi_apply_conn_status(u, ucsi_get32(mi));
+            else if (u->init_conn_idx == 1u) ucsi_apply_conn_status(u, mi, (cci >> 8) & 255u);
             return ucsi_command(u, kUcsiAckInitStatus, out, kUcsiAckCommand);
         }
         break;
@@ -351,12 +453,20 @@ static inline uint32_t ucsi_advance(struct QcomUcsi *u, uint8_t *out, const uint
             return ucsi_command(u, kUcsiAckStatus, out, kUcsiAckCommand);
         }
         if (cci & kUcsiCciCommandComplete) {
-            if (u->active_conn == 1u) ucsi_apply_conn_status(u, ucsi_get32(mi));
+            if (u->active_conn == 1u) ucsi_apply_conn_status(u, mi, (cci >> 8) & 255u);
             return ucsi_command(u, kUcsiAckStatus, out, kUcsiAckCommand);
         }
         break;
     case kUcsiAckStatus:
         if (cci & kUcsiCciAckComplete) {
+            if (u->cmd_had_error && u->status_retries++ < 2)
+                return ucsi_command(u, kUcsiAskStatus, out, 0x12ull | ((uint64_t)u->active_conn << 16));
+            u->status_retries = 0;
+            if (u->cmd_had_error && u->active_conn == 1) {
+                // Do not leave a stale host running across an unreadable disconnect.
+                const uint8_t disconnected[4] = {};
+                ucsi_apply_conn_status(u, disconnected, 4);
+            }
             /* UCSI 6.5.4: separate ACK_CC_CI with CONNECTOR_CHANGE bit (bit 16 ONLY). */
             if (u->change_read) {
                 u->change_read = 0; u->pending_conn_change = 0; u->changes++;
@@ -417,20 +527,46 @@ static inline uint32_t ucsi_receive(struct QcomUcsi *u, const uint8_t *data, uin
     if (length < 12 || ucsi_get32(data) != QCOM_UCSI_OWNER || u->state == kUcsiIdleOff || u->state == kUcsiFailed) return 0;
     const uint32_t opcode = ucsi_get32(data + 8);
     if (opcode == kUcsiOpNotify) {
-        if (u->state == kUcsiReady) u->state = kUcsiIndRead;
+        if (u->state != kUcsiReady) {u->notify_pending = 1; return 0;}
+        u->state = kUcsiIndRead;
+        u->polls = 0;
         return ucsi_read_request(out);
     }
-    if (opcode == kUcsiOpWrite) return ucsi_read_request(out);
+    if (opcode == kUcsiOpWrite) return u->state == kUcsiReady ? 0 : ucsi_read_request(out);
     if (opcode != kUcsiOpRead || length < 16 + 48) return 0;
     const uint32_t bytes = length - 16;
     if (bytes != 48 && bytes != QCOM_UCSI_V2_BUFFER) return 0;
     u->buffer_bytes = bytes;
-    return ucsi_advance(u, out, data + 12);
+    u->watchdog = 0;
+    const uint32_t result = ucsi_advance(u, out, data + 12);
+    if (result || u->state != kUcsiReady) return result;
+    if (u->change_pending && u->pending_conn_change) {
+        u->active_conn = u->pending_conn_change;
+        u->change_pending = 0;
+        u->change_read = 1;
+        return ucsi_command(u, kUcsiAskStatus, out, 0x12ull | ((uint64_t)u->active_conn << 16));
+    }
+    if (u->notify_pending) {
+        u->notify_pending = 0;
+        u->state = kUcsiIndRead;
+        u->polls = 0;
+        return ucsi_read_request(out);
+    }
+    const uint64_t control = ucsi_dp_control(u->dp);
+    return control ? ucsi_command(u, kUcsiDpQuery, out, control) : 0;
 }
 /* Every kUcsiPollMs while polling is set. Returns the bytes to send. */
 static inline uint32_t ucsi_tick(struct QcomUcsi *u, uint8_t *out) {
-    if (!u->polling) return 0;
-    if (++u->polls > kUcsiPollsPerCommand) {u->state = kUcsiFailed; u->polling = 0; return 0;}
+    if (u->state == kUcsiReady || u->state == kUcsiFailed || u->state == kUcsiIdleOff) return 0;
+    // GLINK may drop a write response or a read. Only re-read CCI, never replay SET_UOR.
+    if (++u->polls > kUcsiPollsPerCommand) {
+        if (u->state == kUcsiDpQuery) return ucsi_busy_cancel(u, out);
+        ++u->errors;
+        u->state = kUcsiFailed; u->polling = 0;
+        return 0;
+    }
+    if (!u->polling && ++u->watchdog < 25) return 0;
+    u->watchdog = 0;
     u->polling = 0;
     return ucsi_read_request(out);
 }
@@ -446,6 +582,6 @@ static inline int ucsi_data_host(const struct QcomUcsi *u) {
     if (u->state == kUcsiFailed || u->data_host_error) return -95;
     if (!u->status_valid || u->state != kUcsiReady) return 0;
     if (!u->connected) return -107;
-    return u->partner == kUcsiPartnerUfp ? 1 : 0;
+    return (u->partner == kUcsiPartnerUfp || u->partner == kUcsiPartnerCableUfp) ? 1 : 0;
 }
 #endif

@@ -38,6 +38,7 @@ extern "C" void liuqin_touch_charger_changed(int) __attribute__((weak_import));
 extern "C" uint32_t qcom_ucsi_start(uint8_t *) __attribute__((weak_import));
 extern "C" uint32_t qcom_ucsi_receive(const uint8_t *, uint32_t, uint8_t *) __attribute__((weak_import));
 extern "C" uint32_t qcom_ucsi_tick(uint8_t *) __attribute__((weak_import));
+extern "C" void qcom_ucsi_stop(void) __attribute__((weak_import));
 extern "C" bool qcom_ucsi_polling(void) __attribute__((weak_import));
 extern "C" uint32_t qcom_ucsi_request_data_host(uint8_t *) __attribute__((weak_import));
 extern "C" int qcom_ucsi_data_host(void) __attribute__((weak_import));
@@ -140,8 +141,10 @@ class ShengBattery : public IOPMPowerSource {
     }
 
     void ucsiSend(uint32_t n) {
-        if (n) sheng_adsp_send(channel, ucsiOut, n);
+        if (n && sheng_adsp_send(channel, ucsiOut, n))
+            native_battery_stats[15] = native_battery_stats[15] + 1;
         if (qcom_ucsi_polling && qcom_ucsi_polling()) ucsiTimer->setTimeoutMS(20);
+        else ucsiTimer->cancelTimeout();
     }
     static void ucsiTick(OSObject *owner, IOTimerEventSource *) {
         ShengBattery *self = OSDynamicCast(ShengBattery, owner);
@@ -404,6 +407,12 @@ class ShengBattery : public IOPMPowerSource {
             const bool up = __atomic_load_n(&self->channelUp, __ATOMIC_ACQUIRE) != 0;
             // A down/up pair may coalesce into one event. Remember the loss so the latest cover state is always replayed.
             if (__atomic_exchange_n(&self->channelLost, 0u, __ATOMIC_ACQ_REL)) {
+                self->ucsiTimer->cancelTimeout();
+                self->ucsiPending = false;
+                if (qcom_ucsi_stop) qcom_ucsi_stop();
+                IOSimpleLockLock(self->ringLock);
+                self->ringHead = self->ringCount = 0;
+                IOSimpleLockUnlock(self->ringLock);
                 self->request->cancelTimeout();
                 self->authTimer->cancelTimeout();
                 sheng_battmgr_init(&self->bm);
@@ -457,6 +466,7 @@ class ShengBattery : public IOPMPowerSource {
             IOSimpleLockUnlock(self->ringLock);
             if (!length) break;
             if (qcom_ucsi_receive && length >= 4 && (data[0] | data[1] << 8 | data[2] << 16 | (uint32_t)data[3] << 24) == 32779u) {
+                if (!self->wasUp || self->ucsiPending) continue;
                 self->ucsiSend(qcom_ucsi_receive(data, length, self->ucsiOut));
                 self->observeCable();
                 self->pump();

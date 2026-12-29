@@ -15,8 +15,8 @@ extern "C" volatile uint32_t *qcom_dwc3_registers(void);
 extern "C" void qcom_dwc3_publish(void);
 extern "C" void qcom_dwc3_diag(bool);
 extern "C" void qcom_dwc3_static_init(void) __asm__("__GLOBAL__sub_I_QcomDwc3.cpp");
-extern "C" volatile uint32_t native_usb_stats[54];
-extern "C" void qcom_dwc3_host_load(int);
+extern "C" volatile uint32_t native_usb_stats[56];
+extern "C" void qcom_dwc3_host_load(int, bool);
 static void worker(void *, wait_result_t) {
     IOSleep(3000);
     if (qcom_dwc3_bring_up()) {
@@ -26,7 +26,8 @@ static void worker(void *, wait_result_t) {
         native_usb_stats[21] = (uint32_t)loaded;
         if (loaded != kOSReturnSuccess && loaded != kOSKextReturnStartStopError) {native_usb_stats[0] = (uint32_t)-9; thread_terminate(current_thread());}
         // The same for host mode: Apple's xHCI driver and the USB host family below it.
-        qcom_dwc3_host_load((int)OSKextLoadKextWithIdentifier("com.apple.driver.usb.AppleUSBXHCI"));
+        const OSReturn xhci = OSKextLoadKextWithIdentifier("com.apple.driver.usb.AppleUSBXHCI");
+        qcom_dwc3_host_load((int)xhci, xhci == kOSReturnSuccess || xhci == kOSKextReturnStartStopError);
         void *handle = OSMetaClass::preModLoad(g_kernel_kmod_info.name);
         if (!handle) native_usb_stats[0] = (uint32_t)-10;
         else {

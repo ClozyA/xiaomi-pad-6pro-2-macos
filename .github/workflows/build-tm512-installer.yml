@@ -18,9 +18,15 @@ on:
         type: choice
         options: ["19", "15", "9"]
         default: "19"
+      pack_run_id:
+        description: Optional previous workflow run ID to reuse its tm512-pack artifact (skips macOS job)
+        type: string
+        required: false
+        default: ""
 
 permissions:
   contents: read
+  actions: read
 
 concurrency:
   group: tm512-installer-${{ github.ref }}
@@ -32,6 +38,7 @@ env:
 jobs:
   build-pack:
     name: Build macOS pack (${{ inputs.version }})
+    if: ${{ inputs.pack_run_id == '' }}
     runs-on: macos-26
     timeout-minutes: 360
     defaults:
@@ -275,6 +282,7 @@ jobs:
   build-installer:
     name: Assemble installer.img (${{ inputs.version }})
     needs: build-pack
+    if: ${{ !failure() && !cancelled() && (needs.build-pack.result == 'success' || inputs.pack_run_id != '') }}
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
@@ -286,14 +294,24 @@ jobs:
       - name: Install Linux installer build dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            gcc-aarch64-linux-gnu clang lld llvm device-tree-compiler zstd make python3-fonttools
+          sudo apt-get install -y \
+            gcc-aarch64-linux-gnu libc6-dev-arm64-cross clang lld llvm device-tree-compiler zstd make python3-fonttools
 
-      - name: Download macOS pack artifact
+      - name: Download macOS pack artifact (current run)
+        if: ${{ inputs.pack_run_id == '' }}
         uses: actions/download-artifact@v4
         with:
           name: tm512-pack-${{ inputs.version }}
           path: _stage
+
+      - name: Download macOS pack artifact (reused run)
+        if: ${{ inputs.pack_run_id != '' }}
+        uses: actions/download-artifact@v4
+        with:
+          name: tm512-pack-${{ inputs.version }}
+          path: _stage
+          run-id: ${{ inputs.pack_run_id }}
+          github-token: ${{ github.token }}
 
       - name: Assemble TM512 installer.img
         env:

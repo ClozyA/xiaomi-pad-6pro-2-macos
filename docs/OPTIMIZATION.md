@@ -344,3 +344,11 @@ Select-String -Path ../hz120.log -Pattern 'liuqin-display:'
 - **9.3 采样器缓存**。24 字节着色器 ABI 保持不变。三个 LOD 字段的正负零共享键，NaN 在创建描述符前被拒绝。最后一个引用释放后才允许回收槽位，映射不一致时保留槽位。[主机测试](../userland/metal/tests/sampler_cache.cpp)直接使用后端缓存实现。
 
 以上仅做主机验证，未测量平板安装内存或 GPU 性能。
+
+## Part 10 · 安装续传、IPSW 分段读取与 Metal 纹理边界
+
+- **10.1 安装续传**。首次安装和重装在系统校验通过、启动镜像制作成功后才初始化数据存储。下载 kernelcache 失败时，原来的 64 字节存储头仍与清空授权记录一致。[恢复测试](../scripts/check-installer-recovery.py)检查续传无需再次确认或清空，启动镜像或存储头被外部改动时仍拒绝续传。
+- **10.2 IPSW 分段读取**。[打包脚本](../scripts/make-installer-pack.py)请求原始字节，在读取正文前核对 HTTP 206、起止位置和文件总长。每次最多读取剩余请求量与 1 MiB 中的较小值。连接中断或提前结束时，分别等待 1 秒、2 秒后从原位置重试，完整读完才移动偏移量。[主机测试](../scripts/check-pack-range.py)使用模拟响应，未连接 Apple CDN。
+- **10.3 缓冲区纹理**。[布局检查](../userland/metal/driver/TextureLayout.h)只接受单张二维图像或单行纹素缓冲区。先扣除偏移和末行有效字节，再用剩余空间判断前面各行能否放下。[C++20 测试](../userland/metal/tests/texture_layout.cpp)覆盖行填充、恰好放满、越界、算术溢出和 32 位行距上限。
+
+以上仅做主机验证，未在平板上执行安装或 GPU 测试。

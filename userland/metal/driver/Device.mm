@@ -11,6 +11,7 @@
 #import "States.h"
 #import "Submissions.h"
 #import "Texture.h"
+#include "TextureLayout.h"
 #include "TransferQueue.h"
 #import "metal4/ArgumentTable.h"
 #import "metal4/CommandBuffer4.h"
@@ -234,7 +235,8 @@ void startThread(const char *name, std::function<void()> run) {
 
 - (id<MTLTexture>)newTextureWithDescriptor:(MTLTextureDescriptor *)descriptor {
     if (descriptor.textureType != MTLTextureTypeTextureBuffer) return [[AdrenoTexture alloc] initWithDevice:self descriptor:descriptor];
-    const NSUInteger bytes = descriptor.width * format::info(descriptor.pixelFormat).blockBytes;
+    const NSUInteger bytes = texture::rowBytes(descriptor.width, format::info(descriptor.pixelFormat).blockBytes);
+    if (!bytes) return nil;
     return [[self newBufferWithLength:bytes options:descriptor.resourceOptions] newTextureWithDescriptor:descriptor offset:0 bytesPerRow:bytes];
 }
 - (id<MTLTexture>)newTextureWithDescriptor:(MTLTextureDescriptor *)descriptor iosurface:(IOSurfaceRef)surface plane:(NSUInteger)plane {

@@ -578,8 +578,9 @@ class Installer:
                     (blob, size, identity), number = self.check_install(target, target._state())
             self.put_system(target, work)
             work.next()
-            target.new_store(size, identity)
+            # Resume checks the original store header until the boot download succeeds.
             image = self.boot_image(blob, number, work)
+            target.new_store(size, identity)
             target.finish(pack.manifest())
         self.write_boot(image, work)
         self.message('装好了', '点下面的按钮重新启动。开机会先出现选择页：不碰它，几秒后自动进 macOS；按音量键可以改选安卓。\n\n'

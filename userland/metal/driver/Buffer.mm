@@ -77,6 +77,11 @@
 - (void)didModifyRange:(NSRange)range {}               // the CPU and the GPU share the memory
 
 - (id<MTLTexture>)newTextureWithDescriptor:(MTLTextureDescriptor *)descriptor offset:(NSUInteger)offset bytesPerRow:(NSUInteger)bytesPerRow {
+    // shapeOf normalizes depth for 2D textures. Reject extra images before that conversion.
+    if (descriptor.depth != 1 || descriptor.arrayLength != 1) {
+        logRefusal(@"a buffer texture must contain one image");
+        return nil;
+    }
     return [[AdrenoTexture alloc] initWithBuffer:self descriptor:descriptor offset:offset bytesPerRow:bytesPerRow];
 }
 - (id<MTLTexture>)newLinearTextureWithDescriptor:(MTLTextureDescriptor *)descriptor

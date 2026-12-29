@@ -361,6 +361,36 @@ class Recovery(unittest.TestCase):
         self.new_store.assert_called_once()
         setup.wipe.assert_not_called()
 
+    def test_late_kernelcache_failure(self):
+        with self.open() as target:
+            target.new_store(SIZE, 'ab' * 32)
+            before = target.store_header(SIZE)
+        self.new_store.reset_mock()
+        self.readback_fixture()
+        self.damage = None
+        self.i.ui.choose.reset_mock()
+        self.i.boot_image.side_effect = [ConnectionResetError('kernelcache'), b'new boot']
+        with self.assertRaisesRegex(ConnectionResetError, 'kernelcache'):
+            self.i.go_on()
+        self.assertEqual(self.events, ['check', 'verified'])
+        self.new_store.assert_not_called()
+        self.i.write_boot.assert_not_called()
+        with self.open() as target:
+            self.assertEqual(target.store_header(SIZE), before)
+            self.assertEqual(target._state()['erase']['header'], before.hex())
+        self.requests.clear()
+        self.i.go_on()
+        self.assertEqual(self.requests, [])
+        self.assertEqual(self.events, ['check', 'verified', 'check', 'verified', 'finish'])
+        self.i.ui.choose.assert_not_called()
+        setup.wipe.assert_not_called()
+        self.new_store.assert_called_once()
+        self.i.write_boot.assert_called_once()
+        with self.open() as target:
+            self.assertTrue(target.has_store(SIZE, IDENTITY))
+            self.assertTrue(target.is_there())
+            self.assertEqual(target._state(), {})
+
     def test_changed_boot_or_store(self):
         self.interrupt_install()
         self.present.volume.side_effect = OSError

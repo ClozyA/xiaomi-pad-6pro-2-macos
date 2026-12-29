@@ -10,6 +10,7 @@ number, so with nobody's account and nobody's number. The result has the system'
 difference to Apple's kernel. Runs on the Mac that made the build; needs zstd."""
 import argparse
 import hashlib
+import http.client
 import io
 import json
 import plistlib
@@ -17,7 +18,9 @@ import shutil
 import struct
 import subprocess
 import sys
+import time
 import tomllib
+import urllib.error
 import urllib.request
 import zipfile
 from pathlib import Path
@@ -52,12 +55,32 @@ class Web(io.RawIOBase):
         count = min(len(out), self.size - self.at)
         if count <= 0:
             return 0
-        request = urllib.request.Request(self.url, headers={'Range': f'bytes={self.at}-{self.at + count - 1}'})
-        with urllib.request.urlopen(request, timeout=60) as reply:
-            data = reply.read()
-        out[:len(data)] = data
-        self.at += len(data)
-        return len(data)
+        span = f'{self.at}-{self.at + count - 1}'
+        request = urllib.request.Request(self.url, headers={'Range': f'bytes={span}', 'Accept-Encoding': 'identity'})
+        for attempt in range(3):
+            try:
+                with urllib.request.urlopen(request, timeout=60) as reply:
+                    received = reply.headers.get('Content-Range')
+                    if reply.status != 206 or received != f'bytes {span}/{self.size}':
+                        raise ValueError(f'expected IPSW range {span}, got HTTP {reply.status}, Content-Range {received!r}')
+                    if reply.headers.get('Content-Encoding', 'identity').lower() != 'identity':
+                        raise ValueError('encoded IPSW range')
+                    done = 0
+                    while done < count:
+                        chunk = reply.read(min(count - done, 1 << 20))
+                        if not chunk:
+                            raise OSError(f'truncated IPSW range {span} after {done} bytes')
+                        out[done:done + len(chunk)] = chunk
+                        done += len(chunk)
+                break
+            except urllib.error.HTTPError:
+                raise
+            except (OSError, http.client.IncompleteRead):
+                if attempt == 2:
+                    raise
+                time.sleep(2 ** attempt)
+        self.at += count
+        return count
 
 
 def sha(data):

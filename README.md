@@ -5,7 +5,7 @@
 >
 > [本地复测](docs/OPTIMIZATION.md#本地复测)包含音量与功放寄存器检查、XNU 补丁序列检查。扬声器振幅与温度保护尚未验证。
 >
-> 开发与维护请看 [全局扫描与优化计划](docs/OPTIMIZATION.md)（含安装器并发写入、解压内存和 Metal 采样器缓存的主机测试）和 [功耗与调度修复记录](docs/POWER-SCHED-FIXES.md)。
+> 开发与维护请看 [全局扫描与优化计划](docs/OPTIMIZATION.md)（含安装续传、IPSW 分段读取和 Metal 缓冲区纹理边界的主机测试）和 [功耗与调度修复记录](docs/POWER-SCHED-FIXES.md)。
 >
 > 触摸和键盘输入可提前唤醒调频线程。随后启动的 Metal 应用可在初始化和首次提交时分别短暂延长 CPU、GPU 提频。[开关与对照方法](docs/OPTIMIZATION.md#应用启动)已列出，启动耗时和功耗待实机测量。
 >

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
 #import "Texture.h"
+#include "TextureLayout.h"
 #include "SurfaceUsage.h"
 #import "Buffer.h"
 #import "Heap.h"
@@ -328,10 +329,10 @@ TextureShape shapeOf(MTLTextureDescriptor *descriptor) {
     const TextureShape shape = shapeOf(descriptor);
     const format::Info &info = format::info(shape.pixelFormat);
     const bool texelBuffer = shape.type == MTLTextureTypeTextureBuffer;
-    const NSUInteger rowBytes = shape.width * info.blockBytes, bytes = texelBuffer ? rowBytes : bytesPerRow * (shape.height - 1) + rowBytes;
-    if (info.format == VK_FORMAT_UNDEFINED || !info.blockBytes || info.blockWidth != 1 || shape.levels != 1 || shape.samples != 1 ||
-        (texelBuffer ? (buffer->_address + offset) % buffer->_device->_gpu->limits.linearTextureAlignment != 0 : shape.type != MTLTextureType2D) ||
-        offset + bytes > buffer->_length) {
+    const NSUInteger bytes = texture::bufferExtent(shape.width, shape.height, info.blockBytes, bytesPerRow, offset,
+                                                    buffer->_length, texelBuffer);
+    if (!bytes || info.format == VK_FORMAT_UNDEFINED || info.blockWidth != 1 || shape.levels != 1 || shape.samples != 1 ||
+        (texelBuffer ? (buffer->_address + offset) % buffer->_device->_gpu->limits.linearTextureAlignment != 0 : shape.type != MTLTextureType2D)) {
         logRefusal([NSString stringWithFormat:@"texture over a buffer: type %lu, pixel format %lu, offset %lu, %lu bytes per row",
                                               shape.type, shape.pixelFormat, offset, bytesPerRow]);
         return nil;

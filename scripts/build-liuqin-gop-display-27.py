@@ -777,6 +777,9 @@ board_objects.append(board_dir / 'AdspFirmware.o')
 # The system's own crash reports into the log on the cable (usb=4 only).
 compile_c(KITS / 'CrashReportLog.c', board_dir / 'CrashReportLog.o', 'bsd/DEVELOPMENT/kern_exec.o.json')
 board_objects.append(board_dir / 'CrashReportLog.o')
+# Who uses the processors in the first minutes, into the same log.
+compile_c(KITS / 'CpuLog.c', board_dir / 'CpuLog.o')
+board_objects.append(board_dir / 'CpuLog.o')
 tm_bytes = tm_fw.read_bytes()
 (board_dir / 'NvtFirmwareTm.c').write_text(
     '/* Generated vendor TM touch firmware; build output only. */\n#include <stdint.h>\n'
@@ -1139,6 +1142,7 @@ sources = [
     KITS / 'AdspFirmware.c',
     KITS / 'CrashReportLog.c',
     KITS / 'CrashReportText.h',
+    KITS / 'CpuLog.c',
     KITS / 'BatteryProbe.cpp',
     KITS / 'ShengBattery.cpp',
     KITS / 'LiuqinStatus.cpp',

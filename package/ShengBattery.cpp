@@ -499,7 +499,8 @@ class ShengBattery : public IOPMPowerSource {
             if ((bm.valid >> BmTemperature) & 1 && bm.value[BmTemperature] >= -4000 && bm.value[BmTemperature] <= 9000)
                 sheng_charge_auth_battery(&auth, bm.value[BmTemperature] + (chargeMode > WarmerMode ? WarmerHundredths : 0), chargeNowMs());
             if ((bm.valid >> BmPdVerified) & 1) sheng_charge_auth_readback(&auth, bm.value[BmPdVerified]);
-            if (!observeCable() && (bm.valid >> BmUsbOnline) & 1) sheng_charge_auth_observe(&auth, bm.value[BmUsbOnline], chargeNowMs());
+            if (!observeCable() && (bm.valid >> BmUsbOnline) & 1 && (bm.value[BmUsbOnline] || !sheng_charge_auth_dark(&auth, chargeNowMs())))
+                sheng_charge_auth_observe(&auth, bm.value[BmUsbOnline], chargeNowMs());
         }
         sheng_charge_auth_sleep(&auth, __atomic_load_n(&gAsleep, __ATOMIC_ACQUIRE), chargeNowMs());
         if (auth.enabled && auth.online && !connectorArmed) {connectorArmed = true; connectorTimer->setTimeoutMS(1);}
@@ -597,7 +598,8 @@ class ShengBattery : public IOPMPowerSource {
             const bool onlineReply = self->bm.in_flight && self->bm.cursor == BmUsbOnline;
             const int result = sheng_battmgr_receive(&self->bm, data, length);
             if (onlineReply && (result == BmAnswer || result == BmCycleDone) && (self->bm.valid >> BmUsbOnline) & 1) {
-                self->usbDisconnected = self->bm.value[BmUsbOnline] == 0;
+                // Not while this side suspends the input: the firmware sees no supply then, though the cable is there (seen on the tablet).
+                self->usbDisconnected = self->bm.value[BmUsbOnline] == 0 && !sheng_charge_auth_dark(&self->auth, chargeNowMs());
                 if (self->usbDisconnected) {
                     sheng_charge_auth_observe(&self->auth, 0, chargeNowMs());
                     self->authTimer->cancelTimeout();

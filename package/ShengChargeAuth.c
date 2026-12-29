@@ -12,10 +12,11 @@ enum {VdmSeed = 4, VdmChallenge = 5, VdmVerified = 6, VdmCompensation = 7};
 enum {TypePd = 6, TypePps = 8, SinkReady = 31, XiaomiSvid = 0x2717, BothGauges = 3};
 enum {ForState, ForPermission, ForLevel, ForConnector, ForSuspend, ForResume, ForCheck};   /* what the request in flight is for */
 enum {
-    ContractPollMs = 250, ContractWaitMs = 8000, HostWaitMs = 8000, Attempts = 3,
+    ContractPollMs = 250, OffPollMs = 3000, ContractWaitMs = 8000, HostWaitMs = 8000, Attempts = 3,
     ConnectorFreshMs = 10000, BatteryFreshMs = 75000,    /* the owner reads them every second and every minute at least */
     BatteryHot = 4500, BatteryCool = 4200,               /* hundredths of a degree */
     ConnectorHot = 650, ConnectorCool = 500,             /* tenths */
+    DarkMs = 15000,                                      /* after a suspended input the firmware still sees no supply for some seconds */
     StopHoldMs = 1000, StopCutMs = 45000,                /* the input suspended to begin anew; for heat, until the limit has come down */
     StopCheckMs = 3000, StopQuiet = 3, StopWatchMs = 30000,   /* the pumps are looked at; at rest three times; then now and then */
     StopVainMs = 60000,                                  /* the limit comes down by 200 mA a second, from 10800 mA to 2000 mA */
@@ -98,6 +99,7 @@ static void decided(ShengChargeAuth *a, int result) {a->outcomes++; a->parked = 
 static unsigned tries_allowed(const ShengChargeAuth *a) {return a->diagnostic[ChargeAdapterSvid] == XiaomiSvid ? Attempts : 1;}
 /* Asked again for a while, then with each refresh. */
 static void no_contract(ShengChargeAuth *a, uint64_t now) {
+    if (a->leaving) {a->contract_step = 0; a->due_ms = now + OffPollMs; return;}
     if (a->standard) {a->standard = 0; a->deadline_ms = now + ContractWaitMs;}
     a->contract_step = 0;
     if (now < a->deadline_ms) {a->due_ms = now + ContractPollMs; return;}
@@ -120,7 +122,7 @@ static void failure(ShengChargeAuth *a, int result, uint64_t now) {
     decided(a, result);
 }
 static void gauge_done(ShengChargeAuth *a, uint64_t now) {
-    a->gauge_verified |= 1u << a->slave;
+    a->gauge_verified |= 1u << a->slave; a->marked = 1;
     a->tries = 0;
     a->due_ms = now + 500;
     if (!a->slave) {a->slave = 1; a->state = ChargeGaugeCheck; return;}
@@ -136,6 +138,7 @@ static void adapter_begin(ShengChargeAuth *a, uint64_t now) {
 static void contract(ShengChargeAuth *a, uint32_t value, uint64_t now) {
     static const uint8_t slot[4] = {ChargeRealType, ChargePortState, ChargePdo2, ChargeAdapterSvid};
     a->diagnostic[slot[a->contract_step]] = (int32_t)value; a->diagnostic_valid |= 1u << slot[a->contract_step];
+    if (a->leaving) {no_contract(a, now); return;}          /* switched off, only the supply's kind matters (fast) */
     const int pps = a->diagnostic[ChargeRealType] == TypePps;
     int go = 0;
     switch (a->contract_step) {
@@ -165,10 +168,10 @@ void sheng_charge_auth_reconnect(ShengChargeAuth *a, uint64_t now) {
     a->outcomes = old.outcomes; a->permissions = old.permissions; a->connector_fed = old.connector_fed;
     a->battery_hundredths = old.battery_hundredths; a->battery_ms = old.battery_ms; a->battery_hot = old.battery_hot;
     a->connector_tenths = old.connector_tenths; a->connector_hot = old.connector_hot; a->asleep = old.asleep;
-    a->leaving = old.leaving; a->connector_ms = old.connector_ms;
+    a->leaving = old.leaving; a->marked = old.marked; a->connector_ms = old.connector_ms;
     a->level = old.level; a->level_tries = old.level_tries; a->level_due_ms = old.level_due_ms; a->warm_step = old.warm_step;
     a->running = old.running; a->stop = old.stop; a->cut = old.cut; a->vain = old.vain; a->quiet = old.quiet; a->stops = old.stops;
-    a->stop_due_ms = old.stop_due_ms; a->stop_since_ms = old.stop_since_ms;
+    a->stop_due_ms = old.stop_due_ms; a->stop_since_ms = old.stop_since_ms; a->dark_until_ms = old.dark_until_ms;
     a->restarts = old.restarts; a->restarts_here = old.restarts_here; a->restart_ms = old.restart_ms;
     if (old.pending) {
         a->pending = a->cancelled = 1;
@@ -180,11 +183,11 @@ void sheng_charge_auth_switch(ShengChargeAuth *a, const ShengChargeCrypto *crypt
     a->crypto = *crypto; a->allow_standard = (uint8_t)allow_standard; a->leaving = !on;
     const uint8_t online = a->online;
     sheng_charge_auth_reconnect(a, now);
-    if (!on) a->online = online;        /* a fast charge that runs is still to be stopped */
+    if (!on && online) {a->online = 1; a->state = ChargeContract;}      /* a fast charge that runs is still to be stopped */
 }
 void sheng_charge_auth_observe(ShengChargeAuth *a, int online, uint64_t now) {
     if (!online) {
-        /* A suspended input may look like no supply, though it does not on this tablet: given back now, then looked at again. */
+        /* The cable is gone (sheng_charge_auth_dark): a suspended input is given back first, for the next one. */
         if (a->stop == ChargeStopSuspend) {a->stop = ChargeStopResume; a->stop_due_ms = now;}
         if (a->stop == ChargeStopHeld && !a->vain) a->stop = ChargeStopResume;      /* after its second */
         if (a->stop && a->stop != ChargeStopCheck) return;
@@ -193,9 +196,9 @@ void sheng_charge_auth_observe(ShengChargeAuth *a, int online, uint64_t now) {
         if (a->online) sheng_charge_auth_reconnect(a, now);
         return;
     }
-    if (!a->enabled || a->leaving) return;
+    if (!a->enabled) return;
     if (!a->online) {
-        a->online = 1; a->generation++; a->state = ChargeGaugeCheck; a->due_ms = now;
+        a->online = 1; a->generation++; a->state = a->leaving ? ChargeContract : ChargeGaugeCheck; a->due_ms = now;
     } else if ((a->state == ChargeDone || a->state == ChargeFailed) && a->parked) {
         a->parked = 0; a->state = ChargeContract; a->contract_step = 0; a->due_ms = a->deadline_ms = now;
     } else if (a->state == ChargeDone || a->state == ChargeFailed) {
@@ -238,17 +241,27 @@ static uint32_t blocked(const ShengChargeAuth *a, uint64_t now) {
 }
 /* The input is suspended, or about to be. */
 static int cutting(const ShengChargeAuth *a) {return a->stop >= ChargeStopSuspend && a->stop <= ChargeStopResume;}
+int sheng_charge_auth_dark(const ShengChargeAuth *a, uint64_t now) {return a->enabled && (cutting(a) || now < a->dark_until_ms);}
+/* A fast charge that runs or may: one permitted here, or a PPS contract, with which the firmware starts the pumps also by itself, at up to
+ * 5400 mA into the battery. */
+static int fast(const ShengChargeAuth *a) {
+    return a->running || (a->online && a->diagnostic_valid >> ChargeRealType & 1 && a->diagnostic[ChargeRealType] == TypePps);
+}
+/* Why it may not go on. A temperature that is not known yet does not count against what the firmware does by itself. */
+static uint32_t reasons(const ShengChargeAuth *a, uint32_t why) {
+    return why & StopReasons & ~(a->running ? 0u : (uint32_t)(ChargeConnectorUnknown | ChargeBatteryUnknown | ChargeLimitUnknown));
+}
 int sheng_charge_auth_active(const ShengChargeAuth *a) {
-    return a->enabled && (a->written || cutting(a) || (a->running && a->online && a->quiet < StopQuiet));
+    return a->enabled && (a->written || cutting(a) || (fast(a) && a->online && a->quiet < StopQuiet));
 }
 int sheng_charge_auth_may_sleep(const ShengChargeAuth *a) {
-    return !a->enabled || (!a->written && (a->vain || !cutting(a)) && (!a->running || !a->online || a->level >= LevelStopped));
+    return !a->enabled || (!a->written && (a->vain || !cutting(a)) && (!fast(a) || !a->online || a->level >= LevelStopped));
 }
-/* The firmware's limit as it should be: none without a fast charge, less in the warmth, and the pumps kept out for as long as one that
- * was permitted here may not go on. */
+/* The firmware's limit as it should be: none without a fast charge, less in the warmth, and the pumps kept out for as long as it may not
+ * go on. */
 static int8_t level_wanted(const ShengChargeAuth *a, uint32_t why) {
-    if (!a->running) return 0;
-    if (why & StopReasons) return LevelStopped;
+    if (!fast(a)) return 0;
+    if (reasons(a, why)) return LevelStopped;
     return a->warm_step ? (int8_t)warm[a->warm_step-1].level : 0;
 }
 /* After each round of readings: whether the fast charge stays at its lowest current though nothing explains it. */
@@ -270,8 +283,8 @@ static int cut_wanted(const ShengChargeAuth *a, uint32_t why, uint64_t now) {
 }
 /* When the end of a fast charge that runs without its permission has its next step; 0 it has none. */
 static uint64_t stop_time(const ShengChargeAuth *a, uint32_t why, uint64_t now) {
-    why &= StopReasons;
-    if (a->stop == ChargeStopNone) return a->running && !a->written && a->online && why ? now : 0;
+    why = reasons(a, why);
+    if (a->stop == ChargeStopNone) return fast(a) && !a->written && a->online && why ? now : 0;
     if (a->stop == ChargeStopCheck) return !why || cut_wanted(a, why, now) ? now : a->stop_due_ms;
     if (a->stop == ChargeStopHeld && (why & StopHeat)) {
         if (a->vain) return 0;                          /* suspended for as long as the reason stands */
@@ -280,7 +293,7 @@ static uint64_t stop_time(const ShengChargeAuth *a, uint32_t why, uint64_t now) 
     return a->stop_due_ms;
 }
 static uint32_t stopping(ShengChargeAuth *a, uint64_t now, uint8_t *out) {
-    const uint32_t why = a->blocked & StopReasons;
+    const uint32_t why = reasons(a, a->blocked);
     const uint64_t due = stop_time(a, why, now);
     if (!due || now < due) return 0;
     if (a->stop == ChargeStopNone) {
@@ -320,9 +333,10 @@ uint32_t sheng_charge_auth_guard(ShengChargeAuth *a, uint64_t now, uint8_t out[S
     }
     return 0;
 }
-/* Switched off, and nothing of it left: the firmware is as it is without this file. */
+/* Switched off, and nothing of it left: the firmware is as it is without this file. Not once the gauges are marked, which holds until it
+ * starts anew: its limit is 5400 mA then, not 2000 mA, and a PPS charger's pumps would start without the switch. */
 static void left(ShengChargeAuth *a) {
-    if (!a->leaving || a->written || a->level || a->stop || (a->running && a->online)) return;
+    if (!a->leaving || a->written || a->level || a->stop || a->marked || (a->running && a->online)) return;
     memset(&a->crypto, 0, sizeof a->crypto); a->enabled = a->leaving = 0;
 }
 /* The end of a request of the guard's: 0 taken by the firmware. */
@@ -354,8 +368,8 @@ static void guarded(ShengChargeAuth *a, int result, uint32_t value, uint64_t now
     case ForResume:
         if (result) {a->stop_due_ms = now + 500; return;}
         /* Begun anew only, or stopped: then the pumps are looked at. */
-        a->stop = a->blocked & StopReasons ? ChargeStopCheck : ChargeStopNone; a->stop_due_ms = now + StopCheckMs;
-        a->stop_since_ms = now;
+        a->stop = reasons(a, a->blocked) ? ChargeStopCheck : ChargeStopNone; a->stop_due_ms = now + StopCheckMs;
+        a->stop_since_ms = now; a->dark_until_ms = now + DarkMs;
         a->outcomes++;                                  /* whether the supply is still there */
         break;
     case ForCheck: {

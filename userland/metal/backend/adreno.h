@@ -135,7 +135,7 @@ void draw(VkCommandBuffer, uint64_t commands, uint32_t stride, uint64_t range, c
 // compute pipeline and other push constants afterwards.
 enum class Conversion : uint8_t { Decode, Encode, Copy, Turn };
 constexpr size_t conversionCount = 4;
-bool canConvert(Device *);                             // before convert; false when there is no memory for its pipelines
+bool canConvert(Device *, Conversion);                 // prepare just this pipeline before calling convert
 void convert(Device *, VkCommandBuffer, Conversion, uint64_t rows, uint32_t width, uint32_t height);
 
 // ---- running

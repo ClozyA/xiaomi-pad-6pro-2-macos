@@ -18,8 +18,8 @@ struct Screen {
 
 bool makeScreen(Device *d, Screen *out) {
     *out = {.device = d};
-    if (kernel::call(GpuMethodScreen, nullptr, 0, &out->shape, sizeof(out->shape)) != KERN_SUCCESS || !canConvert(d) ||
-        importScreen(d, &out->pixels) != KERN_SUCCESS)
+    if (kernel::call(GpuMethodScreen, nullptr, 0, &out->shape, sizeof(out->shape)) != KERN_SUCCESS ||
+        !canConvert(d, Conversion::Turn) || importScreen(d, &out->pixels) != KERN_SUCCESS)
         return false;
     if (uint64_t(out->shape.bytes_per_row) * out->shape.height <= out->pixels.bytes &&
         allocate(d, sizeof(ScreenRows), alignof(ScreenRows), Storage::Shared, &out->record)) {

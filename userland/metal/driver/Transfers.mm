@@ -164,7 +164,7 @@ void Transfers::generateMipmaps(AdrenoTexture *texture) {
 void Transfers::copyRows(const adreno::CopiedRows &rows, uint32_t words, NSUInteger count, AdrenoIndirectCommands *source,
                          AdrenoIndirectCommands *destination) {
     adreno::Device *gpu = _recording.device->_gpu;
-    if (!adreno::canConvert(gpu)) return _recording.failWithoutMemoryFor(@"a pipeline");
+    if (!adreno::canConvert(gpu, adreno::Conversion::Copy)) return _recording.failWithoutMemoryFor(@"a pipeline");
     Hazards &hazards = _recording.hazards;
     if (_serial) hazards.beginScope();
     _recording.upkeep.retain(source);

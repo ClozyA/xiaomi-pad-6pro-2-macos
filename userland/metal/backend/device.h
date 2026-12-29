@@ -78,7 +78,7 @@ struct State : Device {
     std::mutex submitting;
     Jobs jobs;
     std::mutex conversionsMutex;
-    VkPipeline conversions[conversionCount] = {};                   // by Conversion
+    std::atomic<VkPipeline> conversions[conversionCount] = {};     // published once per Conversion, live with the device
 };
 
 inline State &state(Device *device) { return *static_cast<State *>(device); }

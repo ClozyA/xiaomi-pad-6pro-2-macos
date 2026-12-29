@@ -3,6 +3,8 @@
 >
 > [帧间隔测量](docs/FRAME-TIMES.md)可在平板上分开检查系统提交与画面复制的间隔，用于对照启动和滚动卡顿。
 >
+> [本地复测](docs/OPTIMIZATION.md#本地复测)包含音量与功放寄存器检查、XNU 补丁序列检查。扬声器振幅与温度保护尚未验证。
+>
 > 开发与维护请看 [全局扫描与优化计划](docs/OPTIMIZATION.md) 和 [功耗与调度修复记录](docs/POWER-SCHED-FIXES.md)。
 >
 > 触摸和键盘输入可提前唤醒调频线程。随后启动的 Metal 应用可在初始化和首次提交时分别短暂延长 CPU、GPU 提频。[开关与对照方法](docs/OPTIMIZATION.md#应用启动)已列出，启动耗时和功耗待实机测量。

@@ -168,15 +168,15 @@ static void loadVolume(void) {
     Float32 v = 0;
     const OSStatus r = gHost->CopyFromStorage(gHost, kVolumeKey, &stored);
     const int found = !r && stored && CFGetTypeID(stored) == CFNumberGetTypeID() && CFNumberGetValue(stored, kCFNumberFloat32Type, &v) &&
-                      v >= 0 && v <= 1;
-    if (found) gVolume = v;
+                      isfinite(v) && v >= 0 && v <= 1;
+    if (found) gVolume = sheng_volume_scalar(v);
     if (stored) CFRelease(stored);
-    os_log_error(OS_LOG_DEFAULT, "ShengAudio: volume %d/1000, %{public}s (%d)", (int)(gVolume * 1000.0f), found ? "as it was left" : "none kept", (int)r);
+    os_log_error(OS_LOG_DEFAULT, "ShengAudio: volume %d/1000, %{public}s (%d)", (int)sheng_volume_milli(gVolume), found ? "as it was left" : "none kept", (int)r);
 }
 static void saveVolume(void *unused) {
     (void)unused;
     atomic_store(&gSaveDue, false);
-    const Float32 v = gVolume;
+    const Float32 v = sheng_volume_scalar(gVolume);
     CFNumberRef number = CFNumberCreate(NULL, kCFNumberFloat32Type, &v);
     const OSStatus r = number ? gHost->WriteToStorage(gHost, kVolumeKey, number) : kAudioHardwareUnspecifiedError;
     if (number) CFRelease(number);
@@ -199,7 +199,7 @@ static OSStatus Initialize(AudioServerPlugInDriverRef d, AudioServerPlugInHostRe
     if (gControl) {
         ShengAudioDiag *diag = (ShengAudioDiag *)((uint8_t *)gControl + SHENG_AUDIO_DIAG_OFFSET);
         diag->loads += 1;
-        diag->volume_milli = (UInt32)(gVolume * 1000.0f);
+        diag->volume_milli = (UInt32)sheng_volume_milli(gVolume);
     }
     return 0;
 }
@@ -240,18 +240,17 @@ static OSStatus IsPropertySettable(AudioServerPlugInDriverRef d, AudioObjectID o
 static const Float32 kMinDb = SHENG_VOLUME_MIN_DB;
 static Float32 toDb(Float32 scalar) {return sheng_volume_to_db(scalar);}
 static Float32 toScalar(Float32 db) {return sheng_volume_to_scalar(db);}
-static Float32 gain(void) {return gVolume <= 0.0f ? 0.0f : powf(10.0f, toDb(gVolume) / 20.0f);}
 
 static OSStatus setProperty(AudioObjectID o, const AudioObjectPropertyAddress *a, UInt32 size, const void *data) {
     if (o == kVolume && size >= sizeof(Float32)) {
         Float32 v = *(const Float32 *)data;
         if (a->mSelector == kAudioLevelControlPropertyDecibelValue) v = toScalar(v);
         else if (a->mSelector != kAudioLevelControlPropertyScalarValue) return kAudioHardwareUnknownPropertyError;
-        gVolume = v < 0 ? 0 : v > 1 ? 1 : v;
+        gVolume = sheng_volume_scalar(v);
         volumeChanged();
         if (gControl) {
             ShengAudioDiag *diag = (ShengAudioDiag *)((uint8_t *)gControl + SHENG_AUDIO_DIAG_OFFSET);
-            diag->volume_milli = (UInt32)(gVolume * 1000.0f);
+            diag->volume_milli = (UInt32)sheng_volume_milli(gVolume);
             diag->volume_sets += 1;
         }
         AudioObjectPropertyAddress changed[2] = {{kAudioLevelControlPropertyScalarValue, kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain},
@@ -695,7 +694,7 @@ static OSStatus DoIOOperation(AudioServerPlugInDriverRef d, AudioObjectID o, Aud
         diag->writes += 1;
         const Float32 *src = main;
         uint64_t t = (uint64_t)info->mOutputTime.mSampleTime;
-        const Float32 g = gain();
+        const Float32 g = sheng_volume_gain(gVolume);
         Float32 peak = 0;
         for (UInt32 i = 0; i < 2 * frames; ++i) {const Float32 v = fabsf(src[i]); if (v > peak) peak = v;}
         const UInt32 p = (UInt32)(fminf(peak, 1.0f) * 32767.0f);

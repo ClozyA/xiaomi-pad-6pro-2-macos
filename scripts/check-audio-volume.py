@@ -15,6 +15,17 @@ static void check(int ok, const char *what) {++checks; if (!ok) {fprintf(stderr,
 int main(void) {
     check(sheng_volume_to_db(0) == SHENG_VOLUME_MIN_DB && sheng_volume_to_scalar(SHENG_VOLUME_MIN_DB) == 0, "the bottom");
     check(sheng_volume_to_db(1) == 0 && sheng_volume_to_db(2) == 0 && sheng_volume_to_scalar(3) == 1, "never above the samples as they are");
+    const float invalid[] = {NAN, INFINITY, -INFINITY};
+    for (unsigned i = 0; i < 3; ++i) {
+        float v = invalid[i];
+        check(sheng_volume_scalar(v) == 0 && sheng_volume_milli(v) == 0, "invalid scalar");
+        check(sheng_volume_to_db(v) == SHENG_VOLUME_MIN_DB && sheng_volume_to_scalar(v) == 0, "invalid conversion");
+        check(sheng_volume_gain(v) == 0, "invalid gain");
+    }
+    check(sheng_volume_gain(-1) == 0 && sheng_volume_gain(-0.0f) == 0 && sheng_volume_gain(0) == 0, "exact mute");
+    check(sheng_volume_gain(nextafterf(0, 1)) > 0, "positive scalar above mute");
+    check(sheng_volume_gain(nextafterf(1, 0)) <= 1 && sheng_volume_gain(nextafterf(1, 2)) == 1, "unity boundary");
+    check(sheng_volume_milli(2) == 1000 && sheng_volume_milli(-1) == 0, "diagnostic limits");
     float last = SHENG_VOLUME_MIN_DB - 1;
     for (int i = 0; i <= 16000; ++i) {
         const float v = (float)i / 16000, db = sheng_volume_to_db(v);

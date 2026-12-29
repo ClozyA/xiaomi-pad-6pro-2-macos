@@ -79,7 +79,7 @@
 | 睡眠日志线程 | [LiuqinSleep.cpp](../package/LiuqinSleep.cpp#L127) | 已移除 1000 ms 轮询，注册完成后线程退出 | HasPoweredOn、WillNotSleep 和 WillSleep 按计数去重，暗唤醒在下次通知时补记最近一次等待。已做主机检查，未真机验证 |
 | BootLog 稳态扫描 | [BootLog.c](../package/BootLog.c#L1072-L1087) / [BootLog.c](../package/BootLog.c#L3175) | 已在 `diag != 1` 时跳过全进程和内核线程扫描，不启动每 5 s 唤醒的 `round_watch` | 保留稳态默认 15 s 写盘和 panic 同步刷盘。已做主机源码检查，未真机验证 |
 | 触控 | [TouchProbe.cpp](../package/TouchProbe.cpp#L934) | 正常使用 IRQ，挂接失败回退 8 ms，强制轮询 4 ms | 实机记录 IRQ 挂接成功率与回退时长 |
-| 电池 | [ShengBattery.cpp](../package/ShengBattery.cpp#L67) | 常规刷新 60 s；健康数据写 NVRAM 约每 3 s 重试（见 [onepluspad-gap.md](../reports/onepluspad-gap.md)） | 区分常规刷新与连接器协商，排查并消除 NVRAM 周期性无效重试 |
+| 电池 | [ShengBattery.cpp](../package/ShengBattery.cpp#L458) | 常规刷新间隔 60 s。监视电源状态时，`kWatchMs = 3000` 限制两次刷新至少相隔 3 s，不触发 NVRAM 写入重试 | [历史记录](../reports/onepluspad-gap.md)中的 `powerd` 报错和健康数据约每 3 s 重试写入 NVRAM 的现象需分开核实。应从设备日志确认实际写入方 |
 
 > 测量原则：固定亮度、网络、供电与负载，对比亮屏交互、静置、视频、熄屏后台与系统睡眠，实测功耗、线程唤醒、频率驻留与丢帧；不同线程的轮询周期不能简单相加推算硬件唤醒次数。
 
@@ -87,7 +87,7 @@
 
 - **触控休眠（Doze）**：[TouchDoze.h](../package/TouchDoze.h) 状态机已就绪，但 [TouchProbe.cpp](../package/TouchProbe.cpp) 未接入；熄屏或长时无触碰时 NT36532 未切入 Doze/Sleep。
 - **Wi-Fi 固件省电与 PCIe ASPM**：[WifiNet.cpp](../package/WifiNet.cpp#L818-L836) 的 `kPowerSave` 目前仅节流后台扫描与释放闲置 DMA 缓冲池，未向 `ath11k` 固件下发 802.11 PS；[LiuqinWifiPlatform.cpp](../drivers/LiuqinWifi/LiuqinWifiPlatform.cpp#L352) 亦禁用了 PCIe ASPM。可在验证连接稳定性后逐步评估开启。
-- **扬声器保护与音量曲线**：[AudioProbe.cpp](../package/AudioProbe.cpp) / `LiuqinCs35l41.c` 尚无扬声器保护（长时间大音量存在硬件风险），且低音量偏响，需补充保护策略与低端衰减曲线。
+- **扬声器保护与音量曲线**：`audio=5` 会通过 [AudioProbe.cpp](../package/AudioProbe.cpp) 配置四颗 CS35L41 直接播放。HAL 保留首档 −40 dB 的曲线，非有限音量按静音处理。`audio-vol-att` 超过 816 时限至 −102 dB。尚未验证扬声器振幅和温度保护，长时间大音量仍有硬件风险。
 
 ---
 
@@ -140,6 +140,8 @@ TurnipMetal 此前在第一次使用任意一种内置转换时，一次性创�
 每条管线仍独立创建自己的 Vulkan 状态。直接使用函数保存的编译头，最多三个代码段的指针保存在对象内。主机测试 `scripts/check-metal-driver.py` 检查并发共享、对象隔离、释放和失败重试。实际命中取决于 Metal 是否重用函数对象，尚无平板首帧数据。
 
 ## 本地复测
+
+`check-audio-safety.py` 在主机上检查音量、启动参数和功放寄存器序列。`check-xnu-series.py` 核对 XNU 补丁清单、XNU 与 GOP 的差异块行数，并按顺序对照 XNU 补丁中可见的重叠源码。未出现在补丁中的上游源码仍需在完整构建时验证。
 
 在仓库根目录使用 PowerShell 7、uv 和 Python 3.13。Windows MinGW GCC/G++ 与 zstd 可运行跨平台检查，含 Wi-Fi 扫描和 Metal 主机测试。Metal 在 Windows 上跳过 POSIX 子进程测试和 sanitizer。入口也会跳过需要 Linux 工具链或外部依赖的用例。`--list` 仅校验清单并显示当前平台的选择及跳过原因。
 

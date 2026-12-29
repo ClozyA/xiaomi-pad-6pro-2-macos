@@ -30,6 +30,7 @@ procedure = [
   "Run the Format 2 steps: build kernel, package, firmware, prepare-macos-install.py, build userdata, payload and bootimg.",
 ]
 findings = [
+  "scripts/check-xnu-series.py checks the XNU series inventory, LF diffs, hunk counts and overlapping source visible in patch order. GOP diffs receive syntax and count checks only. No upstream tree or device was used.",
   "Keep one vsync=60 vsync-fixed=1 and dpu-scanout=0 on both panels. The pinned payload builder replaces a board argument by name for a test boot.",
   "The desktop patch reads exec-log for exit and unnest diagnostics and lqdiag at BSD init. The AppSync exec and signature paths cache the immutable appsync option. Source review only.",
   "TM512 sets gpu-dcvs-min=2. Release packs inherit usb=1 without forcing usb=4 or exec-log=1. The SM8475 scheduler patch tests are recorded under cpu. No tablet run for these changes.",
@@ -327,11 +328,13 @@ evidence = [
 id = "audio"
 status = "implemented"
 components = []
-paths = ["package/AudioProbe.cpp", "package/ShengAudioService.cpp", "package/ShengGpr.c", "package/ShengAudioReach.c", "package/LiuqinCs35l41.c", "package/AdspProbe.cpp", "package/AdspFirmware.c", "hal/**", "scripts/build-sheng-audio-hal.py", "scripts/check-audio-volume.py", "scripts/check-audio-storage.py"]
+paths = ["package/AudioProbe.cpp", "package/ShengAudioService.cpp", "package/ShengGpr.c", "package/ShengAudioReach.c", "package/LiuqinCs35l41.c", "package/LiuqinCs35l41.h", "scripts/check-audio-safety.py", "package/AdspProbe.cpp", "package/AdspFirmware.c", "hal/**", "scripts/build-sheng-audio-hal.py", "scripts/check-audio-volume.py", "scripts/check-audio-storage.py"]
 inputs = ["SM8475 ADSP PAS1 firmware and liuqin CS35L41 amplifier support; macOS audio HAL built from hal/ShengAudioPlugIn.c."]
 configuration = ["kernel_args enable adsp=2, audio=5 and the liuqin audio probe bits; ADSP lock serialization lives in package/LiuqinScmLock.c."]
 procedure = ["Build the macOS audio HAL as part of runtime packaging; read kern.unixnu_mic_diag and the audio lines of the kernel log."]
-findings = ["The DSP's buffer at 0xFC000000 lies in the last 128 MiB below 4 GiB, which board.toml keeps back from the kernel.", "The liuqin audio path retains the CS35L41 amplifier source and board-specific ADSP addresses from the device port.", "The output volume follows UniXNU-sheng's macOS curve (hal/ShengAudioVolume.h): the first of macOS's 16 steps is -40 dB, where the curve before had -31.6 dB.", "The audio server keeps no volume for this device, so each start began at the loudest; the plug-in now keeps it in the host's storage and begins at a half when there is none."]
+findings = [
+  "Non-finite HAL scalars mute exactly. The volume curve and gain defaults are unchanged. AudioProbe bounds unsigned audio-vol-att at 816 before negation. audio=5 configures direct CS35L41 playback; speaker excursion and thermal protection are unverified.",
+  "The DSP's buffer at 0xFC000000 lies in the last 128 MiB below 4 GiB, which board.toml keeps back from the kernel.", "The liuqin audio path retains the CS35L41 amplifier source and board-specific ADSP addresses from the device port.", "The output volume follows UniXNU-sheng's macOS curve (hal/ShengAudioVolume.h): the first of macOS's 16 steps is -40 dB, where the curve before had -31.6 dB.", "The audio server keeps no volume for this device, so each start began at the loudest; the plug-in now keeps it in the host's storage and begins at a half when there is none."]
 completion = ["Audio HAL and kernel audio objects build cleanly."]
 limits = ["The speakers play (ninth start, 2026-12-26, heard by the owner); a new volume curve runs since the tenth start. The microphone gave samples (start 25, peak 2204); a recording has not been made.", "The amplifiers play the samples directly, without Cirrus's speaker protection firmware and the tablet's factory calibration, which the Linux port requires before it lets them play: loud playback for long can damage the speakers."]
 next_action = ["Ask the owner about the volume curve, then load the speaker protection firmware with the factory calibration."]
@@ -346,6 +349,7 @@ inputs = ["liuqin battery/charger probes (PMK8350/charging), thermal probe and s
 configuration = ["SoftwareAES was updated from official main and is compiled by build-liuqin-gop-display-27.py with the macOS 27.3 fixture.", "BootReset uses the upstream BootPower helper for PSCI platform halt/restart; display standby hooks are weak defaults on liuqin.", "platform-sleep=1 (a default of the macOS kernel) lets the system sleep: ArmCpu stops the processor, the chips keep their power, and LiuqinSleep.cpp wakes it by the lid and the power key. platform-sleep-wake-after=N adds a wake after N seconds.", "LiuqinStatus publishes the clocks, temperatures and the restart to fastboot for the menu bar app MiPadTools (status/), and ShengBattery the power figures as PowerTelemetryData; both work only while someone reads them."]
 procedure = ["Read LiuqinStatus and the battery with scripts/show-power.sh, and kern.unixnu_charger_diag."]
 findings = [
+  "ShengBattery kWatchMs limits watched power refreshes to at most one per three seconds. The historical NVRAM retry observation needs device logs to identify the writer.",
   "Launch hints require enabled input wake and nonzero boost duration. Low Power Mode rejects new launch hints. The existing CPU and GPU vote locks still guard sleep and thermal clamping.",
   "Gold and Prime retain their caps when a neighbor is missing, but a hot remaining sensor can tighten both. The TSENS fallback rejects all-zero status. Stale samples retain thermal pressure.",
   "Low Power Mode updates the scheduler flag and applies the tighter of thermal and power caps. Leaving it preserves thermal protection. The weak settings mask defaults to 0x0f. These policies await tablet tests.",
@@ -379,6 +383,7 @@ inputs = ["External UniXNU main checkout, uefi-sheng main checkout and local mac
 configuration = ["scripts/package.sh wraps unixnu release with the liuqin 16 KiB/4 KiB defconfig selection, the 12 GB UEFI target and the m2v GPU backend; scripts/build-mac.sh is the way from nothing to an image.", ".github/workflows/macos-lab.yml follows the Format 2 flow: prepare-macos-install.py writes the defconfig, then kernel/package/firmware/userdata/payload/bootimg; it uploads build reports, and boot.img in a private repository if asked to.", "No images, IPSW, Data seed or build outputs are committed. installer.img and installer.json are put into a release by the owner; they hold neither the macOS system nor its kernel."]
 procedure = ["scripts/package.sh --os macos --page-size 16k --gpu-backend m2v --uefi ../uefi-sheng; then build-userdata-macos.py --page-size 16k."]
 findings = [
+  "The portable host suite now checks XNU and GOP diffs with Python and exercises CS35L41 programs, audio-vol-att and HAL volume helpers with C and C++.",
   "The existing host checks exercise first-Info and first-IB filtering, launch windows and wake ordering, thermal and sleep limits and both LiuqinStatus counters. Application startup latency and power remain unmeasured on TM512.",
   "TM512 release verification requires one vsync=60, vsync-fixed=1 and dpu-scanout=0. Debug boot forwards overrides. check-refresh.py covers the board policy and governor timing on the host.",
   "scripts/check-metal-driver.py exercises sharing a loaded function among concurrent pipelines, separation of devices and variants, last release and retry.",

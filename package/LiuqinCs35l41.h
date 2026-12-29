@@ -3,7 +3,7 @@
  *   i2c15 (QUP2 SE0, 0x880000): TL @ 0x43 (reset gpio1), TR @ 0x40 (reset gpio3)
  *   i2c17 (QUP2 SE2, 0x888000): BR @ 0x40 (reset gpio92), BL @ 0x41 (reset gpio87)
  * Internal boost 4000 mA / 1000 nH / 15 uF, ASP SDOUT Hi-Z 3. The protected board path uses tertiary TDM with four 32-bit
- * slots. The retained 16-bit direct I2S setup below is not enabled: it bypasses the speaker protection DSP.
+ * slots. audio=5 uses direct 16-bit I2S, bypassing the amplifier DSP. Excursion and thermal protection are unverified.
  * Register map and sequences follow Linux include/sound/cs35l41.h, sound/soc/codecs/cs35l41.c and cs35l41-lib.c (v6.12).
  * Registers and values are 32-bit big-endian on the wire. A program is a list of steps; the runner turns each step into one bus
  * transfer (a read-modify-write takes two) and never waits: the owner performs the transfer and feeds the result back. */
@@ -72,6 +72,8 @@ int cs35_survey_trim(void *ctx, Cs35ReadRegister rd, Cs35KeyByte key, Cs35TrimSu
 #define CS35_EINT1_ERRORS 0x800201C0u       /* IRQ1_STATUS1: amp short, temperature error, boost short / DCM UVP / OVP */
 
 #define CS35_AMPS 4
+#define CS35_GAIN_MAX 20u
+#define CS35_VOL_MIN (-816)                 /* -102 dB in 1/8 dB steps */
 #define CS35_GAIN_DEFAULT 15u               /* AMP_GAIN_CTRL PCM gain code (0..20) */
 #define CS35_VOL_DEFAULT (-16)              /* AMP_DIG_VOL in 1/8 dB: -2 dB */
 

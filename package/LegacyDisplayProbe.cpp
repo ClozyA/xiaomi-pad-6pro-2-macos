@@ -13,6 +13,7 @@
 #include <sys/proc.h>
 #include <pexpert/pexpert.h>
 #include "RefreshPolicy.h"
+#include "LegacyDisplayTiming.h"
 #include <mach/kmod.h>
 #include <machine/machine_routines.h>
 extern "C" kmod_info_t g_kernel_kmod_info;
@@ -200,8 +201,14 @@ void native_legacy_frame_colors_observed(const uint32_t *colors,const uint64_t *
 // and retired. Times are microseconds since boot; the last 64 are kept.
 struct SwapEvent {uint64_t submitted,offered,done;uint32_t number;};
 static SwapEvent swapEvents[64];static uint32_t swapEventCount;
+static lq_gop_recorder gopRecorder;
+int liuqin_gop_snapshot(void *out,unsigned bytes) {
+    if(!out || bytes!=sizeof(lq_gop_sample))return 0;
+    return lq_gop_read(&gopRecorder,static_cast<lq_gop_sample *>(out),probeNowUs());
+}
 extern "C" void native_legacy_swap_stage(unsigned stage) {
     const uint64_t now=probeNowUs();
+    lq_gop_record(&gopRecorder,stage,now);
     uint32_t total=swapEventCount;
     if(stage==0) {
         SwapEvent &e=swapEvents[total%64];e={now,0,0,total+1};swapEventCount=total+1;return;

@@ -96,7 +96,7 @@
 | 优先级 | 证据 | 建议与验收 |
 | --- | --- | --- |
 | P1 | **已补齐，三项基线校验全部通过，真机待验证标记已保留**。[porting.toml](../porting.toml) 已补充全部变更区域的源码发现与主机证据 | 单独校验、`--base cd07ff9`（`main`）与 `--base dd51f6f`（`upstream/main`）均通过 13 个区域检查，未声称 `device-verified` |
-| P1 | **已实现，远端 CI 尚未触发**。44 个 `scripts/check-*.py` 中，35 个只需本仓源码，其中 24 个支持 Windows MinGW | [宿主回归工作流](../.github/workflows/host-checks.yml) 在 PR、指定分支 push 和手动触发时，通过[统一入口](../scripts/run-host-checks.py)运行 Ubuntu 宿主检查。新增脚本未分类、重复分类或清单失效都会报错 |
+| P1 | **已接入主机检查**。运行 `python3.13 -B scripts/run-host-checks.py --list` 查看当前平台的用例和跳过原因。帧间隔检查需要 POSIX 工具和 sanitizer | [宿主回归工作流](../.github/workflows/host-checks.yml) 在 PR、指定分支 push 和手动触发时，通过[统一入口](../scripts/run-host-checks.py)运行 Ubuntu 宿主检查。新增脚本未分类、重复分类或清单失效都会报错 |
 | P1 | **已实现，本地合成镜像通过，未运行远端 CI 或真机**。[构建工作流](../.github/workflows/build-tm512-installer.yml) 在上传前调用[独立校验器](../scripts/verify-installer-image.py)解包最终 `dist/installer.img` | 核对外部摘要与版本、两份 DTB、启动菜单和环境层的天马固件、镜像内启动参数、文件哈希与安装器源码。用解包出的 `disk.py` 检查内存中的分区边界。[主机自测](../scripts/check-installer-verify.py)覆盖 v4 和构建脚本沿用的 v2 布局及启动参数等单项负例 |
 | P2 | [构建工作流](../.github/workflows/build-tm512-installer.yml) 已接入 `TurnipMetal.bundle`、`tools/` 和 Linux 安装器 `build/installer/inputs/` 缓存，远端 CI 尚未复跑 | `tools/` 按系统、架构和构建脚本哈希区分，命中后仍执行工具校验与补装。Linux 输入缓存按 `installer/inputs.toml` 哈希区分。[build-mac.sh](../scripts/build-mac.sh#L40) 的 `latest` 下载地址待在 macOS 上联网核验后再固定版本和 SHA-256 摘要。 |
 | P2 | [board.toml](../board.toml#L96) 仍保留 `debug=0x14e`，[patches/xnu-12377/series](../patches/xnu-12377/series) 保留多条 bring-up 诊断补丁（`latency-trace`、`exit-latency`、`unnest-trace`、`main-thread-profile`、`process-exit-log` 等） | 逐项核查这些补丁在 `diag != 1` 时是否零/近零热路径开销，确认正式包是否可精简调试参数 |
@@ -141,7 +141,7 @@ TurnipMetal 此前在第一次使用任意一种内置转换时，一次性创�
 
 ## 本地复测
 
-在仓库根目录使用 PowerShell 7、uv 和 Python 3.13。Windows MinGW GCC/G++ 与 zstd 可运行 24 项（含 Wi-Fi 扫描和 Metal 主机测试），其中 Metal 跳过 POSIX 子进程测试和 sanitizer。另跳过 11 项需要 Linux 工具链的检查和 9 项外部依赖检查。`--list` 仅校验清单并显示当前平台的选择及跳过原因。
+在仓库根目录使用 PowerShell 7、uv 和 Python 3.13。Windows MinGW GCC/G++ 与 zstd 可运行跨平台检查，含 Wi-Fi 扫描和 Metal 主机测试。Metal 在 Windows 上跳过 POSIX 子进程测试和 sanitizer。入口也会跳过需要 Linux 工具链或外部依赖的用例。`--list` 仅校验清单并显示当前平台的选择及跳过原因。
 
 ```powershell
 $env:PYTHONUTF8 = '1'
@@ -152,7 +152,7 @@ $python = uv python find 3.13
 if ($LASTEXITCODE -ne 0) { throw '宿主回归失败' }
 ```
 
-Linux 使用同一入口。工作流在 `ubuntu-latest` 上安装 GCC、G++、Clang、Clang sanitizer 运行库与 zstd，覆盖 7 项 Python 和 28 项 C/C++ 检查。入口通过临时 `CC`、`CXX` 包装脚本补齐 ASan/UBSan，直接调用 `cc`、`c++`、`clang` 或 `clang++` 的测试程序已有 sanitizer 参数。Metal 着色器另用 `clang++` 检查语法。启动菜单与启动画面不生成预览，无需 Pillow。
+Linux 使用同一入口。工作流在 `ubuntu-latest` 上安装 GCC、G++、Clang、Clang sanitizer 运行库与 zstd，运行跨平台和 Linux 专用的 Python、C 和 C++ 检查。入口通过临时 `CC`、`CXX` 包装脚本补齐 ASan/UBSan，直接调用 `cc`、`c++`、`clang` 或 `clang++` 的测试程序已有 sanitizer 参数。Metal 着色器另用 `clang++` 检查语法。启动菜单与启动画面不生成预览，无需 Pillow。
 
 以下名称省略 `check-` 和 `.py`，两端都跳过。
 
@@ -229,7 +229,9 @@ fastboot boot ../first-start/boot-hz120.img
 fastboot boot ../first-start/boot-hz144.img
 ```
 
-在另一终端用 Mac 或 Linux 的 PowerShell 7 采集 USB 日志，每次换用新的文件名。比较同一组静置、连续滚动、动画、熄屏和唤醒操作，记录实际帧间隔、CPU/GPU 频率、温度及掉帧。
+在平板终端或 SSH 里用 [GOP 帧间隔工具](FRAME-TIMES.md) 对比相同的连续滚动和打开应用过程，同时记录频率、温度和功耗模式。区分长间隔和静止画面。软件回调无法证明面板扫描率或实际掉帧数。
+
+使用 `usb=4` 的调试镜像时，另用 Mac 或 Linux 的 PowerShell 7 采集 USB 日志核对目标定时器，每次换用新的文件名。扩展坞测试时同一个接口无法同时采集 USB 日志。
 
 ```powershell
 $python = uv python find 3.13

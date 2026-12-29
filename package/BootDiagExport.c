@@ -14,6 +14,7 @@
 #include <sys/sysctl.h>
 #include <IOKit/IOLib.h>
 #include <pexpert/pexpert.h>
+#include "LegacyDisplayTiming.h"
 
 #define BDE_DC __attribute__((section("__DATA_CONST,__const")))
 
@@ -1256,6 +1257,25 @@ extern volatile uint32_t sheng_edge_idle_beside_excess[2] __attribute__((weak_im
 extern volatile int32_t sheng_sleep_stats[8] __attribute__((weak_import));
 extern volatile int32_t native_buttons_stats[10] __attribute__((weak_import));
 extern unsigned sheng_thermal_row(unsigned index, char *row, unsigned size) __attribute__((weak_import));
+
+// Fixed-size, read-only window for scripts/show-frame-times.sh on dpu-scanout=0.
+extern int liuqin_gop_snapshot(void *out, unsigned bytes) __attribute__((weak_import));
+static int unixnu_gop_times SYSCTL_HANDLER_ARGS {
+#pragma unused(oidp, arg1, arg2)
+  if (!&liuqin_gop_snapshot) return ENOENT;
+  const unsigned bytes = sizeof(struct lq_gop_sample);
+  if (!req->oldptr) return SYSCTL_OUT(req, NULL, bytes);
+  struct lq_gop_sample *buf = IOMallocData(bytes);
+  if (!buf) return ENOMEM;
+  // A build without the display provider can link a weak default returning -1.
+  const int captured = liuqin_gop_snapshot(buf, bytes);
+  const int error = captured == 1 ? SYSCTL_OUT(req, buf, bytes) : (captured < 0 ? ENOENT : EBUSY);
+  IOFreeData(buf, bytes);
+  return error;
+}
+static const char d_gop_times[] BDE_DC = "GOP validation and transfer timestamps (read enables 15 seconds)";
+SYSCTL_PROC(_kern, OID_AUTO, unixnu_gop_times, CTLTYPE_OPAQUE | CTLFLAG_RD | CTLFLAG_LOCKED, NULL, 0, unixnu_gop_times,
+            "S", d_gop_times);
 
 // Live read-only display/GPU telemetry snapshot for SSH 120 Hz A/B benchmarking without rebooting into linux-log.
 // Read with `sysctl -n kern.unixnu_disp_diag` and `sysctl -b kern.unixnu_p1disp01 > p1disp01.bin`.

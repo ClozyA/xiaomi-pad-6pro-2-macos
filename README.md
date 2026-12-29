@@ -1,6 +1,8 @@
 > **TM512 分支 · 小米平板 6 Pro 12 GB / 512 GB 天马屏**
 > 0.1.8-clozya 的[定位与天气动画排查记录](docs/WEATHER.md)包含修复范围和实机复测方法。
 >
+> [帧间隔测量](docs/FRAME-TIMES.md)可在平板上分开检查系统提交与画面复制的间隔，用于对照启动和滚动卡顿。
+>
 > 开发与维护请看 [全局扫描与优化计划](docs/OPTIMIZATION.md) 和 [功耗与调度修复记录](docs/POWER-SCHED-FIXES.md)。
 >
 > 触摸和键盘输入默认可提前唤醒 CPU 与 GPU 调频线程。[启动参数和送显改动](docs/OPTIMIZATION.md#输入唤醒与送显)已做主机测试，启动耗时和掉帧改善待实机测量。

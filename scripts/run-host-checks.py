@@ -23,7 +23,7 @@ PORTABLE = {
 LINUX = {
     "CC + sanitizers": ("audio-volume", "battery-reserve", "crash-report-log", "sleep", "wifi-recovery"),
     "cc + sanitizers": ("fairplay-identity-host", "start-menu", "start-touch"),
-    "cc + c++ + sanitizers": ("boot-screen",),
+    "cc + c++ + sanitizers": ("boot-screen", "frame-times"),
     "clang + clang++": ("keyboard",),
 }
 EXTERNAL = {

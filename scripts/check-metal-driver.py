@@ -19,6 +19,7 @@ PROGRAMS = {
     'transfer queue': ['transfer_queue.cpp'],
     'pipeline variants': ['pipeline_variants.cpp'],
     'coded variants': ['coded_variants.cpp'],
+    'function stages': ['function_stage.cpp'],
     'conformance, expectations': ['conformance/host/test_expect.cpp'],
     'conformance, runner': ['conformance/host/test_runner.cpp', 'conformance/Runner.cpp'],
 }

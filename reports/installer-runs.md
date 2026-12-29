@@ -215,7 +215,16 @@
 - “查找”里没有平板，是因为登记没有成功（日志，只读，PST）：09:14:35 `findmydeviced` 发起登记；09:14:50 取身份信息时网络连接断开（`Remote Anisette service returned an error`，`-1005`），请求没有带上这一段就发了出去（`Unable to append header for request`）；09:14:51 苹果回答 401，`Not scheduling any retry`，到 09:28 没有再试。被拒是不是因为少了这一段，要看到一次带全的请求才知道。
 - NVRAM 里没有 `fmm-` 开头的变量。登记在服务器那边就被拒了，还没有走到存令牌这一步，所以这不是原因。
 - 带全了还是被拒的话就停在这里：不绕过苹果对机器的检查。
-- 还没有确认：重启后账户还在不在，重启后会不会自己重新登记，iMessage 和 FaceTime，连一个新的 Wi-Fi。
+- 断开的是同一个请求：root 的 `akd` 第一次设置身份信息（`POST`，正文 245 字节），发出约半秒后连接被重置，09:14 三次，09:33 打开定位服务后又三次。同一时间机主的 `akd` 向同一台服务器发的 23 个请求全部成功，不是 Wi-Fi 断开。
+
+### 0.2.0 正常重启以后（2026-12-30 03:07 +08）
+
+- 账户还在，不用重新登录。
+- “查找”登记成功：同一个请求这次回答 200，接着两次 `FMDRequestRegister` 都是 200。镜像、Wi-Fi 地址和请求的大小都没有变，变的只有时间和重启。为什么前六次被重置，日志里看不出来；别的项目从 12 月 28 日起也报告苹果的服务器会重置一部分登录请求。机主确认“查找”能用了。
+- “桌面与文稿文件夹”：机主打开开关，它自己跳回关。后台其实接上了：`fileproviderctl dump` 里 supported 和 replicated 都是 `desktop,documents`，两个文件夹都在原位，带着 `com.apple.file-provider-domain-id` 和同步根标记（`EF_IS_SYNC_ROOT`），没有归档文件夹，没有冲突。机主确认同步正常。
+- 错的是访达的判断：`Finder expected detached state to be correct for 3 got 0`，之后 `FXICloudDriveDesktop` 是 0。开机时访达向 `fileproviderd` 要文件夹的信息，等 5 秒超时（11:07:49.8 PST），而 `fileproviderd` 到 50.6 才列出它的域，51.0 才准备好；到 11:08:29 最后一次检查只对上了桌面。推断是开机太忙，访达问早了，没有证实。
+- 下一次启动后看同样几行。还是一样的话，在 `login-first=` 里让 `fileproviderd` 和 `bird` 先跑。
+- 还没有确认：iMessage 和 FaceTime，连一个新的 Wi-Fi。
 - 所有平板的 Wi-Fi 地址现在还是同一个，在苹果那边也会报同一个。发布前先改成每台一个（`local/wifi-address`），改的时候看已登录的账户还在不在。
 
 ## 0.1.17 输完密码后黑的 8 秒（2026-12-29）

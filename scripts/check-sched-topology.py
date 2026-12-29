@@ -95,13 +95,16 @@ int main(void) {
     for (unsigned subset = 0; subset < 16; ++subset) {
         uint64_t map = subset << 4;
         uint64_t gold = map & 0x70;
-        int expected = gold ? lsb_first(gold) : (map ? 7 : -1);
-        assert(sheng_rt_pick_p_cpu(map) == expected);
+        int rt_expected = (map & 0x80) ? 7 : (gold ? lsb_first(gold) : -1);
+        assert(sheng_rt_pick_p_cpu(map) == rt_expected);
+        /* Fallback for any non-0xF0 bit remains lsb_first(map), never -1. */
+        assert(sheng_rt_pick_p_cpu(1ULL << 2) == 2);
         for (int mode = 0; mode < 3; ++mode) {
             reserved = mode == 1;
             sheng_sched_low_power = mode == 2;
             t->role = mode == 2 ? 1 : 2;
             t->sched_pri = mode == 2 ? BASEPRI_DEFAULT : 79;
+            int expected = (mode == 0) ? rt_expected : (gold ? lsb_first(gold) : (map ? 7 : -1));
             assert(sched_pick_idle_cpu(p, map, -1, false, t) == expected);
             uint64_t reached = 0;
             for (int last = 3; last <= 7; ++last) {
@@ -109,7 +112,8 @@ int main(void) {
                 assert(cpu == -1 || (cpu >= 4 && cpu <= 7));
                 if (cpu >= 0) reached |= 1ULL << cpu;
             }
-            assert(reached == (gold ? gold : map));
+            uint64_t expected_reached = (mode == 0) ? ((map & 0x80) ? 0x80 : gold) : (gold ? gold : map);
+            assert(reached == expected_reached);
         }
         t->role = 0;
         p->recommended_bitmask = map;

@@ -905,7 +905,7 @@ index b2aae03..38c42f2 100644
 +							const uint64_t prime_bit = 1ULL << sheng_edge_prime_cpu;
 +							const uint32_t role = sheng_sched_thread_prime_role(thread);
 +							const bool prime_reserved = sheng_prime_reserved_for_render(pset, thread, role);
-+							if (role != 0u && role != 2u && !prime_reserved && processor->cpu_id != sheng_edge_prime_cpu) {
++							if (role != 0u && !prime_reserved && processor->cpu_id != sheng_edge_prime_cpu) {
 +								if ((idle_map & prime_bit) != 0) {
 +									processor = PROCESSOR_NULL;
 +									break;
@@ -918,7 +918,7 @@ index b2aae03..38c42f2 100644
 +								}
 +							}
 +							if (processor->cpu_id == sheng_edge_prime_cpu &&
-+							    (((role == 0u || role == 2u) && (idle_map & 0x70ULL) != 0) ||
++							    ((role == 0u && (idle_map & ~prime_bit) != 0) ||
 +							     (prime_reserved && ((idle_map & ~prime_bit) != 0 || thread->sched_pri > BASEPRI_FOREGROUND)))) {
 +								processor = PROCESSOR_NULL;
 +								break;
@@ -928,7 +928,7 @@ index b2aae03..38c42f2 100644
  						return processor;
  					}
  				}
-@@ -5216,13 +5573,53 @@ choose_processor(
+@@ -5216,13 +5573,51 @@ choose_processor(
  		/* there shouldn't be a pending AST if the processor is idle */
  		assert((idle_map & pset->pending_AST_URGENT_cpu_mask) == 0);
  
@@ -938,11 +938,9 @@ index b2aae03..38c42f2 100644
 +		const uint32_t thread_prime_role = pset_has_prime ? sheng_sched_thread_prime_role(thread) : 0u;
 +		const bool prime_reserved = pset_has_prime &&
 +		    sheng_prime_reserved_for_render(pset, thread, thread_prime_role);
-+		/* Apply the Gold preference before the preferred and non-avoided idle passes. */
-+		if (thread_prime_role == 2u && (idle_map & 0x70ULL) != 0) {
-+			idle_map &= 0x70ULL;
-+			preferred_idle_map &= idle_map;
-+		} else if (pset_has_prime && !prime_reserved && thread_prime_role >= 2u && (idle_map & prime_bit) == 0) {
++		/* Gap B fix: for role >= 2 (active GPU renderer / UI critical when no renderer holds prime),
++		 * prefer taking over busy Prime X2 from a lower-role/lower-pri occupant rather than idle Gold. */
++		if (pset_has_prime && !prime_reserved && thread_prime_role >= 2u && (idle_map & prime_bit) == 0) {
 +			processor_t prime_proc = sheng_try_takeover_prime(pset, thread, thread_prime_role, options);
 +			if (prime_proc != PROCESSOR_NULL) {
 +				return prime_proc;
@@ -986,7 +984,7 @@ index b2aae03..38c42f2 100644
  		if (cpuid >= 0) {
  			processor = processor_array[cpuid];
  			pset->cpu_preferred_last_chosen = cpuid;
-@@ -5234,10 +5631,7 @@ choose_processor(
+@@ -5234,10 +5629,7 @@ choose_processor(
  		 */
  		if (pset->perfcontrol_cpu_migration_bitmask != 0) {
  			uint64_t non_avoided_idle_map = idle_map & ~pset->perfcontrol_cpu_migration_bitmask;
@@ -998,7 +996,7 @@ index b2aae03..38c42f2 100644
  			if (cpuid >= 0) {
  				processor = processor_array[cpuid];
  				pset->cpu_preferred_last_chosen = cpuid;
-@@ -5248,7 +5642,7 @@ choose_processor(
+@@ -5248,7 +5640,7 @@ choose_processor(
  		/*
  		 * Fall back to any remaining idle cores if none of the preferred ones and non-avoided ones are available.
  		 */
@@ -1007,7 +1005,7 @@ index b2aae03..38c42f2 100644
  		if (cpuid >= 0) {
  			processor = processor_array[cpuid];
  			return processor;
-@@ -5267,13 +5661,55 @@ choose_processor(
+@@ -5267,13 +5659,55 @@ choose_processor(
  			active_map &= ~os_atomic_load(&pset->pending_AST_PREEMPT_cpu_mask, relaxed);
  		}
  

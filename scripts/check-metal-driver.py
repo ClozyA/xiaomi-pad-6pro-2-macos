@@ -16,6 +16,7 @@ PROGRAMS = {
     'hazards': ['hazards.cpp'],
     'retirement': ['retirement.cpp'],
     'notifications': ['notifications.cpp'],
+    'transfer queue': ['transfer_queue.cpp'],
     'pipeline variants': ['pipeline_variants.cpp'],
     'coded variants': ['coded_variants.cpp'],
     'conformance, expectations': ['conformance/host/test_expect.cpp'],

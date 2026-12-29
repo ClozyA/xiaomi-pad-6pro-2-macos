@@ -88,9 +88,18 @@ jobs:
       - name: Fetch UniXNU and uefi-sheng sources (build-mac.sh sources)
         run: |
           bash source/scripts/build-mac.sh sources
+          test -f uefi-sheng/Resources/Configs/liuqin.toml
           df -h "$GITHUB_WORKSPACE"
 
+      - name: Cache TurnipMetal.bundle
+        id: turnip-cache
+        uses: actions/cache@v4
+        with:
+          path: turnip-metal/work/TurnipMetal.bundle
+          key: tm512-turnip-v1-${{ hashFiles('source/userland/metal/**', 'source/scripts/build-turnip-metal.py') }}
+
       - name: Build TurnipMetal driver (build-mac.sh driver)
+        if: steps.turnip-cache.outputs.cache-hit != 'true'
         run: |
           bash source/scripts/build-mac.sh driver
           test -d turnip-metal/work/TurnipMetal.bundle
@@ -164,8 +173,8 @@ jobs:
           mkdir -p "$STAGE/pack" "$STAGE/edk2/BaseTools/Source" "$STAGE/edk2/MdePkg"
           cp -R "$GITHUB_WORKSPACE/pack/$VERSION" "$STAGE/pack/$VERSION"
 
-          EDK2_DIR=$(ls -d "$GITHUB_WORKSPACE"/UniXNU/out/feeds/mu_basecore-* | head -n 1)
-          [ -d "$EDK2_DIR/BaseTools/Source/C" ] || { echo "error: mu_basecore not found under UniXNU/out/feeds" >&2; exit 1; }
+          EDK2_DIR=$(ls -d "$GITHUB_WORKSPACE"/UniXNU/out/feeds/mu_basecore-* "$GITHUB_WORKSPACE"/uefi-sheng/Mu_Basecore 2>/dev/null | head -n 1)
+          [ -d "$EDK2_DIR/BaseTools/Source/C" ] || { echo "error: mu_basecore not found" >&2; exit 1; }
           cp -R "$EDK2_DIR/BaseTools/Source/C" "$STAGE/edk2/BaseTools/Source/C"
           cp -R "$EDK2_DIR/MdePkg/Include" "$STAGE/edk2/MdePkg/Include"
 

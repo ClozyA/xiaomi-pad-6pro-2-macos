@@ -103,6 +103,7 @@ sources() {
   ./unixnu defconfig liuqin_macos_defconfig -D "$DEVICE" --os macos-27
   ./unixnu fetch -D "$DEVICE" --os macos-27
   wait $uefi
+  UNIXNU_DEVICE="$DEVICE" UNIXNU_UEFI="$PROJ/uefi-sheng" python3 "$DEVICE/scripts/prepare-uefi-overlay.py"
 }
 
 images() {

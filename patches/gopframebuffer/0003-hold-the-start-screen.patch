@@ -3,10 +3,12 @@ desktop's picture comes up to 17 s after the Dock. A frame that one color fills 
 newest is kept, and the driver looks at it five times a second. After a login the same rule keeps the login page until the desktop is up.
 From that page on, until 15 s after the Dock's start, a frame that went dark is held as well: black ones came between the password and
 the Dock (0.1.13, 2026-12-29).
+A frame is looked at once the GPU has drawn it. 0.1.16 looked when the frame came, saw what was in the surface before, held good frames for
+0.4 s and let black ones through.
 diff --git a/NativeLegacyDisplay.cpp b/NativeLegacyDisplay.cpp
 --- a/NativeLegacyDisplay.cpp
 +++ b/NativeLegacyDisplay.cpp
-@@ -41,6 +41,10 @@ extern "C" void native_legacy_client_observed(IOReturn,IOUserClient *);
+@@ -41,6 +41,11 @@ extern "C" void native_legacy_client_observed(IOReturn,IOUserClient *);
  extern "C" void native_legacy_pm_observed(unsigned,IOReturn,unsigned long);
  #if defined(NATIVE_LEGACY_MACOS) && NATIVE_LEGACY_MACOS
  extern "C" void vc_progress_set(boolean_t enable,uint32_t vc_delay);   // osfmk/console/video_console.h
@@ -14,10 +16,11 @@ diff --git a/NativeLegacyDisplay.cpp b/NativeLegacyDisplay.cpp
 +extern "C" bool liuqin_boot_screen_begin(volatile uint32_t *pixels,uint64_t stride,uint32_t width,uint32_t height) __attribute__((weak_import));
 +extern "C" void liuqin_boot_screen_step(uint32_t ms,bool done) __attribute__((weak_import));
 +extern "C" uint32_t liuqin_boot_screen_desktop_ms(void) __attribute__((weak_import));   // since the Dock's first start, 0 before it
++extern "C" bool liuqin_gpu_surface_ready(const void *surface,uint32_t ms) __attribute__((weak_import));   // the GPU is done with it, or ms are over
  #endif
  extern "C" IOMemoryDescriptor *native_legacy_surface_descriptor(OSObject *);
  extern "C" uint64_t native_legacy_surface_width(OSObject *),native_legacy_surface_height(OSObject *);
-@@ -1647,9 +1651,187 @@ public:
+@@ -1647,9 +1652,226 @@ public:
          };
          if(loop)loop->runAction(action,this,&args);else finishGpuSwap(status);
      }
@@ -36,14 +39,23 @@ diff --git a/NativeLegacyDisplay.cpp b/NativeLegacyDisplay.cpp
 +    // picture of one color, unless that is black, counts once it has stayed for kPlainMs.
 +    // Between the login page and the Dock, about 2 s, and once more while the desktop settles the screen goes dark for a moment. From the
 +    // first page until kGuardMs after the Dock's start a frame that is mostly black, or has less than a third of the last page's light,
-+    // is held too, for kLoginLimitMs before the Dock and kDarkLimitMs after it.
++    // is held too, for kLoginLimitMs before the Dock and kDarkLimitMs after it. A dark one within kGuardMs after another is held as well, up to
++    // kGuardMostMs, then for kLateLimitMs. The compositor hands a frame over while the GPU still draws it: a look waits for that, or it would
++    // see the frame that was in the surface before.
 +    enum : uint32_t {kHoldTickMs=100,kHoldFullMs=250,kHoldLimitMs=40000,kDesktopLimitMs=40000,kPlainMs=5000,kLookColumns=48,kLookRows=30,
-+                     kGuardMs=15000,kLoginLimitMs=20000,kDarkLimitMs=5000,kToldFrames=40};
++                     kGuardMs=15000,kGuardMostMs=90000,kLoginLimitMs=20000,kDarkLimitMs=5000,kLateLimitMs=1500,kRenderMs=60,
++                     kToldFrames=60,kToldUs=250000};
 +    struct HeldFrame {OSObject *surface;IOMemoryDescriptor *memory;uint64_t stride;uint32_t src[4],dst[4],width,height;bool half;};
 +    HeldFrame held={};
 +    IOTimerEventSource *screenTimer=nullptr;
 +    bool screenHeld=false,screenBar=false,screenDone=false,desktopSeen=false,desktopUp=false,lookDark=true;
-+    uint32_t heldMs=0,pageLooks=0,plainMs=0,lookShare=0,lookColor=0,lookLight=0,pageLight=0,toldLight=0,toldFrames=0;
++    uint32_t heldMs=0,pageLooks=0,plainMs=0,lookShare=0,lookColor=0,lookLight=0,pageLight=0,toldFrames=0,darkMs=0;
++    uint32_t looks=0,looksLate=0,drawingUs=0;   // frames looked at when they came, those the GPU was not done with in time, the longest wait
++    uint64_t toldAt=0;
++    static uint32_t (&places())[2][kLookColumns*kLookRows] {   // the last look's and the last told one's colors: too big for the object, and there is
++        static uint32_t colors[2][kLookColumns*kLookRows];     // one primary display, which looks on its work loop
++        return colors;
++    }
 +    void dropHeld() {
 +        if(held.memory){held.memory->complete();held.memory->release();}
 +        OSSafeReleaseNULL(held.surface);
@@ -60,7 +72,7 @@ diff --git a/NativeLegacyDisplay.cpp b/NativeLegacyDisplay.cpp
 +    // The most common color of 48 x 30 places fills less than half of them: a picture. lookShare is how many it fills.
 +    bool isPage(const HeldFrame &frame) {
 +        constexpr unsigned places=kLookColumns*kLookRows;
-+        static uint32_t lookPlaces[places];   // too big for the object; there is one primary display, and it looks on its work loop
++        uint32_t *const lookPlaces=this->places()[0];
 +        if(!withFrame(frame,[&](const unsigned char *pixels,uint64_t) {
 +            for(uint32_t i=0;i<places;++i) {
 +                const uint64_t x=frame.src[0]+(uint64_t)frame.src[2]*(2*(i%kLookColumns)+1)/(2*kLookColumns);
@@ -99,31 +111,61 @@ diff --git a/NativeLegacyDisplay.cpp b/NativeLegacyDisplay.cpp
 +        return page;
 +    }
 +    bool fell() const {return lookLight*3<pageLight;}
-+    void tell(const char *what) {   // how the light goes at the login, for the log
-+        const uint32_t change=lookLight>toldLight?lookLight-toldLight:toldLight-lookLight;
-+        if(toldFrames>=kToldFrames || (change*8<=pageLight && what[0]=='s'))return;
-+        ++toldFrames;toldLight=lookLight;
-+        IOLog("NativeLegacyDisplay: a frame is %s: light %u, the page had %u; %u places are %06x\n",what,lookLight,pageLight,lookShare,lookColor);
++    // What the panel gets and what it does not, for the log: how much of the picture is another one than when it was last told.
++    void tell(const char *what) {
++        constexpr unsigned count=kLookColumns*kLookRows;
++        const uint64_t now=nowUs();
++        uint32_t (&colors)[2][count]=places(),changed=0;
++        for(uint32_t i=0;i<count;++i)changed+=colors[0][i]!=colors[1][i];
++        if(toldFrames>=kToldFrames || (what[0]=='s' && (changed*20<count || now-toldAt<kToldUs)))return;
++        ++toldFrames;toldAt=now;memcpy(colors[1],colors[0],sizeof colors[0]);
++        IOLog("NativeLegacyDisplay: a frame is %s: %u places changed, light %u, the page had %u; %u places are %06x\n",what,changed,lookLight,pageLight,
++              lookShare,lookColor);
++    }
++    bool guarded(uint32_t desktop) const {
++        return !desktopSeen?desktop<=kDesktopLimitMs:desktop<=kGuardMs || (desktop<=kGuardMostMs && desktop<=darkMs+kGuardMs);
++    }
++    // Whether a frame that just came is a page, once the GPU has drawn it. Unknown counts as one.
++    bool looksWell(const HeldFrame &frame) {
++        const uint64_t since=nowUs();
++        const bool drawn=!&liuqin_gpu_surface_ready || liuqin_gpu_surface_ready(frame.surface,kRenderMs);
++        const uint32_t took=(uint32_t)(nowUs()-since);
++        ++looks;looksLate+=!drawn;
++        if(took>drawingUs)drawingUs=took;
++        return !drawn || isPage(frame);
 +    }
 +    bool holdFrame(OSObject *surface,IOMemoryDescriptor *memory,uint64_t stride,const uint32_t src[4],const uint32_t dst[4],
 +                   uint32_t width,uint32_t height,bool half) {
 +        if(!screenTimer || desktopUp)return false;
-+        const uint32_t desktop=screenHeld?0:liuqin_boot_screen_desktop_ms();
++        const uint32_t desktop=liuqin_boot_screen_desktop_ms();
 +        if(!screenHeld && !desktop && !pageLight)return false;   // the start screen ended without a page: nothing to keep
-+        if(!screenHeld && desktop>(desktopSeen?kGuardMs:kDesktopLimitMs)){desktopUp=true;return false;}
++        if(!screenHeld && !guarded(desktop)) {
++            desktopUp=true;
++            IOLog("NativeLegacyDisplay: every frame is shown from now on, %u ms after the Dock's start; looked at %u, waited up to %u us for the GPU, %u times in vain\n",
++                  desktop,looks,drawingUs,looksLate);
++            return false;
++        }
 +        if(memory->prepare(kIODirectionOut)!=kIOReturnSuccess)return screenHeld;   // the frame before it stays the kept one
 +        const HeldFrame frame={surface,memory,stride,{src[0],src[1],src[2],src[3]},{dst[0],dst[1],dst[2],dst[3]},width,height,half};
-+        if(!screenHeld) {
-+            const bool page=isPage(frame);
-+            // Until the desktop has its picture every frame without one is held, before the Dock and afterwards only one that went dark.
++        if(!screenHeld || (desktopSeen && !screenBar)) {
++            const bool page=looksWell(frame);
++            // Until the desktop has its picture every frame without one is held, before the Dock and afterwards only one that went dark. The
++            // first good one after that is shown at once.
 +            if(!fell() && (page || !(lookDark || (desktop && !desktopSeen)))) {
 +                if(page && lookLight>pageLight)pageLight=lookLight;
++                if(screenHeld) {
++                    IOLog("NativeLegacyDisplay: the desktop is back after %u ms, %u ms after the Dock's start\n",heldMs,desktop);
++                    screenHeld=false;dropHeld();
++                }
 +                tell("shown");
 +                memory->complete();return false;
 +            }
-+            tell("held");
-+            screenHeld=true;screenBar=screenDone=false;heldMs=pageLooks=plainMs=0;
-+            screenTimer->setTimeoutMS(kHoldTickMs);
++            if(desktop)darkMs=desktop;
++            if(!screenHeld) {
++                tell("held");
++                screenHeld=true;screenBar=screenDone=false;heldMs=pageLooks=plainMs=0;
++                screenTimer->setTimeoutMS(kHoldTickMs);
++            }
 +        }
 +        surface->retain();memory->retain();
 +        dropHeld();held=frame;
@@ -138,7 +180,7 @@ diff --git a/NativeLegacyDisplay.cpp b/NativeLegacyDisplay.cpp
 +        const uint32_t desktop=liuqin_boot_screen_desktop_ms();
 +        const bool page=pageLooks>=2;
 +        if(desktop){desktopUp=desktopSeen && !page;desktopSeen=true;}   // a second time for the limit's sake is the last one
-+        pageLight=page?lookLight:0;toldLight=lookLight;
++        pageLight=page?lookLight:0;
 +        if(held.surface && !transferred && native_legacy_prepare_scanout()) {
 +            PE_Video video={};
 +            if(!PE_current_console(&video) && video.v_baseAddr==bootMapping->getPhysicalAddress())
@@ -169,7 +211,7 @@ diff --git a/NativeLegacyDisplay.cpp b/NativeLegacyDisplay.cpp
 +                plainMs=!page && !lookDark && lookColor==color?plainMs+2*kHoldTickMs:0;
 +            }
 +            // The login page is not awaited any more once the Dock starts, but the desktop is.
-+            const uint32_t limit=screenBar?kHoldLimitMs:desktop?kDarkLimitMs:kLoginLimitMs;
++            const uint32_t limit=screenBar?kHoldLimitMs:!desktop?kLoginLimitMs:desktop>kGuardMs?kLateLimitMs:kDarkLimitMs;
 +            screenDone=pageLooks>=2 || plainMs>=kPlainMs || (desktop && !desktopSeen?desktop>=kDesktopLimitMs:heldMs>=limit);
 +        }
 +        if(screenBar)liuqin_boot_screen_step(kHoldTickMs,screenDone);
@@ -206,7 +248,7 @@ diff --git a/NativeLegacyDisplay.cpp b/NativeLegacyDisplay.cpp
          transferred=false;for(unsigned i=0;i<8;++i){validated[i]=nullptr;validatedAt[i]=0;validatedAtMach[i]=0;traceRequestIds[i]=0;}
          gpuRequest=nullptr;gpuRetired=false;
          // The timer and cancellation must take ownership of a request on the same work loop.
-@@ -1726,7 +1908,11 @@ public:
+@@ -1726,7 +1948,11 @@ public:
          gopLatch2Stage=(gopVsyncPll && latch2Stage!=0);
          unsigned tpMode=0;PE_parse_boot_argn("gop-timed-present",&tpMode,sizeof(tpMode));
          gopTimedPresent=(tpMode!=0);
@@ -219,7 +261,7 @@ diff --git a/NativeLegacyDisplay.cpp b/NativeLegacyDisplay.cpp
      }
      // CoreAnimation reads how many layers the display scans out from IOMFBNumLayers (MaxNumLayers). Without the property it may hand a
      // full-screen layer (an app's Metal layer) to the display as a detached layer of its own, copied through the IOSurfaceAccelerator
-@@ -1850,6 +2036,13 @@ public:
+@@ -1850,6 +2076,13 @@ public:
          // synchronous CPU surfaces, with no GPU or display fence fabricated.
          OSObject *surface=nullptr;
          memcpy(&surface,reinterpret_cast<const unsigned char *>(request)+kRequestSurfaces,sizeof(surface));
@@ -233,7 +275,7 @@ diff --git a/NativeLegacyDisplay.cpp b/NativeLegacyDisplay.cpp
          if(!surface) {
              // Validated blank swap (all layers disabled over black): solid-fill the actual GOP.
              PE_Video blank={};
-@@ -1912,6 +2105,12 @@ public:
+@@ -1912,6 +2145,12 @@ public:
              if(!native_legacy_prepare_scanout()) {native_legacy_transfer_observed(kIOReturnNotReady,request,0);return;}
          }
          noteSurface(surface,memory);

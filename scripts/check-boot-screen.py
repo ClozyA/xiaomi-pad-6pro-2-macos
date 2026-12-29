@@ -107,7 +107,14 @@ extern "C" bool liuqin_boot_screen_begin(volatile uint32_t *, uint64_t, uint32_t
 static uint32_t desktop;
 extern "C" uint32_t liuqin_boot_screen_desktop_ms(void) {return desktop;}
 extern "C" void liuqin_boot_screen_step(uint32_t, bool done) {assert(!full); ++steps; full = done;}
-
+// The GPU: what it still draws is not in the surface yet.
+struct IOMemoryDescriptor; static IOMemoryDescriptor *drawing; static std::vector<unsigned char> drawn; static bool hung; static uint64_t clockUs;
+extern "C" bool liuqin_gpu_surface_ready(const void *, uint32_t ms) {
+	if (hung) {clockUs += ms * 1000; return false;}
+	if (drawing) {drawing->bytes = drawn; drawing = nullptr; clockUs += 15000;}
+	return true;
+}
+static uint64_t nowUs() {return clockUs += 300000;}
 
 struct NativeLegacyDisplay : OSObject {
 	IOWorkLoop loop; IOMemoryMap boot, *bootMapping = &boot; bool primary = true, transferred = false, shadowValid = true;
@@ -153,7 +160,7 @@ int main() {
 		assert(offer(d, gray)); run(d, 4000); assert(offer(d, dock)); run(d, 9000); assert(d.screenHeld && shown == 1);
 		assert(offer(d, page)); ms = run(d, 5000);
 		assert(!d.screenHeld && shown == 2 && ms <= 600 && steps == before && page.idle() && gray.idle());
-		desktop = 15001; assert(!d.awaitsPage() && !offer(d, dock) && dock.idle());   // a full black window later is no matter
+		desktop = 60000; assert(!d.awaitsPage() && !offer(d, dock) && dock.idle());   // a full black window later is no matter
 		d.stopBootScreen();
 	}
 	{   // the password is accepted: the page fades, the screen is black before and after the Dock's start, and once more with the desktop
@@ -165,13 +172,28 @@ int main() {
 		desktop = 1; assert(offer(d, black)); run(d, 8000); assert(d.screenHeld && shown == 1);   // no limit of the login's any more
 		assert(offer(d, page)); run(d, 600); assert(!d.screenHeld && shown == 2 && black.idle());
 		assert(!d.awaitsPage() && !offer(d, page) && offer(d, black));
-		assert(offer(d, page)); run(d, 600); assert(!d.screenHeld && shown == 3);
+		run(d, 200); assert(d.screenHeld && !offer(d, page) && !d.screenHeld && shown == 2 && black.idle() && page.idle());   // back at once
 		assert(!offer(d, gray) && offer(d, black)); const unsigned ms = run(d, 60000);            // it stays black: a program over the whole screen
-		assert(ms >= 5000 && ms <= 5300 && shown == 4 && !offer(d, black) && black.idle() && d.desktopUp);
+		assert(ms >= 5000 && ms <= 5300 && shown == 3 && !offer(d, black) && black.idle() && d.desktopUp);
 	}
-	{   // 15 s after the Dock's start nothing is looked at any more
+	{   // 15 s after the Dock's start nothing is looked at any more, or 15 s after the last dark frame, 90 s at the most
 		NativeLegacyDisplay d; start(d); offer(d, page); run(d, 5000); desktop = 1; offer(d, black); offer(d, page); run(d, 600);
-		assert(shown == 2 && !offer(d, page) && !d.desktopUp); desktop = 15001; assert(!offer(d, black) && d.desktopUp && black.idle());
+		assert(shown == 2 && !offer(d, page) && !d.desktopUp); desktop = 15002; assert(!offer(d, black) && d.desktopUp && black.idle());
+		NativeLegacyDisplay e; start(e); offer(e, page); run(e, 5000); desktop = 1; offer(e, black); offer(e, page); run(e, 600);
+		for (desktop = 14000; desktop < 90000; desktop += 14000) assert(offer(e, black) && !offer(e, page) && !e.desktopUp && page.idle() && black.idle());
+		assert(desktop > 90000 && !offer(e, black) && e.desktopUp && strstr(logged, "every frame"));
+		NativeLegacyDisplay f; start(f); offer(f, page); run(f, 5000); desktop = 1; offer(f, black); offer(f, page); run(f, 600);
+		desktop = 14000; assert(offer(f, black) && !offer(f, page)); desktop = 20000; assert(offer(f, black));   // a black program, opened later
+		const unsigned ms = run(f, 60000); assert(ms >= 1500 && ms <= 1700 && f.desktopUp && !offer(f, black) && black.idle());
+	}
+	{   // the GPU still draws the frame that comes: it is judged by what it will be, not by what was in the surface before
+		NativeLegacyDisplay d; start(d); offer(d, page); run(d, 5000); assert(shown == 1);
+		static Frame again; again.picture(0, 1800);
+		drawing = &again.memory; drawn = black.memory.bytes; assert(offer(d, again) && !drawing);   // a page before, black now
+		run(d, 300); desktop = 1; offer(d, page); run(d, 600); assert(!d.screenHeld && d.desktopSeen);
+		static Frame fresh; drawing = &fresh.memory; drawn = page.memory.bytes; assert(!offer(d, fresh) && !drawing && fresh.idle());   // and the other way round
+		assert(d.drawingUs >= 15000 && !d.looksLate);
+		hung = true; assert(!offer(d, black) && black.idle() && d.looksLate == 1); hung = false;      // it does not get done: not this driver's matter
 	}
 	{   // no Dock follows, as when the tablet is shut down from the login page: 20 s, and then no more
 		NativeLegacyDisplay d; start(d); offer(d, page); run(d, 5000); assert(offer(d, black)); const unsigned ms = run(d, 60000);

@@ -713,7 +713,6 @@ static void gpu_dcvs_loop(void *, wait_result_t)
         const bool screen_off = (&native_backlight_stats != nullptr) &&
                                 (native_backlight_stats[0] >= 3) &&
                                 (native_backlight_stats[2] == 0);
-        const uint32_t cur_mhz = mhz[cur];
         const bool active = (busy_ns * 100ull >= ns) ||
                             (rd(windows[PongGpuCore], 0x2018u) != rd(windows[PongGpuCore], 0x201cu));
 
@@ -748,7 +747,7 @@ static void gpu_dcvs_loop(void *, wait_result_t)
             }
             uint64_t least = 0;
             if (t < touch_end) least = LQ_GPU_INPUT_MHZ;
-            else if (t < wake_end) least = cur_mhz * 2u > 580u ? cur_mhz * 2u : 580u;
+            else if (t < wake_end) least = LQ_GPU_WAKE_MHZ;
             const unsigned least_level = lq_gpu_level_for(mhz, PongAdrenoPowerLevelCount, least);
             if (want < least_level) want = least_level;
             if (want < floor) want = floor;

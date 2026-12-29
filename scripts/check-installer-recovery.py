@@ -4,10 +4,16 @@
 import hashlib
 import io
 import os
+import random
+import struct
 import subprocess
 import sys
 import tempfile
+import threading
+import tracemalloc
 import unittest
+import zlib
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from pathlib import Path
 from types import SimpleNamespace
@@ -67,6 +73,140 @@ def stream(start, size, progress):
 class FileSystem(system.System):
     def __init__(self, device, pack, report=None):
         super().__init__(device, pack, report, stream=stream, archive=Archive)
+
+
+class ArchiveWorkers(unittest.TestCase):
+    def test_drain_before_close(self):
+        self.drain(secondary=False)
+
+    def test_original_worker_error(self):
+        self.drain(secondary=True)
+
+    def drain(self, secondary):
+        apple = system.apple
+        # Exercise the real cluster scheduler with four synthetic plaintext segments.
+        archive = object.__new__(apple.Archive)
+        archive.main = archive.mac = bytes(32)
+        archive.entry, archive.segment, archive.per = 8, B, 4
+        archive.size, archive.workers = 4 * B, 2
+        archive.at = archive.done = archive.cluster = 0
+        archive.stream = io.BytesIO(struct.pack('<II', B, B) * 4 + bytes(32 * 5) + PLAIN * 2)
+        self.enterContext(patch.object(apple, '_ctr', lambda key, iv, data: data))
+        self.enterContext(patch.object(apple, '_mac', return_value=archive.mac))
+        blocked, resume, cancelled, closed = (threading.Event() for _ in range(4))
+        original = OSError('first segment')
+        writes = []
+
+        class Pool(ThreadPoolExecutor):
+            def submit(self, fn, prk, index, *args):
+                job = super().submit(fn, prk, index, *args)
+                if index == 3:
+                    job.add_done_callback(lambda f: cancelled.set() if f.cancelled() else None)
+                return job
+
+        def segment(prk, index, data, size, mac, checksum, after):
+            if index == 0:
+                self.assertTrue(blocked.wait(5))
+                raise original
+            if index == 1:
+                blocked.set()
+            self.assertTrue(resume.wait(10))
+            if index == 1:
+                after(data)
+                if secondary:
+                    raise ValueError('secondary failure')
+
+        target = object.__new__(system.System)
+        target.fd = 7
+        target.stream = lambda *args: archive.stream
+        target.archive = lambda *args: archive
+        window = dict(WINDOW, size=archive.size)
+        table = bytearray(4 * 32)
+
+        def write(fd, data, at):
+            writes.append((at, data, closed.is_set(), archive.stream.closed))
+
+        def install():
+            try:
+                target._archive(window, table, None, {}, None)
+            finally:
+                closed.set()  # simulate closing the partition fd
+
+        self.enterContext(patch.object(system, 'write_all', write))
+
+        archive._segment = segment
+        with Pool(2) as archive.pool, ThreadPoolExecutor(1) as caller:
+            result = caller.submit(install)
+            try:
+                # With both remaining workers gated, the fourth job must be cancelled.
+                self.assertTrue(cancelled.wait(5))
+                self.assertFalse(closed.is_set())
+                self.assertFalse(result.done())
+            finally:
+                resume.set()
+            self.assertIs(result.exception(timeout=5), original)
+        self.assertEqual(writes, [(WINDOW["offset"] + B, PLAIN[B:], False, False)])
+        self.assertTrue(archive.stream.closed)
+        self.assertEqual((archive.done, archive.cluster), (0, 0))
+
+
+class PlainWindows(unittest.TestCase):
+    def exercise(self, plain, kind='deflate', *, truncate=False, excess=0):
+        packed = zlib.compress(plain, wbits=-15) if kind == 'deflate' else plain
+        if truncate:
+            packed = packed[:-1]
+        size = len(plain) - excess
+        window = dict(WINDOW, size=size, source=dict(kind=kind, start=0, size=len(packed)))
+        target = object.__new__(system.System)
+        stream = io.BytesIO(packed)
+        target.fd, target.stream = 7, lambda *args: stream
+        table = bytearray(((size + B - 1) // B) * 32)
+        expected = memoryview(plain)
+        written = 0
+
+        def write(fd, data, at):
+            nonlocal written
+            self.assertEqual(at, WINDOW['offset'] + written)
+            self.assertLessEqual(written + len(data), size)
+            self.assertLessEqual(len(data), 2 * system.MIB)
+            if len(data) >= B:
+                self.assertIsInstance(data, memoryview)
+                self.assertEqual(len(data) % B, 0)
+                if kind == 'raw':
+                    self.assertIsInstance(data.obj, bytes)
+            self.assertTrue(data == expected[written:written + len(data)])
+            written += len(data)
+
+        with patch.object(system, 'write_all', write):
+            try:
+                target._plain(window, table, None)
+            finally:
+                self.assertTrue(stream.closed)
+        self.assertEqual(written, size)
+        self.assertEqual(table, b''.join(hashlib.sha256(expected[i:i + B]).digest() for i in range(0, size, B)))
+
+    def test_block_boundaries_and_multichunk(self):
+        rng = random.Random(9)
+        for size in (B - 1, B, B + 1, 3 * system.MIB + 17):
+            plain = rng.randbytes(size)
+            for kind in ('deflate', 'raw'):
+                with self.subTest(size=size, kind=kind):
+                    self.exercise(plain, kind)
+
+    def test_bounded_inflate(self):
+        plain = bytes(32 * system.MIB)
+        tracemalloc.start()
+        try:
+            self.exercise(plain)
+            self.assertLess(tracemalloc.get_traced_memory()[1], 12 * system.MIB)
+        finally:
+            tracemalloc.stop()
+
+    def test_invalid_deflate(self):
+        with self.assertRaisesRegex(system.apple.Invalid, 'cut off'):
+            self.exercise(PLAIN, truncate=True)
+        with self.assertRaisesRegex(Refused, 'larger than expected'):
+            self.exercise(bytes(2 * system.MIB + B + 1), excess=1)
 
 
 class Recovery(unittest.TestCase):
@@ -298,6 +438,8 @@ class Recovery(unittest.TestCase):
         with self.open() as target:
             target.write()
             self.assertEqual(target._state(), dict(intent, windows=['OS']))
+            self.assertEqual(system.read_all(target.fd, SIZE, WINDOW['offset']), PLAIN)
+            self.assertEqual(system.read_all(target.fd, len(TABLE), WINDOW['table']['offset']), TABLE)
             target.check()
 
     def readback_fixture(self, existing=False):

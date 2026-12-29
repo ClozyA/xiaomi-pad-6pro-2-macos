@@ -208,8 +208,7 @@ def ready():
 
 
 class Archive:
-    """An Apple Encrypted Archive (profile 1) read in order from STREAM. clusters() gives one list of (offset, plain bytes) futures after the
-    other; `state` between two of them is enough to go on later from there."""
+    """Read a profile 1 archive in order. Save state between clusters to resume with a new archive."""
 
     def __init__(self, stream, total, key=None, workers=4):
         self.stream, self.total = stream, total
@@ -306,8 +305,9 @@ class Archive:
                 while jobs:
                     jobs.popleft().result()
             except BaseException:
-                for job in jobs:
-                    job.cancel()
+                # No segment may outlive the stream or the partition fd. Joining the
+                # pool also covers an interrupted result() on an already popped job.
+                self.pool.shutdown(wait=True, cancel_futures=True)
                 raise
             self.mac, self.done = macs[:32], offset
             self.cluster += 1

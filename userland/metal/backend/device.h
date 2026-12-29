@@ -4,11 +4,11 @@
 #include <atomic>
 #include <deque>
 #include <mutex>
-#include <unordered_map>
 #include <vector>
 
 #include "adreno.h"
 #include "completion.h"
+#include "sampler_cache.h"
 #include "tu_device.h"
 #include "tu_knl_darwin.h"
 #include "util/vma.h"
@@ -46,8 +46,6 @@ struct Pool {
     std::deque<Range> freed;                           // and maybe still in use by the GPU
 };
 
-struct SamplerHash { size_t operator()(const shader::SamplerState &) const; };
-
 struct Heap {
     std::mutex mutex;
     Allocation memory{};
@@ -56,9 +54,7 @@ struct Heap {
     std::vector<uint32_t> free[2 + maxLevels];         // by how many slots there are in a row
     std::vector<uint8_t> counts;                       // which is kept at the first of them
     std::deque<std::pair<uint64_t, uint32_t>> freed;   // job, slot
-    struct Sampler { uint32_t slot, uses; };
-    std::unordered_map<shader::SamplerState, Sampler, SamplerHash> samplers;
-    std::unordered_map<uint32_t, shader::SamplerState> samplerAt;
+    SamplerCache samplerCache;
 };
 
 struct State : Device {

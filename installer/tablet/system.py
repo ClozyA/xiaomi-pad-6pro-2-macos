@@ -16,6 +16,7 @@ import apple
 from disk import BLKFLSBUF, GIB, MIB, Refused, need
 
 BLOCK = 4096
+INFLATE_LIMIT = 2 * MIB
 STATE = 64 * 1024       # inside the unused rest of the first MiB
 GUARD = 1024            # blocks the kernel keeps between the system and the store
 RESERVE = 1024 * MIB    # log-reserve
@@ -144,16 +145,45 @@ class System:
 
     def _plain(self, window, table, progress):
         source, put, at, rest = window['source'], self._put(window, table), 0, bytearray()
-        unpack = zlib.decompressobj(-15).decompress if source['kind'] == 'deflate' else bytes
+        unpack = zlib.decompressobj(-15) if source['kind'] == 'deflate' else None
+
+        def emit(data):
+            nonlocal at
+            need(at + len(rest) + len(data) <= window['size'], 'the system image is larger than expected')
+            with memoryview(data) as view:
+                take = 0
+                if rest:
+                    take = min(BLOCK - len(rest), len(view))
+                    rest.extend(view[:take])
+                    if len(rest) < BLOCK:
+                        return
+                    with memoryview(rest) as block:
+                        put(at, block)
+                    rest.clear()
+                    at += BLOCK
+                whole = (len(view) - take) // BLOCK * BLOCK
+                if whole:
+                    put(at, view[take:take + whole])
+                    at += whole
+                rest.extend(view[take + whole:])
+
         stream = self.stream(source['start'], source['size'], progress)
         try:
             while data := stream.read(MIB):
-                rest += unpack(data)
-                whole = len(rest) // BLOCK * BLOCK
-                put(at, bytes(rest[:whole]))
-                at += whole
-                del rest[:whole]
-            put(at, bytes(rest))
+                if unpack is None:
+                    emit(data)
+                    continue
+                while not unpack.eof:
+                    plain = unpack.decompress(data, INFLATE_LIMIT)
+                    emit(plain)
+                    data = unpack.unconsumed_tail
+                    # A full buffer can leave pending output even with no input left.
+                    if not data and len(plain) < INFLATE_LIMIT:
+                        break
+            if unpack is not None and not unpack.eof:
+                raise apple.Invalid('a deflate system image is cut off')
+            if rest:
+                put(at, rest)
         except zlib.error as error:
             raise apple.Invalid('a system image is damaged') from error
         finally:

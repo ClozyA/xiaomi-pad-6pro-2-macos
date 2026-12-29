@@ -56,7 +56,7 @@ PongAdrenoHfiStatus PongAdrenoHfiSend(PongAdrenoHfi *h,unsigned id,const uint32_
     if(h->pending_header)return PongAdrenoHfiBusy;
     unsigned count=(unsigned)words+1,padded=(count+3)&~3u;
     if(((read-write-1)&(WORDS-1))<padded)return PongAdrenoHfiNoSpace;
-    uint32_t sequence=(h->sequence+1)%4095;
+    uint32_t sequence=(h->sequence%4095u)+1u;
     uint32_t header=(sequence<<20)|(count<<8)|id;
     data[write]=header;
     for(unsigned i=0;i<words;++i)data[(write+1+i)&(WORDS-1)]=payload[i];
@@ -84,10 +84,10 @@ PongAdrenoHfiStatus PongAdrenoHfiPoll(PongAdrenoHfi *h,uint32_t *payload,size_t 
         for(unsigned i=0;i<count;++i)packet[i]=data[(read+i)&(WORDS-1)];
         complete();
         const int firmware_error=(header&255)==100;
-        const int match=!firmware_error && ((header>>16)&15)==1 && count>=3 &&
-            (packet[1]>>20)==(h->pending_header>>20);
-        if(!match) {
-            if(count<2)return poison(h,PongAdrenoHfiCorrupt);
+        const int ack=!firmware_error && ((header>>16)&15)==1;
+        if(count<2 || (ack && count<3))return poison(h,PongAdrenoHfiCorrupt);
+        /* A stale ACK consumes only its own packet, never the outstanding vote. */
+        if(!ack || (packet[1]>>20)!=(h->pending_header>>20)) {
             if(!h->skipped++) {h->skipped_header=header;h->skipped_ret=packet[1];h->skipped_code=count>2?packet[2]:0;}
             read=(read+padded)&(WORDS-1);v[10]=read;publish();
             continue;

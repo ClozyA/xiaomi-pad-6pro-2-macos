@@ -279,22 +279,36 @@ failed_gpu:
     return status;
 }
 
-PongGpuStatus PongAdrenoGmuVotePerfLevel(PongGpuGmuDevice *d,unsigned gpu_index,unsigned bus_index)
+static PongGpuStatus poll_vote(PongGpuGmuDevice *d,unsigned waits)
 {
-    if(!d || !d->power_started || d->poisoned || d->hfi.poisoned || d->hfi.pending_header ||
-       gpu_index<1 || gpu_index>PongAdrenoPowerLevelCount || bus_index>=PongAdrenoBandwidthCount)
-        return PongGpuArgument;
-    PongGpuStatus status=healthy(d);
-    if(status)return status;
-    uint32_t vote[3]={1u,gpu_index,bus_index};
-    uint32_t header=0,output[16],fw_err=0;
-    size_t count=0;
-    if(PongAdrenoHfiSend(&d->hfi,30,vote,3,&header)!=PongAdrenoHfiSuccess)return PongGpuIo;
-    for(unsigned n=0;n<20;n++) {
+    uint32_t output[16],fw_err;
+    size_t count;
+    for(unsigned n=0;;++n) {
         PongAdrenoHfiStatus hs=PongAdrenoHfiPoll(&d->hfi,output,16,&count,&fw_err);
-        if(hs==PongAdrenoHfiSuccess)return fw_err?PongGpuFirmware:PongGpuSuccess;
+        if(hs==PongAdrenoHfiSuccess)return PongGpuSuccess;
+        if(hs==PongAdrenoHfiFirmwareError)return PongGpuFirmware;
         if(hs!=PongAdrenoHfiEmpty)return PongGpuIo;
+        if(n==waits)return PongGpuTimeout;
         if(d->io.wait_us && d->io.wait_us(d->io.cookie,100))return PongGpuIo;
     }
-    return PongGpuTimeout;
+}
+
+PongGpuStatus PongAdrenoGmuVotePerfLevel(PongGpuGmuDevice *d,unsigned gpu_index,unsigned bus_index)
+{
+    if(!d || !d->power_started ||
+       gpu_index<1 || gpu_index>PongAdrenoPowerLevelCount || bus_index>=PongAdrenoBandwidthCount)
+        return PongGpuArgument;
+    if(d->poisoned || d->hfi.poisoned)return PongGpuPoisoned;
+    PongGpuStatus status=healthy(d);
+    if(status)return status;
+    /* One poll drains the current reply snapshot. Never overwrite a lost vote. */
+    if(d->hfi.pending_header) {
+        if((d->hfi.pending_header&255)!=30)return PongGpuBusy;
+        status=poll_vote(d,0);
+        if(status)return status;
+    }
+    uint32_t vote[3]={1u,gpu_index,bus_index};
+    uint32_t header;
+    if(PongAdrenoHfiSend(&d->hfi,30,vote,3,&header)!=PongAdrenoHfiSuccess)return PongGpuIo;
+    return poll_vote(d,50);
 }

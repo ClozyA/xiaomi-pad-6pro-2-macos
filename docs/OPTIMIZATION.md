@@ -74,7 +74,7 @@
 | 任务 | 源码位置 | 当前策略与具体问题 | 优化方向与观察重点 |
 | --- | --- | --- | --- |
 | CPU 调频 | [CpuFreqProbe.cpp](../package/CpuFreqProbe.cpp#L316) | 亮屏 16 ms，熄屏 128 ms | 亮屏长静置时尝试渐进退避，输入或 GPU 活动即时恢复 |
-| GPU 看门狗 | [LiuqinGpuStart.cpp](../drivers/LiuqinGpu/LiuqinGpuStart.cpp#L48-L68) / [LiuqinGpuHang.h](../drivers/LiuqinGpu/LiuqinGpuHang.h#L11) | 每 **250 ms** 无条件唤醒读寄存器，每 60 s 打印 8 KiB `IOLog` | GPU 完全空闲（`fence == lastSubmitted` 且无排队）或熄屏时退避至 1–2 s 或事件唤醒，降低日志刷屏 |
+| GPU 看门狗 | [LiuqinGpuStart.cpp](../drivers/LiuqinGpu/LiuqinGpuStart.cpp#L45-L88) / [LiuqinGpuHang.h](../drivers/LiuqinGpu/LiuqinGpuHang.h#L11) | 有未完成作业或硬件忙时每 **250 ms** 轮询。完全空闲时亮屏 **1 s**、熄屏 **2 s**。仅 `diag=1` 每 60 s 打印最多 8 KiB 诊断日志 | 硬件上报挂死或环满可立即唤醒，故障或恢复后下一拍为 250 ms。按单调时间在距上次回收 ≥ 1 s 的首次唤醒时执行 `tick()`。已通过主机检查，未真机验证 |
 | 温控保护 | [ThermalProbe.cpp](../package/ThermalProbe.cpp#L217-L262) / [HeatLimit.h](../package/HeatLimit.h) | 仅熄屏、未触发热限频且四组读数均有效并低于 65 °C 时，`heatThread` 才从 **250 ms** 退避至 **1000 ms** | 亮屏立即唤醒。采样发现任一组 ≥ 65 °C、读数缺失或快照失败，下一拍恢复 250 ms。已通过主机检查，未真机验证 |
 | 睡眠日志线程 | [LiuqinSleep.cpp](../package/LiuqinSleep.cpp#L127) | 已移除 1000 ms 轮询，注册完成后线程退出 | HasPoweredOn、WillNotSleep 和 WillSleep 按计数去重，暗唤醒在下次通知时补记最近一次等待。已做主机检查，未真机验证 |
 | BootLog 稳态扫描 | [BootLog.c](../package/BootLog.c#L1072-L1087) / [BootLog.c](../package/BootLog.c#L3175) | 已在 `diag != 1` 时跳过全进程和内核线程扫描，不启动每 5 s 唤醒的 `round_watch` | 保留稳态默认 15 s 写盘和 panic 同步刷盘。已做主机源码检查，未真机验证 |

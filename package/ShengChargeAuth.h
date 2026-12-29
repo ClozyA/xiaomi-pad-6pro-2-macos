@@ -20,6 +20,9 @@
  * not wait for that: the input is suspended for 45 s meanwhile. The pumps' current tells whether it worked; if they still run a minute later,
  * the input stays suspended for as long as it is hot. While the firmware does not take a level, nothing is permitted.
  *
+ * The gauges stay marked until the firmware starts anew, and with that its own limit is 5400 mA instead of 2000 mA. So a PPS charger's pumps
+ * are kept out as well where nothing was permitted: while it is hot, asleep, or switched off after it had been on.
+ *
  * On the way there, in the warmth, lower levels: Xiaomi's system does so by a table of its own for the case's temperature, which is not here.
  *
  * A fast charge can also begin and stay at its lowest current (seen on the tablet: 1.25 A into the pumps for four minutes, until the port
@@ -89,15 +92,17 @@ typedef struct {
     uint8_t cut, vain, quiet;     /* the input was suspended for it; and the pumps run still; how often in a row they were seen at rest */
     uint32_t stops;               /* how many have ended */
     uint64_t stop_due_ms, stop_since_ms;
+    uint64_t dark_until_ms;       /* until when the firmware may see no supply after the input was suspended */
     uint32_t restarts;            /* how often a fast charge was begun once more */
     uint8_t restarts_here;        /* of these in vain with this charger */
     uint64_t low_ms, restart_ms;  /* since when it stays at the lowest current, 0 it does not; the last time it was begun once more */
-    uint8_t leaving;              /* switched off: only the end of the permission is still to be written */
+    uint8_t leaving;              /* switched off: no permission, and no pumps */
+    uint8_t marked;               /* the gauges were shown to be Xiaomi's since the firmware started */
 } ShengChargeAuth;
 
 void sheng_charge_auth_init(ShengChargeAuth *, const ShengChargeCrypto *, int allow_standard);
 /* Switched on (standard: also for other makers' PPS chargers) or off while the system runs. On, everything starts anew with the next
- * observe; off, the permission is taken back first, and nothing is written after that but the limit until the charger is gone. */
+ * observe; off, the permission is taken back, and nothing is written after that but the limit, which keeps the charge pumps out. */
 void sheng_charge_auth_switch(ShengChargeAuth *, const ShengChargeCrypto *, int on, int allow_standard, uint64_t now_ms);
 /* Retire an attachment. An outstanding exchange keeps its queue slot until its
  * reply or timeout, so the reply cannot advance a replacement attachment. */
@@ -105,6 +110,9 @@ void sheng_charge_auth_reconnect(ShengChargeAuth *, uint64_t now_ms);
 /* Called after a battery refresh: whether a supply is connected. The gauges are checked once per attachment, the adapter as soon as it
  * and the firmware have agreed on a PD contract. */
 void sheng_charge_auth_observe(ShengChargeAuth *, int online, uint64_t now_ms);
+/* This side suspends the input, or did so just now: that the charger firmware sees no supply says nothing then. The caller does not pass it
+ * on; whether the cable is still there only the port tells (UCSI). */
+int sheng_charge_auth_dark(const ShengChargeAuth *, uint64_t now_ms);
 /* What the permission depends on. The connector's temperature (tenths of a degree) is also sent to the firmware. */
 void sheng_charge_auth_connector(ShengChargeAuth *, int32_t tenths);
 void sheng_charge_auth_battery(ShengChargeAuth *, int32_t hundredths, uint64_t now_ms);

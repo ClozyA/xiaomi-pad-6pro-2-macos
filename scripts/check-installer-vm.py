@@ -3,16 +3,18 @@
 """The whole installer.img in a virtual tablet: its own Linux, its own interface on a panel of the tablet's size, touched by a finger, a storage
 with the factory's partitions, and a small server in Apple's place.
 
-  check-installer-vm.py INSTALLER --ui HOST_UI --font FONT [--core UNIXNU] [--work FOLDER] [--memory 8] [--panel tm] [fits|install|look|asked|online|restore ...]
+  check-installer-vm.py INSTALLER --ui HOST_UI --font FONT [--core UNIXNU] [--work FOLDER] [--memory 8] [--panel tm] [--default-account]
+                        [fits|install|look|asked|online|restore ...]
 
 fits      installer.img is started on tablets with other memory and another panel: it is refused, or called one that contributors adapted
 install   installer.img is started, Android gets 32 GB, macOS is installed
-          (the tablet is switched off in the middle of the download, and goes on)
+          (the tablet is switched off in the middle of the download, and goes on), with an account and a region other than the default ones
 look      the storage and the boot partition it left are checked here; without --core not with the kernel's own code
 asked     the boot partition it wrote is started, with macOS having asked for an update: start page, real Linux; it finds a newer installer,
           fetches it and updates macOS without another question
 online    the same with the installer chosen by its key, and a newer version of macOS itself
 restore   from the start page again; there Android gets everything back
+install-single, look-single, restore-single   the same with 0 GB for Android: macOS has everything, and Android's partition comes back at the end
 --memory and --panel are the virtual tablet's; other than 12 and csot it is one that contributors adapted, and INSTALLER needs a build for it.
 The system is a small one; Apple's kernel, the payload and the boot image are the real ones, so this takes several minutes.
 HOST_UI is the interface built for this computer (installer/ui/Makefile), which tells where a word is on a page."""
@@ -40,6 +42,7 @@ import bootimage  # noqa: E402
 import disk  # noqa: E402
 import payload  # noqa: E402
 import seed  # noqa: E402
+import seedcfg  # noqa: E402
 import start_image  # noqa: E402
 import system  # noqa: E402
 
@@ -55,6 +58,7 @@ check, builder = module('check-installer'), module('build-installer')
 expect = check.expect
 PANEL, WIDTH, HEIGHT = 0xb8000000, 1800, 2880
 KEY = bytes(range(32))
+ACCOUNT = 'tester', 'Pass word 123!'
 # Runs in place of setup.py: the same program, with the test's server allowed, its pages told to the outside, and a finger from there.
 WRAPPER = r'''
 import ctypes, fcntl, json, os, struct, sys, threading, time
@@ -88,7 +92,7 @@ def finger():
             time.sleep(0.25)
             event((3, 0x39, -1), (1, 330, 0))
 import apple, setup, net
-_TEST_TYPES = {'用户名': 'tester', '密码': 'pass', '确认密码': 'pass'}
+_TEST_TYPES = {'用户名': 'ACCOUNT0', '密码': 'ACCOUNT1', '确认密码': 'ACCOUNT1'}
 _ask = setup.Ui.ask
 def _asked(self, page, **fields):
     if page == 'type' and fields.get('title') in _TEST_TYPES:
@@ -192,7 +196,7 @@ class Tablet:
     """A running virtual tablet, seen by its pages and touched by its words."""
 
     def __init__(self, work, arguments, ui, font):
-        self.work, self.page, self.done, self.pages = work, None, None, 0
+        self.work, self.page, self.done, self.pages, self.leaked = work, None, None, 0, False
         self.log = open(work / 'pages.log', 'a')
         self.where = subprocess.Popen([ui, '--headless', '--font', font], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, bufsize=1)
         self.qemu = subprocess.Popen(['qemu-system-aarch64', *MACHINE, '-no-reboot', '-serial', 'stdio', '-monitor', f'unix:{work}/monitor,server,nowait',
@@ -202,6 +206,7 @@ class Tablet:
 
     def _read(self):
         for line in self.qemu.stdout:
+            self.leaked |= ACCOUNT[1].encode() in line
             try:
                 got = json.loads(line)
             except ValueError:
@@ -255,11 +260,12 @@ class Tablet:
         Image.frombytes('RGB', (WIDTH, HEIGHT), out.read_bytes(), 'raw', 'BGRX').save(self.work / f'{name}.png')
         out.unlink()
 
-    def end(self, seconds=60):
+    def end(self, how='', seconds=60):
         end = time.monotonic() + seconds
         while self.done is None and time.monotonic() < end:
             time.sleep(0.2)
-        expect(self.done == {'restart': ''}, f'the tablet did not restart: {self.done}')
+        expect(self.done == {'restart': how}, f'the tablet did not restart: {self.done}')
+        expect(not self.leaked, 'the password is in the log')
         self.qemu.wait(60)
         self.where.stdin.close()
 
@@ -341,7 +347,7 @@ def with_wrapper(archive, more):
     name = 'opt/installer/installer/tablet/setup.py'
     plain = subprocess.run(['zstd', '-dcq'], input=archive, capture_output=True, check=True).stdout
     ours = plain_file(plain, name).replace(b"if __name__ == '__main__':\n    main()", b"if __name__ == '__main__':\n    exec(open('/wrapper.py').read())")
-    return archive + layer({name: ours, 'wrapper.py': WRAPPER.encode(), **more})
+    return archive + layer({name: ours, 'wrapper.py': WRAPPER.replace('ACCOUNT0', ACCOUNT[0]).replace('ACCOUNT1', ACCOUNT[1]).encode(), **more})
 
 
 def disks(work):
@@ -352,14 +358,14 @@ def disks(work):
     return [*out, '-netdev', 'user,id=net', '-device', 'virtio-net-pci,netdev=net']
 
 
-def enter_settings(tablet, region='美国（英语）', user='tester', password='pass'):
-    """Walk the language/region and account pages with the same custom account."""
+def enter_settings(args, tablet):
+    """The pages for the language, the region and the account: ACCOUNT, or the default ones. WRAPPER types what they ask for."""
     tablet.wait('语言和地区')
-    tablet.tap(region)
+    tablet.picture('2-region')
+    tablet.tap('中国大陆（简体中文）' if args.default_account else '美国（英语）')
     tablet.wait('macOS 管理员')
-    tablet.tap('自己设置用户名和密码')
-    for title in ('用户名', '密码', '确认密码'):
-        tablet.wait(title)
+    tablet.picture('2-account')
+    tablet.tap('使用默认账户' if args.default_account else '自己设置用户名和密码')
 
 
 def in_the_download(tablet, work, percent):
@@ -452,7 +458,7 @@ def install(args, work, single=False):
         time.sleep(1)
         tablet.picture('2-share')
         tablet.tap('下一步')
-        enter_settings(tablet)
+        enter_settings(args, tablet)
         tablet.wait('最后确认')
         tablet.picture('3-confirm')
         tablet.tap('清空并安装')
@@ -464,7 +470,7 @@ def install(args, work, single=False):
         expect(page['items'][0]['id'] == 'continue', f'after the download was stopped the choices are {page["items"]}')
         tablet.tap('继续安装')
         community(args, tablet)
-        enter_settings(tablet)
+        enter_settings(args, tablet)
         tablet.wait('正在安装 macOS')
         in_the_download(tablet, work, 30)
     finally:
@@ -480,7 +486,7 @@ def install(args, work, single=False):
         tablet.picture('5-continue')
         tablet.tap('继续安装')
         community(args, tablet)
-        enter_settings(tablet)
+        enter_settings(args, tablet)
         tablet.wait('装好了', 1500)
         tablet.picture('6-done')
         tablet.tap('重新启动')
@@ -507,7 +513,7 @@ def look(args, work, other=False, single=False):
         for window in info['system']['windows']:
             file.seek(storage.macos.first * 4096 + window['offset'])
             expect(file.read(window['size']) == plains[window['name']][0], f'{window["name"]} differs')
-    _, size, _ = seed.for_size(pack / 'pack/seed', system.largest_seed(storage.macos.bytes, info['system']['image_bytes']))
+    blob, size, _ = seed.for_size(pack / 'pack/seed', system.largest_seed(storage.macos.bytes, info['system']['image_bytes']))
     table = disk.Table(work / 'boot-unit.img')
     with open(work / 'boot-unit.img', 'rb') as file:
         file.seek(table.part('boot_a').first * 4096)
@@ -523,8 +529,18 @@ def look(args, work, other=False, single=False):
     got_size, got_pages = seed.pages_of(got)
     expect(got_size == size, 'the boot image has a seed for another data size')
     identity = seed.identity(got_size, got_pages)
-    said = check.reader(work, args.core)(work / 'ufs.img', got_size, identity)
-    expect(said == f'first={storage.macos.first} manifest=0 windows=3 objects=3 room=1 store=ready present=0', f'the kernel reads the storage as: {said}')
+    if args.core:
+        said = check.reader(work, args.core)(work / 'ufs.img', got_size, identity)
+        expect(said == f'first={storage.macos.first} manifest=0 windows=3 objects=3 room=1 store=ready present=0', f'the kernel reads the storage as: {said}')
+    else:
+        print("  (not read with the kernel's own code: no --core)")
+    # The account in the data volume.
+    held = b''.join(got_pages[number] for number in sorted(got_pages))
+    expect((got == blob) == (args.default_account and b'zh-Hans-CN' in blob), 'only the default settings leave the data volume as it is, where it has a language')
+    user, password, language = (seedcfg.DEFAULT_USER, seedcfg.DEFAULT_PASSWORD, b'zh-Hans-CN') if args.default_account else (*ACCOUNT, b'en-US')
+    for what in (seedcfg.kcpassword(password), b'/Users/' + user.encode(), language):
+        expect(what in held, f'{what!r} is not in the data volume')
+    seed.unpack(got, work / 'data.raw')      # for a look with another program
     expect(number == bootimage.new_number('0123abcd'), 'the boot image has another device number')
     volume = payload.Fat(payload.decode(payload.split(present.macos)[1]))
     touch = list(PANELS).index(args.panel)
@@ -669,6 +685,29 @@ def restore(args, work):
     print("PASS: the boot image's own installer started from the start page and gave Android everything back")
 
 
+def restore_single(args, work):
+    """Where macOS has everything there is no Android to start: its partition comes back as it was, the boot partition stays, and Fastboot is next."""
+    before = (work / 'boot-unit.img').read_bytes()
+    tablet = from_start_page(args, work, {})
+    try:
+        page = tablet.wait('你想做什么', 240)
+        expect([item['title'] for item in page['items']] == ['检查更新', '把空间还给安卓', '重新启动或关机'], f'the choices are {page["items"]}')
+        tablet.picture('9-single')
+        tablet.tap('把空间还给安卓')
+        tablet.wait('最后确认')
+        tablet.picture('9-single-confirm')
+        tablet.tap('清空并把空间还给安卓')
+        tablet.wait('空间还给安卓了', 300)
+        tablet.tap('进入 Fastboot')
+        tablet.end('bootloader')
+    finally:
+        tablet.stop()
+    storage = disk.Storage(work / 'ufs.img')
+    expect(storage.table.entries == (work / 'factory.gpt').read_bytes(), 'the partition table is not the first one again')
+    expect((work / 'boot-unit.img').read_bytes() == before, 'the boot partition was written')
+    print("PASS: a tablet with macOS alone got Android's partition back as it was")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('installer', type=Path)
@@ -677,6 +716,7 @@ def main():
     parser.add_argument('--core', type=Path)
     parser.add_argument('--memory', type=int, choices=(8, 12), default=12)
     parser.add_argument('--panel', choices=PANELS, default='csot')
+    parser.add_argument('--default-account', action='store_true', help='install with admin, Chinese and China')
     parser.add_argument('--work', type=Path, default=REPO / 'build/installer-vm')
     parser.add_argument('steps', nargs='*', default=['fits', 'install', 'look', 'asked', 'online', 'restore'])
     args = parser.parse_args()
@@ -689,7 +729,7 @@ def main():
         elif step in ('look', 'look-single'):
             look(args, args.work.resolve(), single=step == 'look-single')
         else:
-            {'fits': fits, 'asked': asked, 'online': online, 'restore': restore}[step](args, args.work.resolve())
+            {'fits': fits, 'asked': asked, 'online': online, 'restore': restore, 'restore-single': restore_single}[step](args, args.work.resolve())
 
 
 if __name__ == '__main__':

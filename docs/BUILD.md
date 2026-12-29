@@ -64,7 +64,7 @@ Linux、触屏界面和选择页取自以前的镜像，安装程序自己的 Py
 | `installer/init`、`installer/inputs.toml` | 安装环境的第一个程序、外部文件的版本和校验值 |
 | `scripts/start_image.py` | 把选择页、macOS、安卓和安装程序放进一个启动镜像，也能从里面取回安卓的镜像 |
 
-数据卷模板（`pack/版本/seed`）从 0.1.18 之后带着简体中文、中国大陆和上海时区。沿用以前的模板也能装，只是选默认设置时安装程序要在平板上现写一次；删掉 `seed` 重新做一次 `pack` 就有了。
+数据卷模板（Mac 上的 `pack/seed`）现在带着简体中文、中国大陆和上海时区。沿用以前的模板也能装，只是选默认设置时也要在平板上现写一次；把 `pack/seed` 移走，再做一次 `pack` 就有了。更新不用模板，已经装好的平板不受影响。
 
 ### 重新编译 apfs.ko
 
@@ -76,7 +76,7 @@ Linux、触屏界面和选择页取自以前的镜像，安装程序自己的 Py
 export ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu-
 cp 安装程序内核的配置 linux/.config
 make -C linux olddefconfig modules_prepare
-git -C linux-apfs-rw apply installer/patches/linux-apfs-rw-empty-free-queue.patch
+git -C linux-apfs-rw apply "$PWD"/installer/patches/linux-apfs-rw-empty-free-queue.patch
 (cd linux-apfs-rw && ./genver.sh)
 make -C linux M=$PWD/linux-apfs-rw KBUILD_MODPOST_WARN=1 modules
 aarch64-linux-gnu-strip --strip-debug linux-apfs-rw/apfs.ko

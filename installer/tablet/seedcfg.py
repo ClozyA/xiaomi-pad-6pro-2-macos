@@ -4,7 +4,8 @@
 The pack carries one seed with the default account admin (password admin) and Chinese settings. For another account or
 region, the installer writes that seed's pages to a sparse image, mounts its APFS volume through the apfs module built for
 this installer's Linux, changes the files there, unmounts it and packs the image again. The default settings need none of
-that and keep the original seed byte for byte."""
+that and keep the original seed byte for byte, unless it was made before the seeds named a language."""
+import base64
 import ctypes
 import errno
 import fcntl
@@ -175,7 +176,7 @@ def _ref(blob, at, size):
 
 
 def bplist_loads(blob):
-    """The binary plist reader for the seed's own files, without Python's xml dependency."""
+    """The binary plist reader for the seed's own files: the installer's Python has no xml, which plistlib needs."""
     if not blob.startswith(b'bplist00') or len(blob) < 40:
         raise ValueError('not a binary plist')
     trailer = blob[-32:]
@@ -276,8 +277,65 @@ def bplist_dumps(value):
     return bytes(body)
 
 
+def xml_loads(blob):
+    """The same for the property lists macOS brings as XML. What a list does not hold is refused, not left out."""
+    text = re.sub(r'<\?.*?\?>|<!--.*?-->|<!DOCTYPE[^>]*>', '', blob.decode('utf-8-sig'), flags=re.S)
+    parts = [part for part in re.split(r'(<[^>]*>)', text) if part.strip() or not part.startswith('<') and part]
+
+    def next_part():
+        while parts and not parts[0].strip():
+            parts.pop(0)
+        if not parts:
+            raise ValueError('the property list is cut off')
+        return parts.pop(0).strip()
+
+    def content(name):
+        text = ''
+        while parts and parts[0] != f'</{name}>':
+            if parts[0].startswith('<'):
+                raise ValueError(f'{parts[0]} in a {name}')
+            text += parts.pop(0)
+        next_part()
+        for code, letter in (('&lt;', '<'), ('&gt;', '>'), ('&quot;', '"'), ('&apos;', "'")):
+            text = text.replace(code, letter)
+        return re.sub(r'&#(x?)([0-9a-fA-F]+);', lambda m: chr(int(m[2], 16 if m[1] else 10)), text).replace('&amp;', '&')
+
+    def value(tag):
+        name = tag.strip('</> ')
+        if tag.endswith('/>'):
+            empty = {'true': True, 'false': False, 'string': '', 'dict': {}, 'array': [], 'data': b''}
+            if name in empty:
+                return empty[name]
+        elif name == 'dict':
+            found = {}
+            while (tag := next_part()) != '</dict>':
+                if tag != '<key>':
+                    raise ValueError(f'{tag} in place of a key')
+                key = content('key')
+                found[key] = value(next_part())
+            return found
+        elif name == 'array':
+            found = []
+            while (tag := next_part()) != '</array>':
+                found.append(value(tag))
+            return found
+        elif name in ('string', 'integer', 'real', 'data'):
+            return {'string': str, 'integer': lambda text: int(text, 16 if 'x' in text.lower() else 10), 'real': float, 'data': base64.b64decode}[name](content(name))
+        raise ValueError(f'unknown in a property list: {tag}')
+    if not next_part().startswith('<plist'):
+        raise ValueError('not a property list')
+    found = value(next_part())
+    if next_part() != '</plist>':
+        raise ValueError('more than one value in a property list')
+    return found
+
+
+def plist_loads(blob):
+    return bplist_loads(blob) if blob.startswith(b'bplist') else xml_loads(blob)
+
+
 def _load_plist(path):
-    return bplist_loads(path.read_bytes()) if path.is_file() else {}
+    return plist_loads(path.read_bytes()) if path.is_file() else {}
 
 
 def shadow(password):
@@ -315,7 +373,7 @@ def mutate(root, values):
     record = _load_plist(record_path)
     guid = (record.get('generateduid') or [str(uuid.uuid4()).upper()])[0]
     record.update({
-        'name': [user], 'realname': [user], 'uid': ['501'], 'gid': ['20'], 'home': ['/Users/' + user],
+        'name': [user], 'realname': [user] if user != DEFAULT_USER else record.get('realname', [user]), 'uid': ['501'], 'gid': ['20'], 'home': ['/Users/' + user],
         'shell': ['/bin/zsh'], 'generateduid': [guid], 'passwd': ['********'],
         'authentication_authority': [';ShadowHash;HASHLIST:<SALTED-SHA512-PBKDF2>'],
         'ShadowHashData': [shadow(password)], '_writers_passwd': [user], '_writers_realname': [user],
@@ -420,7 +478,7 @@ def _unmount(target):
 def apply(blob, identity, config, report=lambda stage: None):
     """Return (seed blob, identity) with CONFIG; the default settings leave BLOB unchanged."""
     values = settings(**(config or {}))
-    if is_default(values):
+    if is_default(values) and localization(values['region'])[0][0].encode() in blob:
         report('default')
         return blob, identity
     base = Path('/run' if os.access('/run', os.W_OK) else tempfile.gettempdir())

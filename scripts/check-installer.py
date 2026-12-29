@@ -14,6 +14,7 @@ import hmac
 import http.server
 import json
 import os
+import plistlib
 import random
 import socket
 import struct
@@ -35,6 +36,7 @@ import model  # noqa: E402
 import net  # noqa: E402
 import payload  # noqa: E402
 import seed   # noqa: E402
+import seedcfg  # noqa: E402
 import setup  # noqa: E402
 import system  # noqa: E402
 
@@ -102,8 +104,15 @@ def partitions(folder):
         storage.apply(storage.shared(0))
         expect(storage.tail == ['macos'] and storage.userdata is None and storage.macos.last == storage.table.last_usable and
                storage.macos.first % disk.ALIGN == 0 and storage.table.entries[:34 * 128] == others, 'the single-system layout is wrong')
-        refused(lambda: storage.whole(), 'a single-system table was given back to Android')
-        refused(lambda: storage.shared(16), 'a single-system table accepted Android space')
+        room, first = storage.room, storage.macos.first
+        storage.apply(storage.shared(0))
+        expect(storage.macos.first == first and storage.table.entries.count('macos'.encode('utf-16-le')) == 1, 'macOS moved when it was installed alone again')
+        storage.apply(storage.shared(16))
+        expect(storage.tail == ['userdata', 'macos'] and storage.userdata.data == disk.Partition(34, before[34 * 128:35 * 128]).data[:40] + storage.userdata.data[40:48]
+               + before[34 * 128 + 48:35 * 128] and storage.room == room, "Android's partition did not come back beside macOS")
+        storage.apply(storage.shared(0))
+        storage.apply(storage.whole())
+        expect(storage.table.entries == before, 'the table is not the factory one after macOS had everything')
     # A damaged or foreign table is refused and nothing is written.
     for name, change in (('entry', (2 * BLOCK + 5000, 1)), ('header', (BLOCK + 60, 1)), ('backup', ((sectors - 1) * BLOCK + 60, 1))):
         factory(path)
@@ -637,6 +646,89 @@ def pages():
     print('PASS: a tablet without a build is told so and nothing goes on; one that contributors adapted is called that first')
 
 
+def given_back(folder):
+    """Android gets its storage back: from both systems and from macOS alone, and where an installation stopped before it wrote the boot partition."""
+    class Ui:
+        page = ''
+
+        def __init__(self):
+            self.seen = []
+
+        def show(self, *_, **__):
+            pass
+
+        def choose(self, title, text, items, **_):
+            self.seen.append(title)
+            return items[0]['id']
+    path = folder / 'disk.img'
+
+    def ending(how=''):
+        raise KeyboardInterrupt(how)
+    kept, setup.restart = setup.restart, ending
+    make, setup.start_image.android_boot = setup.start_image.android_boot, lambda image: b'taken out of ' + image
+    try:
+        for android, image, parts, there, how in ((16, b'start', {'keep': b''}, True, ''), (0, b'start', {'macos': b''}, False, 'bootloader'), (0, b'own', None, True, ''), (16, b'own', None, True, '')):
+            factory(path)
+            storage = disk.Storage(path)
+            before = storage.table.entries
+            storage.apply(storage.shared(android))
+            for name in ('userdata', 'metadata'):
+                (folder / name).write_bytes(b'Z' * 5000)
+            present = type('', (), dict(macos=None, about={}, android=b'x' if there else None, parts=parts))
+            tablet = type('', (), dict(storage=storage, disk=path, present=present, changed=set(), open_storage=lambda self: None, battery=lambda self: None,
+                                       nodes={name: (folder / name, path) for name in ('userdata', 'metadata')}))()
+            one, written = setup.Installer(Ui(), tablet, None), []
+            one.ready, one.present_image, one.write_boot = lambda **_: None, lambda image=image: image, lambda image, work, written=written: (work.next(), written.append(image))
+            try:
+                one.android()
+            except KeyboardInterrupt as end:
+                ended = end.args[0]
+            expect(disk.Table(path).entries == before and ended == how, f'{android} GB for Android, {image}: the table is another one, or it ended with {ended!r}')
+            expect(written == ([] if not there else [b'own'] if parts is None else [b'taken out of start']), f'{android} GB for Android: {written} was written to the boot partition')
+            expect(not any((folder / 'userdata').read_bytes()[:5000]) and not any((folder / 'metadata').read_bytes()[:5000]), 'the old data are still there')
+    finally:
+        setup.restart, setup.start_image.android_boot = kept, make
+    print("PASS: Android's storage comes back with and without its boot image, also after an installation that stopped")
+
+
+def accounts():
+    """The account and the region that go into the data volume: what is refused, and that what is written reads back."""
+    for name, fault in (('tester', None), ('a_1', None), ('a' * 31, None), ('a' * 32, 'user'), ('', 'user'), ('1a', 'user'), ('A', 'user'), ('a b', 'user'), ('a/b', 'user'),
+                        ('a\n', 'user'), ('root', 'reserved'), ('shared', 'reserved')):
+        expect(seedcfg.account_fault(name, 'x') == fault, f'the name {name!r}')
+    for password, fault in (('x', None), ('\u5bc6', None), ('', 'password'), ('a\0b', 'password'), ('x' * 63, None), ('x' * 64, 'password')):
+        expect(seedcfg.account_fault('tester', password) == fault, f'the password {password!r}')
+    value = {'': [], 'a': {'b': [1, -1, 255, 256, 65536, 1 << 40, True, False, 1.5, b'\0\1', 'x' * 20, '\u5bc6\u7801', list(range(300))]}, 'z': 'y'}
+    ours = seedcfg.bplist_dumps(value)
+    expect(plistlib.loads(ours) == value and seedcfg.bplist_loads(plistlib.dumps(value, fmt=plistlib.FMT_BINARY)) == value and seedcfg.bplist_loads(ours) == value,
+           'a property list does not read back')
+    some = {'a': [], 'b&<': {'c': [1, -5, 2.5, True, False, '', ' x\n<&>"\'\u5bc6 ', b'\0\1\2' * 40, {}]}, 'd': 'y'}
+    expect(seedcfg.plist_loads(plistlib.dumps(some)) == some and seedcfg.plist_loads(plistlib.dumps(some, fmt=plistlib.FMT_BINARY)) == some, 'an XML property list reads differently')
+    expect(seedcfg.plist_loads(b'\xef\xbb\xbf<?xml version="1.0"?>\n<!-- a <b> -->\n<plist version="1.0"><dict><key>k</key><true/></dict></plist>') == {'k': True}, 'a short XML list')
+    for broken in (b'', b'x', b'<plist><dict>', b'<plist><dict><string>a</string></dict></plist>', b'<plist><date>2001-01-01T00:00:00Z</date></plist>', b'<plist><true/><true/></plist>'):
+        refused(lambda: seedcfg.plist_loads(broken), f'{broken!r} was read as a property list', ValueError)
+    found = plistlib.loads(seedcfg.shadow('pass'))['SALTED-SHA512-PBKDF2']
+    expect(hashlib.pbkdf2_hmac('sha512', b'pass', found['salt'], found['iterations'], 128) == found['entropy'], 'the password does not fit its own hash')
+    for password in ('admin', 'p' * 11, 'p' * 12, '\u5bc6'):
+        stored = seedcfg.kcpassword(password)
+        plain = bytes(byte ^ seedcfg.KCPASSWORD_KEY[at % 11] for at, byte in enumerate(stored))
+        expect(len(stored) % 12 == 0 and plain.split(b'\0')[0].decode() == password, 'the password for logging in does not read back')
+    for region, info in seedcfg.REGIONS.items():
+        languages, locale, zone = seedcfg.localization(region)
+        expect(languages[0].startswith(info['language']) and locale == region and (region == 'zh_CN') == (languages[0] == 'zh-Hans-CN'), f'{region}: {languages}')
+    # The default is what the pack's own seed holds, unless that is one from before the seeds had a language.
+    new = b'..zh-Hans-CN..'
+    expect(seedcfg.apply(new, 'same', {}) == (new, 'same') and seedcfg.apply(new, 'same', dict(user='admin', password='admin', region='zh_CN')) == (new, 'same'),
+           'the default settings changed the seed')
+    kept, seedcfg.seed.unpack = seedcfg.seed.unpack, lambda *_: (_ for _ in ()).throw(KeyboardInterrupt)
+    try:
+        for blob, change in ((b'..', {}), (new, dict(user='tester')), (new, dict(password='x')), (new, dict(region='ja_JP'))):
+            refused(lambda: seedcfg.apply(blob, '', change), f'{change} left the seed as it was', KeyboardInterrupt)
+    finally:
+        seedcfg.seed.unpack = kept
+    print('PASS: names and passwords, property lists, the stored password; the default settings leave the seed alone')
+
+
 def networks():
     """A network with the internet behind it, one that shows its own sign-in page first, and one with nothing."""
     class Answer(http.server.BaseHTTPRequestHandler):
@@ -852,8 +944,10 @@ def main():
         releases(folder)
         tablets()
         pages()
+        accounts()
         panels(folder)
         partitions(folder)
+        given_back(folder)
         (folder / 'variants').mkdir()
         variants(folder / 'variants')
         volumes(folder)

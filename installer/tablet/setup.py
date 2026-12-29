@@ -310,9 +310,11 @@ class Installer:
             items.append(dict(id='online', kind='main', title='检查更新', text='联网看看有没有新版本，有就下载并更新。你的文件、软件和设置都保留。'))
         if present.android and (storage.macos or present.macos):
             items.append(dict(id='android', kind='danger', title='恢复安卓', text='删除 macOS 和它的全部文件，把空间都还给安卓。安卓也会像新的一样重新开始。'))
+        elif storage.macos:
+            items.append(dict(id='android', kind='danger', title='把空间还给安卓', text='删除 macOS 和它的全部文件。这里没有安卓的启动镜像，接着要用电脑刷小米的官方线刷包。'))
         items.append(dict(id='power', title='重新启动或关机', text='什么都不改。'))
         text = text if lacks else 'macOS 和安卓都在这台平板上。' if installed and present.android else 'macOS 已经装在这台平板上。' if installed else \
-            '平板的存储会分成两份，安卓和 macOS 各用一份，每次开机都可以选进哪个。'
+            '平板的存储可以分成两份，安卓和 macOS 各用一份，每次开机都可以选进哪个；也可以只装 macOS。'
         note = f'安装程序 {pack.version if pack else present.about.get("version", "")}  ·  {tablet.model}' + ('（社区适配）' if tablet.model.community and not lacks else '')
         choice = self.ui.choose('没有适合这台平板的版本' if lacks else '你想做什么？', text, items, note=note)
         {'update': self.update, 'continue': self.go_on, 'install': self.install, 'online': self.newer, 'android': self.android, 'power': self.power}[choice]()
@@ -365,7 +367,7 @@ class Installer:
                 break
         error = ''
         while True:
-            password = self.ui.ask('type', title='密码', text=error or '为管理员账户设置密码。', button='下一步', least=1, value='', mask=True, back=True)['text']
+            password = self.ui.ask('type', title='密码', text=error or '自动登录会把它以容易还原的形式存在平板上，不要用别处也在用的密码。', button='下一步', least=1, value='', mask=True, back=True)['text']
             confirm = self.ui.ask('type', title='确认密码', text='再输入一遍密码。', button='下一步', least=1, value='', mask=True, back=True)['text']
             if password != confirm:
                 error = '两次输入的密码不一样，请重新输入。'
@@ -481,7 +483,7 @@ class Installer:
         while battery and battery[0] < 30 and not battery[1]:
             self.ui.choose('电量不够', f'现在只有 {battery[0]}%。接上充电器再继续。', [dict(id='ok', kind='main', title='接好了')], back=True)
             battery = tablet.battery()
-        if android and not tablet.present.android:
+        if android and tablet.storage.userdata and not tablet.present.android:
             answer = self.ui.choose('启动分区里没有安卓', '以后开机就不能选安卓，也不能从这里恢复安卓。想留着安卓的话，先用小米的官方线刷包把平板刷回去，再来安装。',
                                     [dict(id='go', kind='danger', title='只装 macOS'), dict(id='no', kind='main', title='先不装')], back=True)
             if answer == 'no':
@@ -523,31 +525,30 @@ class Installer:
     def install(self):
         tablet, storage = self.tablet, self.tablet.storage
         self.fitting()
-        self.ready(android=storage.userdata is not None)
-        # Without its boot image or its partition there is no Android to keep: Xiaomi's own fastboot package brings both back.
-        has_android = tablet.present.android is not None and storage.userdata is not None
+        self.ready()
         room = storage.room
         least_macos = -(-(self.pack.system['image_bytes'] + system.RESERVE) // GIB) + 1 + LEAST_MACOS
         need(room >= least_macos, 'the storage is too small')
-        if has_android:
+        android_gib = 0      # without its boot image there is no Android to keep
+        if tablet.present.android:
             answer = self.ui.ask('share', title='给安卓留多少空间？',
-                                 text='拖动滑块，或者点下面的按钮。剩下的全部给 macOS。0–16 GB 之间会磁吸到 0 GB 或 16 GB。',
+                                 text='拖动滑块或点下面的按钮，剩下的都给 macOS。安卓可以是 0，否则至少 16 GB。',
                                  button='下一步', total=room, least=0, most=room - least_macos, value=disk.LEAST_ANDROID,
                                  android_least=disk.LEAST_ANDROID, back=True,
                                  note='选 0 GB 只装 macOS（单系统），不给安卓留空间，开机也不再出现安卓入口。macOS 系统本身占 18 GB 左右，其余放你的文件。以后想改这个比例，只能重新安装。')
             android_gib = answer['value']
-        else:
-            android_gib = 0
         settings = self.settings()
         self.network()
         if android_gib == 0:
             space = f'只安装 macOS（单系统），全部 {room} GB 给 macOS，不给安卓留空间。'
-            lost = '平板上的全部数据（安卓、原来的 macOS 和两个系统的启动入口）'
+            lost = '安卓的启动部分和平板上的全部数据'
         else:
             space = f'安卓 {android_gib} GB，macOS {room - android_gib} GB。'
             lost = '安卓里的全部数据' if not tablet.mounted_macos() and not tablet.macos_in_userdata() else '安卓和现在这个 macOS 里的全部数据'
-        region_title = seedcfg.REGIONS[settings['region']]['title']
-        self.ui.choose('最后确认', f'{space}\n管理员账户 {settings["user"]}，语言和地区 {region_title}。\n{lost}都会清空，照片、文件和软件都找不回来。',
+        self.rehearse(settings, (room - android_gib) * GIB)
+        region = seedcfg.REGIONS[settings['region']]['title']
+        self.ui.choose('最后确认', f'{space}\n管理员账户 {settings["user"]}，语言和地区 {region}。\n{lost}都会清空，照片、文件和软件都找不回来。'
+                       + ('' if android_gib else '\n以后想用回安卓，要用电脑刷小米的官方线刷包。'),
                        [dict(id='go', kind='danger', title='清空并安装', text='下载约 14 GB，时间主要看网速。')], back=True)
         self.do_install(android_gib, settings)
 
@@ -561,7 +562,14 @@ class Installer:
         else:
             settings = self.settings()
             self.network()
+            self.rehearse(settings, self.tablet.storage.macos.bytes)
             self.do_install(None, settings)
+
+    def rehearse(self, settings, most):
+        """Write the account into a data volume in memory, as it is done again after the download: what cannot work must end before anything is lost."""
+        self.ui.show('list', title='正在准备账户…', text='', items=[])
+        blob, _, identity = seed.for_size(self.pack.seeds, system.largest_seed(most, self.pack.system['image_bytes']))
+        seedcfg.apply(blob, identity, settings)
 
     def own_data(self):
         """The seed and the number of the macOS in the boot partition, if the data on the storage are that macOS's."""
@@ -606,11 +614,10 @@ class Installer:
         number = self.number()
         work.next()
         if android is not None:
-            if tablet.storage.userdata is not None:
-                writable(tablet.disk, True)
-                tablet.changed.add('storage')
-                tablet.storage.apply(tablet.storage.shared(android))
-                tablet.open_storage()
+            writable(tablet.disk, True)
+            tablet.changed.add('storage')
+            tablet.storage.apply(tablet.storage.shared(android))
+            tablet.open_storage()
             for name in ('userdata', 'metadata'):
                 if name in tablet.nodes:
                     wipe(tablet.nodes[name][0])
@@ -646,7 +653,7 @@ class Installer:
             volume = self.pack.volume(lambda start, length: self.fetch(start, length, count), folder)
         touch = self.tablet.model.touch
         installer = bootimage.environment(self.pack, INITRD.read_bytes(), touch) if INITRD.exists() else None
-        android = self.tablet.present.android if self.tablet.storage.userdata is not None else None
+        android = self.tablet.present.android if self.tablet.storage.userdata else None
         return bootimage.build(self.pack, volume, blob, number, android, installer, touch,
                                lambda done, total: work.report(total + 2 * done, 3 * total))
 
@@ -690,13 +697,18 @@ class Installer:
     # ---- giving everything back
 
     def android(self):
+        """With Android's boot image everything is as before macOS. Without it only the storage is, and the rest comes from Xiaomi's own package."""
         tablet = self.tablet
+        whole = tablet.present.android is not None
         self.ready(android=False)
-        self.ui.choose('最后确认', 'macOS 和里面的全部文件会删除，安卓里的数据也会清空。\n之后平板只有安卓，和刚买来时一样从头设置。',
-                       [dict(id='go', kind='danger', title='清空并恢复安卓')], back=True)
-        work = Work(self.ui, '正在恢复安卓', ['写回安卓的启动分区', '归还空间'], [60, 40], None, None, '不要关机，很快就好。')
-        original = start_image.android_boot(self.present_image())
-        self.write_boot(original, work)
+        self.ui.choose('最后确认', 'macOS 和里面的全部文件会删除，安卓里的数据也会清空。\n' + (
+                       '之后平板只有安卓，和刚买来时一样从头设置。' if whole else
+                       '之后平板上两个系统都没有，要用电脑刷小米的官方线刷包才能进安卓。请先把线刷包下载好，线刷脚本选不重新上锁的那个。'),
+                       [dict(id='go', kind='danger', title='清空并恢复安卓' if whole else '清空并把空间还给安卓')], back=True)
+        work = Work(self.ui, '正在恢复安卓', ['写回安卓的启动分区', '归还空间'][not whole:], [60, 40][not whole:], None, None, '不要关机，很快就好。')
+        if whole:
+            image = self.present_image()      # Android's own where an installation stopped before its last step
+            self.write_boot(start_image.android_boot(image) if tablet.present.parts else image, work)
         work.next()
         writable(tablet.disk, True)
         tablet.changed.add('storage')
@@ -706,6 +718,9 @@ class Installer:
         wipe(tablet.nodes['userdata'][0])
         wipe(tablet.nodes['metadata'][0])
         work.report(1, 1, force=True)
+        if not whole:
+            self.message('空间还给安卓了', '点下面的按钮进入 Fastboot，再用电脑刷小米的官方线刷包。', '进入 Fastboot')
+            restart('bootloader')
         self.message('安卓恢复好了', '点下面的按钮重新启动。第一次开机要多等一会儿。', '重新启动')
         restart()
 

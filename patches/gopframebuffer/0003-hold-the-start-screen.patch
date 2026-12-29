@@ -8,7 +8,6 @@ A frame is looked at once the GPU has drawn it. 0.1.16 looked when the frame cam
 0.1.17 showed the desktop for 8 s without its picture: a window and the Dock covered a little more than half of the black (2026-12-29). After
 the Dock's start a frame with a quarter of it black is therefore held too, unless the login page was as black.
 diff --git a/NativeLegacyDisplay.cpp b/NativeLegacyDisplay.cpp
-index 160e761..085bd06 100644
 --- a/NativeLegacyDisplay.cpp
 +++ b/NativeLegacyDisplay.cpp
 @@ -41,6 +41,11 @@ extern "C" void native_legacy_client_observed(IOReturn,IOUserClient *);

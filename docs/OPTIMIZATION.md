@@ -58,7 +58,10 @@
 
 ### P1　确认 Wi-Fi 等待语义
 
-[LiuqinWifiPlatform.cpp](../drivers/LiuqinWifi/LiuqinWifiPlatform.cpp#L590) 的 `sleep()` 中 `waitWorker(part)` 可在事件到达时提前返回，但外层循环仍按整片 `ms -= part` 扣减。需先追踪该平台回调的全部调用方：若调用方要求最短延时，改为按单调时钟计算剩余时间；若允许事件提前结束等待，则明确保留原语义并覆盖连续中断、无中断、超时三类单测。
+- **已确认并修复，主机模拟通过，待真机验证**。
+- 固定版本 Ath12kWifi（`aa9a1b0`）的 `lx_idle` 允许事件提前结束等待，让 `lx_pump()` 处理工作。`lx_delay_ms` 自行保证最短延时，微秒延时已有 `nowNs` 和 `IODelay`。
+- [平台回调](../drivers/LiuqinWifi/LiuqinWifiPlatform.cpp#L590)在收到首个 MSI 后可被 MSI、TX 或控制事件唤醒，随即调用 `poll()` 并返回。无事件时按单调时钟补足剩余时间，每片最多 100 ms。首个 MSI 前仍用 `IOSleep`。
+- [主机测试](../scripts/check-wifi-sleep.py)覆盖连续中断、首片第 3 ms 唤醒、后续无事件等待、超时、无信号提前返回和等待登记前后的竞态。
 
 ---
 

@@ -47,11 +47,10 @@ bool makeHeap(Device *d) {
 // COUNT slots in a row. They stay together, for the next one who wants as many.
 static uint32_t reserve(Device *d, uint32_t count) {
     Heap &heap = state(d).heap;
-    while (!heap.freed.empty() && state(d).jobs.done(heap.freed.front().first)) {
-        const uint32_t slot = heap.freed.front().second;
+    drainCompleted(state(d).jobs, heap.freed, [](const auto &entry) { return entry.first; }, [&](const auto &entry) {
+        const uint32_t slot = entry.second;
         heap.free[heap.counts[slot]].push_back(slot);
-        heap.freed.pop_front();
-    }
+    });
     if (std::vector<uint32_t> &free = heap.free[count]; !free.empty()) {
         const uint32_t slot = free.back();
         free.pop_back();

@@ -8,6 +8,7 @@
 #include <vector>
 
 #include "adreno.h"
+#include "completion.h"
 #include "tu_device.h"
 #include "tu_knl_darwin.h"
 #include "util/vma.h"
@@ -21,22 +22,14 @@ struct Queue : tu_darwin_queue {
 
 // The jobs the GPU has not finished, oldest first. The kernel keeps whole allocations until the jobs that use them are done; this tells
 // when a part of one, a range of a shared block or a slot of the heap, can be used again.
-class Jobs {
+class Jobs : public JobFifo<Queue> {
 public:
-    uint64_t newest() const { return added.load(std::memory_order_acquire); }
-    bool done(uint64_t job);
-    void add(Queue *, uint64_t value);
-
+    uint64_t completedThrough();
     Queue *open(tu_device *);
     void close(Queue *);                               // for good once its last job is done
 
 private:
-    struct Job { Queue *queue; uint64_t value; };
     static void drop(Queue *);
-
-    std::mutex mutex;                                  // also guards Turnip's list of queues
-    std::deque<Job> unfinished;
-    std::atomic<uint64_t> added = 0;
 };
 
 // Memory cut into ranges, for requests too small to have their own.

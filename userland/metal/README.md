@@ -45,7 +45,7 @@ python3 scripts/build-turnip-metal.py WORK
 
 ## Tests
 
-- `scripts/check-metal-driver.py`: waits between encoders, the end of command buffers, events, the first use and retry of the private texture transfer queue, pipeline variants, the conformance program's own parts.
+- `scripts/check-metal-driver.py`: submission packing, FIFO reclamation, event-split batch reuse, waits between encoders, the end of command buffers, events, the first use and retry of the private texture transfer queue, pipeline variants, the conformance program's own parts.
 - `tests/backend/run.py` (`METAL_MESA_SOURCE`, a Mesa checkout, and `OUT`): the backend against a kernel in memory, and the turning shader, whose every pixel is compared in the three frame formats.
 - `tests/compiler/check_libraries.py`, on the Mac that built the driver: compiles every function of Metal libraries for the tablet's GPU. Of the 25,570 vertex, fragment and compute functions in macOS 27.3's libraries (`26C5035r`) 21,423 compile, all 33 of SkyLight's among them. The rest want tiles, ray tracing, instructions of newer Apple GPUs, or something the compiler service puts in before. For the libraries of macOS 26.5 the Adreno 830 gives the same answers but for 16 functions that build ray tracing structures. One function (`MIBox_Transpose` of MPSImage) fails Mesa's own check of its registers, on both GPUs.
 - `tests/function_stage.cpp` runs in the Metal driver checks. Pipelines on the same device using the very same function variant can share its loaded shader and constant samplers until the last pipeline releases them. Failed loads can be retried.
@@ -56,3 +56,17 @@ python3 scripts/build-turnip-metal.py WORK
 ## Licences
 
 BSD-2-Clause-Patent (`LICENSE`), except the Mesa patches and the files marked MIT, which have Mesa's licence. Three of the patches name their sources: `0006` from [lenzhang/UniXNU-xiaomipad8pro](https://github.com/lenzhang/UniXNU-xiaomipad8pro) (Leo Zhang), `0007` and `0010` from [Droid-VM/UniXNU](https://github.com/Droid-VM/UniXNU) (HuJK), and `0007` also from [Thxsry/unixnu-elden](https://github.com/Thxsry/unixnu-elden). The compiler contains the bitcode reader of LLVM 21.1.8 (Apache-2.0 WITH LLVM-exception), unchanged.
+
+## Submission and reclamation
+
+Each backend submission packs up to four surfaces, four waits, four signals and four command pointers inline.
+Each larger array reserves its own input count once. The spans live through the synchronous Turnip call,
+including all stream splits. A refusal still records any accepted prefix for reclamation.
+
+Heap slots and shared ranges are reusable through the last contiguous completed job across **all** queues.
+A drain takes one snapshot and can refresh once after making progress. A closed queue stays alive until
+its final outstanding job leaves that FIFO. Device loss still drains the FIFO.
+
+Within one outer Metal submission, event boundaries reuse the four input vectors. Retirement takes ownership
+of finished work even on refusal. The portable tests cover these paths with host substitutes for the GPU and
+Metal objects. Device performance and the macOS driver build remain unverified for this change.

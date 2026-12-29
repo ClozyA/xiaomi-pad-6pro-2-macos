@@ -12,6 +12,9 @@ from pathlib import Path
 
 TESTS = Path(__file__).resolve().parents[1] / 'userland/metal/tests'
 PROGRAMS = {
+    'submission': ['submission.cpp'],
+    'completion': ['completion.cpp'],
+    'submission batch': ['submission_batch.cpp'],
     'surface usage': ['surface_usage.cpp'],
     'hazards': ['hazards.cpp'],
     'retirement': ['retirement.cpp'],
@@ -37,7 +40,8 @@ with tempfile.TemporaryDirectory(prefix='liuqin-metal-') as directory:
         program = Path(directory) / name.replace(' ', '-')
         options = ['-Dalarm(seconds)=((void)0)'] if os.name == 'nt' and name in ('retirement', 'notifications') else flags
         built = subprocess.run([os.environ.get('CXX', 'c++'), '-std=c++20', '-Wall', '-Wextra', '-Werror', '-pthread',
-                                *options, *(str(TESTS / source) for source in sources), '-o', str(program)], capture_output=True, text=True)
+                                *options, '-I', str(TESTS.parents[2] / 'drivers/LiuqinGpu/core'),
+                                *(str(TESTS / source) for source in sources), '-o', str(program)], capture_output=True, text=True)
         ran = built if built.returncode else subprocess.run([str(program)], capture_output=True, text=True, timeout=60 if os.name == "nt" else 120)
         return name, ran
 

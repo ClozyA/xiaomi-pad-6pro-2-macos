@@ -24,6 +24,7 @@ extern "C" {
 #include "NvtProtocol.h"
 #include "NvtTouchCore.h"
 #include "TouchBoard.h"
+#include "TouchCharger.h"
 #include "TouchLid.h"
 #include "TouchReload.h"
 #include "TouchTrace.h"
@@ -655,6 +656,8 @@ extern "C" int armcpu_spi_attach(uint32_t, bool, void (*)(void *), void *, uint3
 extern "C" int armcpu_spi_share(uint32_t, void (*)(void *), void *) __attribute__((weak_import));
 extern "C" {volatile uint32_t native_touch_irq_stats[4];}   // [0] 0 not armed, 1 armed, 2 attach failed, [1] interrupts, [2] spurious, [3] attach status
 static volatile uint32_t gTouchIrqEvents;
+static volatile uint32_t gTouchIrqFrameEvents;
+static volatile int32_t gTouchChargerWanted = TouchChargerUnknown;
 static volatile uint32_t *gTouchPin;
 static struct {
     IOLock *lock;
@@ -742,14 +745,27 @@ static void touchIrq(void *) {
     gTouchPin[0xc / 4] = 0;
     if (pathTrace.lock) __atomic_store_n(&lastTouchIrq, mach_absolute_time(), __ATOMIC_RELEASE);
     native_touch_irq_stats[1] = native_touch_irq_stats[1] + 1;
+    __atomic_fetch_add(&gTouchIrqFrameEvents, 1, __ATOMIC_RELEASE);
     __atomic_fetch_add(&gTouchIrqEvents, 1, __ATOMIC_RELEASE);
     thread_wakeup((event_t)&gTouchIrqEvents);
 }
 // ButtonProbe.cpp: the cover was opened or closed. Beneath it the thread may sleep without a frame to wake it.
 extern "C" void liuqin_touch_lid_changed(void) {
+    __atomic_fetch_add(&gTouchIrqFrameEvents, 1, __ATOMIC_RELEASE);
     __atomic_fetch_add(&gTouchIrqEvents, 1, __ATOMIC_RELEASE);
     thread_wakeup((event_t)&gTouchIrqEvents);
 }
+// ShengBattery.cpp: USB/AC external power changed. Wakes touchThread to toggle NT36532 charger noise-immunity mode (0x53/0x51).
+extern "C" void liuqin_touch_charger_changed(int online) {
+    const int32_t next = online ? TouchChargerOn : TouchChargerOff;
+    if (__atomic_exchange_n(&gTouchChargerWanted, next, __ATOMIC_ACQ_REL) != next) {
+        __atomic_fetch_add(&gTouchIrqEvents, 1, __ATOMIC_RELEASE);
+        thread_wakeup((event_t)&gTouchIrqEvents);
+    }
+}
+// Charger noise-immunity mode telemetry (TouchCharger.h): [0] applied (-1 unknown, 0 battery, 1 charger), [1] changes,
+// [2] failures, [3] last nvt_set_charger_mode return code. Exported in kern.unixnu_disp_diag.
+extern "C" {volatile int32_t native_touch_charger_diag[4] = {TouchChargerUnknown, 0, 0, 0};}
 // The firmware loaded again (TouchReload.h): [0] after the lid, [1] after the controller's reset, [2] its watchdog, [3] frames without a finger;
 // [4] the last result; [5] the first four bytes of the last frame before it. kern.unixnu_disp_diag has them.
 extern "C" {volatile uint32_t native_touch_wake_diag[6];}
@@ -938,7 +954,25 @@ static void touchThread(void *, wait_result_t) {
         armSpiEngineIrq(*s);
         IOLog("liuqin touch: ready fw=%s ver=0x%02x pid=0x%04x %ux%u abs=%ux%u bit16=%u irq=%u\n",
               chosenFw, info.fw_ver, info.pid, info.x_num, info.y_num, absXMax, absYMax, is16Bit ? 1u : 0u, irqArmed ? 1u : 0u);
-        uint32_t seen = gTouchIrqEvents;
+        unsigned chargerModeEnabled = 1;
+        PE_parse_boot_argn("touch-charger", &chargerModeEnabled, sizeof chargerModeEnabled);
+        struct touch_charger charger = TOUCH_CHARGER_INIT;
+        const auto syncCharger = [&]() {
+            const int32_t wanted = __atomic_load_n(&gTouchChargerWanted, __ATOMIC_ACQUIRE);
+            if (wanted >= 0) touch_charger_update(&charger, wanted);
+            if (!touch_charger_needs_sync(&charger, chargerModeEnabled != 0)) return;
+            const bool on = charger.wanted == TouchChargerOn;
+            const int rc = nvt_set_charger_mode(&s->chip, on ? 1 : 0);
+            touch_charger_record(&charger, rc);
+            native_touch_charger_diag[0] = charger.applied;
+            native_touch_charger_diag[1] = static_cast<int32_t>(charger.changes);
+            native_touch_charger_diag[2] = static_cast<int32_t>(charger.failures);
+            native_touch_charger_diag[3] = charger.last_rc;
+            IOLog("liuqin touch: charger mode %s (cmd=0x%02x, rc=%d)\n", on ? "on" : "off", on ? 0x53u : 0x51u, rc);
+        };
+        syncCharger();
+        uint32_t seen = __atomic_load_n(&gTouchIrqEvents, __ATOMIC_ACQUIRE);
+        uint32_t seenFrame = __atomic_load_n(&gTouchIrqFrameEvents, __ATOMIC_ACQUIRE);
         unsigned prevCount = 0;
         uint64_t liftGuardTicks = 0;
         nanoseconds_to_absolutetime(50000000ull, &liftGuardTicks);   // 50 ms safety poll while fingers are down
@@ -961,6 +995,11 @@ static void touchThread(void *, wait_result_t) {
                 IOSleep(200);
             }
             gSpiWait.armed = sleeps;
+            if (!rc) {
+                touch_charger_invalidate(&charger);
+                native_touch_charger_diag[0] = charger.applied;
+                syncCharger();
+            }
             native_touch_wake_diag[why - 1] = native_touch_wake_diag[why - 1] + 1;
             native_touch_wake_diag[4] = (uint32_t)rc;
             native_touch_wake_diag[5] = (uint32_t)pkt[0] << 24 | (uint32_t)pkt[1] << 16 | (uint32_t)pkt[2] << 8 | pkt[3];
@@ -976,10 +1015,14 @@ static void touchThread(void *, wait_result_t) {
             if (irqArmed) {
                 if (prevCount > 0) assert_wait_deadline((event_t)&gTouchIrqEvents, THREAD_UNINT, mach_absolute_time() + liftGuardTicks);
                 else assert_wait((event_t)&gTouchIrqEvents, THREAD_UNINT);
-                if (gTouchIrqEvents != seen) clear_wait(current_thread(), THREAD_AWAKENED);
+                if (__atomic_load_n(&gTouchIrqEvents, __ATOMIC_ACQUIRE) != seen) clear_wait(current_thread(), THREAD_AWAKENED);
                 else thread_block(THREAD_CONTINUE_NULL);
-                seen = gTouchIrqEvents;
+                seen = __atomic_load_n(&gTouchIrqEvents, __ATOMIC_ACQUIRE);
             }
+            syncCharger();
+            const uint32_t curFrame = __atomic_load_n(&gTouchIrqFrameEvents, __ATOMIC_ACQUIRE);
+            if (irqArmed && prevCount == 0 && curFrame == seenFrame) continue;
+            seenFrame = curFrame;
             native_touch_cost[0] = native_touch_cost[0] + 1;
             native_touch_loop_step = 1;
 #if defined(XNU_TARGET_OS_OSX) && XNU_TARGET_OS_OSX

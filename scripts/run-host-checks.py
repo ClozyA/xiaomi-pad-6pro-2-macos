@@ -16,7 +16,7 @@ SCRIPTS = ROOT / "scripts"
 # sanitizer flags or Clang, which the Windows MinGW toolchain cannot supply.
 PORTABLE = {
     "Python": ("bootlog-period", "build-args", "input-boost", "installer-recovery", "installer-verify", "low-memory", "tm512"),
-    "CC": ("gpu-hfi", "gpu-levels", "sched-topology", "status", "wifi-scan"),
+    "CC": ("gpu-hfi", "gpu-levels", "sched-topology", "status", "touch-charger", "wifi-scan"),
     "CXX": ("backlight-curve", "gpu-feedback", "gpu-watchdog", "metal-driver", "screen-off-policy", "telemetry-sync", "wifi-sleep"),
     "CC + CXX": ("heat-limit", "l3-sleep-power", "power-mode"),
 }

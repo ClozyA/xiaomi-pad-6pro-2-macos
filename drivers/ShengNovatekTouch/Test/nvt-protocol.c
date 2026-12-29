@@ -133,6 +133,11 @@ int main(int argc,char **argv){
         cmd_busy_polls=2;assert(!nvt_set_custom_cmd(&chip,0x01,0x0102));assert(mem[ev+0x51]==0x01&&mem[ev+0x53]==0x02&&mem[ev+0x54]==0x01);
         cmd_busy_polls=9;assert(nvt_set_custom_cmd(&chip,0x04,1)==NVT_ERR_TIMEOUT);cmd_busy_polls=0;
         assert(!nvt_set_doze_delay(&chip,120));assert(mem[0x113718]==120&&mem[0x113719]==0);
+        mem[ev+0x50]=0xff;mem[ev+0x51]=0xff;
+        assert(!nvt_set_charger_mode(&chip,1));assert(mem[ev+0x50]==0x53&&mem[ev+0x51]==0x00);
+        mem[ev+0x50]=0xff;mem[ev+0x51]=0xff;
+        assert(!nvt_set_charger_mode(&chip,0));assert(mem[ev+0x50]==0x51&&mem[ev+0x51]==0x00);
+        assert(nvt_set_charger_mode(NULL,1)==NVT_ERR_PARAM);
         unsigned d0=delays;cmd_busy_polls=0;seq_log_n=0;assert(!nvt_start_scanning(&chip,&info));
         assert(seq_log_n==4&&seq_log[0]==0x04&&seq_log[1]==0x19&&seq_log[2]==0x113718&&seq_log[3]==0x01&&delays>d0);
         uint8_t f[NVT_THP_FRAME_LEN]={0};uint8_t *h=f+NVT_THP_HEADER_LEN;

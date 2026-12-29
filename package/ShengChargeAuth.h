@@ -5,18 +5,26 @@
 
 /* Xiaomi's fast charging of liuqin (Pad 6 Pro, "MiPPS") over the battery manager of the audio DSP (PMIC GLINK).
  *
- * The firmware holds the PD and PPS contracts, the charge pumps and every limit of voltage, current and temperature, and nothing here
- * writes one of them. It keeps to ordinary power (about 15 to 18 W) until this side has done what Xiaomi's system does: shown both fuel
- * gauges and the adapter to be Xiaomi's by a challenge, and set "PD verified". That permission is given here only while the connector's
- * temperature reaches the firmware as well (which protects the connector by it but cannot measure it), the battery is not hot and the
- * system is awake; it is taken back when one of these ends. The firmware looks at the permission only when a fast charge begins: one that
- * runs goes on without it (seen on the tablet: 3.4 A for 90 s and more). So a fast charge is stopped as well, by suspending the input for
- * a second ("input suspend", as Xiaomi's kernel has it), after which the firmware begins anew and finds no permission. The charge pumps'
- * current tells whether that worked. If it did not after three times, the input stays suspended until the reason has gone.
+ * The firmware holds the PD and PPS contracts, the charge pumps and every limit of voltage, current and temperature. This side only lowers
+ * its limit of the current, by the steps Xiaomi's system uses for that. The firmware keeps to ordinary power (about 15 to 18 W) until this
+ * side has done what Xiaomi's system does: shown both fuel gauges and the adapter to be Xiaomi's by a challenge, and set "PD verified".
+ * That permission is given here only while the connector's temperature reaches the firmware as well (which protects the connector by it but
+ * cannot measure it), the battery is not hot and the system is awake; it is taken back when one of these ends.
+ *
+ * Taking it back does not end a fast charge. In the firmware (the audio DSP's image, icm_scp_inov.c and icm_mcp_bq_cv.c) the permission
+ * counts only for the way straight from a new connection to the charge pumps. With a PPS contract the pumps start again from ordinary charging
+ * whenever the limit of the battery's current is above 2000 mA, and it is 5400 mA without the permission. Seen on the tablet: 3.4 to 4.7 A
+ * went on, also after the input had been suspended for a second, three times. So the limit is lowered as well, by Xiaomi's thermal level
+ * (the battery's "charge control limit", 0 to 15): level 11 is 2000 mA for a PPS charger, at which the pumps stop and stay out. It holds
+ * until the permission is given again or the charger is gone, then it is 0 again. The limit comes down by 200 mA a second. Heat does
+ * not wait for that: the input is suspended for 45 s meanwhile. The pumps' current tells whether it worked; if they still run a minute later,
+ * the input stays suspended for as long as it is hot. While the firmware does not take a level, nothing is permitted.
+ *
+ * On the way there, in the warmth, lower levels: Xiaomi's system does so by a table of its own for the case's temperature, which is not here.
  *
  * A fast charge can also begin and stay at its lowest current (seen on the tablet: 1.25 A into the pumps for four minutes, until the port
- * had connected anew, then 2.85 A). One that does so for 45 s, with a battery neither nearly full nor cold or hot, is begun once more in the
- * same way; after two tries in vain it is left alone until the next charger.
+ * had connected anew, then 2.85 A). One that does so for 45 s, with a battery neither nearly full nor cold or hot, is begun once
+ * more, by suspending the input for a second; after two tries in vain it is left alone until the next charger.
  *
  * Chargers of other makers: one with a programmable contract (USB PD's PPS) gets the permission too when it does not answer Xiaomi's
  * challenge, for as long as that contract stands. Xiaomi's system does not go that far; the Linux port of this tablet does. The firmware
@@ -37,14 +45,14 @@ enum {
     ChargePump1Current, ChargePump2Current, ChargePumpVoltage, ChargePumpBatteryVoltage,
     ChargePortState, ChargeVdmVersion, ChargeVdmVoltage, ChargeVdmTemperature, ChargeDiagnosticCount
 };
-/* The end of a fast charge: the input is to be suspended, is suspended, is to be given back; the pumps are to be looked at. */
+/* The end of a fast charge: the input is to be suspended, is suspended, is to be given back; the pumps are looked at. */
 enum {ChargeStopNone, ChargeStopSuspend, ChargeStopHeld, ChargeStopResume, ChargeStopCheck};
 /* Which chargers may charge fast: Xiaomi's; any with PPS, after a try at Xiaomi's challenge; the same without that try, to test PPS. */
 enum {ChargeXiaomiOnly, ChargeAnyPps, ChargePpsUntried};
 /* Why fast charging is not permitted now. */
 enum {
     ChargeNoSupply = 1, ChargeGaugesOpen = 2, ChargeAdapterOpen = 4, ChargeConnectorUnknown = 8, ChargeBatteryUnknown = 16,
-    ChargeBatteryHot = 32, ChargeConnectorHot = 64, ChargeAsleep = 128, ChargeSwitchedOff = 256
+    ChargeBatteryHot = 32, ChargeConnectorHot = 64, ChargeAsleep = 128, ChargeSwitchedOff = 256, ChargeLimitUnknown = 512
 };
 typedef struct {
     void (*random)(void *, uint32_t);
@@ -72,10 +80,15 @@ typedef struct {
     int32_t connector_tenths, battery_hundredths;
     uint64_t write_due_ms, connector_ms, battery_ms;   /* when the firmware last took a temperature; when the battery's was last read */
     uint8_t battery_hot, connector_hot, asleep;
+    /* the firmware's limit of the current, as Xiaomi's thermal level */
+    int8_t level, level_writing;  /* what the firmware holds, -1 not known */
+    uint8_t level_tries, warm_step;
+    uint64_t level_due_ms;
     /* the end of a fast charge that has lost its permission */
-    uint8_t running, stop, stop_tries;   /* a fast charge may run; ChargeStopNone and so on; how often it was stopped in vain */
-    uint32_t stops;
-    uint64_t stop_due_ms;
+    uint8_t running, stop;        /* one was permitted to this charger; ChargeStopNone and so on */
+    uint8_t cut, vain, quiet;     /* the input was suspended for it; and the pumps run still; how often in a row they were seen at rest */
+    uint32_t stops;               /* how many have ended */
+    uint64_t stop_due_ms, stop_since_ms;
     uint32_t restarts;            /* how often a fast charge was begun once more */
     uint8_t restarts_here;        /* of these in vain with this charger */
     uint64_t low_ms, restart_ms;  /* since when it stays at the lowest current, 0 it does not; the last time it was begun once more */
@@ -84,7 +97,7 @@ typedef struct {
 
 void sheng_charge_auth_init(ShengChargeAuth *, const ShengChargeCrypto *, int allow_standard);
 /* Switched on (standard: also for other makers' PPS chargers) or off while the system runs. On, everything starts anew with the next
- * observe; off, the permission is taken back first and nothing is written after that. */
+ * observe; off, the permission is taken back first, and nothing is written after that but the limit until the charger is gone. */
 void sheng_charge_auth_switch(ShengChargeAuth *, const ShengChargeCrypto *, int on, int allow_standard, uint64_t now_ms);
 /* Retire an attachment. An outstanding exchange keeps its queue slot until its
  * reply or timeout, so the reply cannot advance a replacement attachment. */
@@ -95,9 +108,11 @@ void sheng_charge_auth_observe(ShengChargeAuth *, int online, uint64_t now_ms);
 /* What the permission depends on. The connector's temperature (tenths of a degree) is also sent to the firmware. */
 void sheng_charge_auth_connector(ShengChargeAuth *, int32_t tenths);
 void sheng_charge_auth_battery(ShengChargeAuth *, int32_t hundredths, uint64_t now_ms);
-void sheng_charge_auth_sleep(ShengChargeAuth *, int asleep);
-/* Whether the firmware may charge fast, or is still being kept from it: before the system sleeps this must have ended. */
+void sheng_charge_auth_sleep(ShengChargeAuth *, int asleep, uint64_t now_ms);
+/* Whether the firmware charges fast or may do so still. */
 int sheng_charge_auth_active(const ShengChargeAuth *);
+/* Whether the firmware ends it without this side: the permission is taken back and the limit lowered. Before the system sleeps. */
+int sheng_charge_auth_may_sleep(const ShengChargeAuth *);
 /* What the firmware reads back as "PD verified", as part of a refresh. */
 void sheng_charge_auth_readback(ShengChargeAuth *, int32_t value);
 /* All requests share the battery manager's serialized GLINK queue. A due change of the permission and a new connector temperature go

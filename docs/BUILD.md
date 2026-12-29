@@ -51,6 +51,20 @@ Linux、触屏界面和选择页取自以前的镜像，安装程序自己的 Py
 
 在 Linux 上从头做时，它下载 `installer/inputs.toml` 里固定的文件并核对 SHA-256：Linux 内核、设备树和固件来自 [小米平板 6 Pro 的 Ubuntu 项目](https://github.com/yzddmr6/xiaomipad-6pro-mainline)的 `installer.img`，Python、OpenSSL 和 Wi‑Fi 工具来自 Ubuntu，界面用 LVGL。得到 `installer.img` 和 `installer.json`，两个文件一起放进 Release，平板上的“检查更新”找的就是它们。Release 的标签就是版本号，正文写更新了什么：MiPadTools 按标签判断有没有新版本，把正文当更新说明显示。`--changes "一两句话"` 写进 `installer.json`，显示在更新页上。
 
+### 版本号
+
+三个数字，`大版本.推送版本.刷写测试版本`：
+
+| 数字 | 什么时候变 |
+| --- | --- |
+| 第一个，大版本 | 只在项目作者说的时候 |
+| 第二个，推送版本 | 推送并发布以后，下一轮开发加一，第三个数字回到 0 |
+| 第三个，刷写测试版本 | 每做一个刷到平板上试的镜像加一 |
+
+决定发布时，不另外编号：Release 的标签就是通过测试的那个镜像的版本号。比如 0.1.x 这一轮发布以后，开发从 0.2.0 开始，试 0.2.1、0.2.2……，其中哪个决定发布，就发布哪个。测试版不上传。
+
+三个数字逐个按大小比较，0.1.20 比 0.1.9 新，0.2.0 比 0.1.20 新；平板上的“检查更新”（`installer/tablet/setup.py` 的 `number_of`）和 MiPadTools（`ErhaiVersion.h`）都是这样比的，所以版本号只能是三个数字，不带字母。
+
 各部分在哪里：
 
 | 路径 | 内容 |

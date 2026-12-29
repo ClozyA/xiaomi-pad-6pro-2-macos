@@ -489,6 +489,11 @@ public:
         *handler = client;
         return kIOReturnSuccess;
     }
+    // en0 is this machine's own first interface, and a Mac says so of its en0: IOBuiltin and IOPrimaryInterface are both Yes there. Programs
+    // find the machine's network address by the second. Signing in to the Apple Account failed on 0.1.16 (2026-12-29) in the step that
+    // identifies the machine, before it asked the server (NACInit, -44006), with both at No here: the family reads "built-in" from the
+    // controller's parent, which is IOResources.
+    void markBuiltIn() { setProperty("IOBuiltin", true); setProperty("IOPrimaryInterface", true); }
     // The interface's subfamily is Wi-Fi (the wireless framework lists the Ethernet-family interfaces whose SIOCGIFTYPE answer
     // says so); the family takes it between init and the attach. Named once the network stack attached it: the framework
     // looks the service up by that property.
@@ -499,6 +504,7 @@ public:
             char name[16];
             snprintf(name, sizeof name, "%s%u", getNamePrefix(), getUnitNumber());
             setProperty("IOInterfaceName", name);
+            if (!isAwdl) markBuiltIn();   // the family decided both again when it gave the interface its number
             if (isAwdl) {
                 constexpr uint32_t kAwdlEflags =
                     kShengIfefLocalnetPrivate | kShengIfefIpv6Nd6Alt |
@@ -640,6 +646,7 @@ bool ShengEthernet::start(IOService *provider)
         interface->setProperty("IO80211VirtualInterfaceRole", "AirLink");
     } else {
         interface->setProperty("IO80211InterfaceRole", "Infrastructure");
+        static_cast<ShengWifiInterface *>(interface)->markBuiltIn();
     }
     // The daemons whose profiles allow the original Wi-Fi/P2P user clients and that open this one.
     interface->setProperty("NativeSandboxGrantProcess", "airportd,sharingd,wifivelocityd,wifip2pd,rapportd");

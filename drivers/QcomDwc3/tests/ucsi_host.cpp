@@ -248,7 +248,7 @@ int main() {
         Ppm p;
         p.buffer = 48;
         p.rejectRole = (reject != 0);
-        p.status = (1u << 19) | (3u << 16) | (1u << 21) | ((uint32_t)kUcsiPartnerDfp << 29);
+        p.status = (1u << 19) | (3u << 16) | ((uint32_t)kUcsiPartnerDfp << 29);
         QcomUcsi u;
         uint8_t out[QCOM_UCSI_MAX_MESSAGE];
         run(u, p, ucsi_start(&u, out), out);
@@ -299,6 +299,27 @@ int main() {
         assert(!u.role_asked && u.power_op_mode == kUcsiPwrOpModePd);
         run(u, p, ucsi_request_data_host(&u, out), out);
         assert(u.role_asked == 1 && ucsi_data_host(&u) == 1 && u.connection_generation == connection);
+    }
+
+    // 5d. A computer that charges by PD keeps its data role, at every try; the next connection, a charger, gives it up.
+    {
+        Ppm p;
+        p.status = (1u << 19) | (3u << 16) | (1u << 21) | ((uint32_t)kUcsiPartnerDfp << 29);
+        QcomUcsi u;
+        uint8_t out[QCOM_UCSI_MAX_MESSAGE], ind[12];
+        run(u, p, ucsi_start(&u, out), out);
+        for (int i = 0; i < 3; ++i) {
+            ucsi_data_host_again(&u);
+            assert(ucsi_data_host(&u) == 0 && ucsi_request_data_host(&u, out) == 0 && ucsi_data_host(&u) == -95);
+        }
+        assert(!u.role_asked && u.role_why == 1u << 29 && u.partner == kUcsiPartnerDfp);
+        ucsi_put32(ind, QCOM_UCSI_OWNER); ucsi_put32(ind + 4, 2); ucsi_put32(ind + 8, kUcsiOpNotify);
+        for (uint32_t status : {0u, (1u << 19) | (3u << 16) | ((uint32_t)kUcsiPartnerDfp << 29)}) {
+            p.status = status | 1u << 14; p.pending = 1u << 1;
+            run(u, p, ucsi_receive(&u, ind, 12, out), out);
+        }
+        run(u, p, ucsi_request_data_host(&u, out), out);
+        assert(u.role_asked == 1 && ucsi_data_host(&u) == 1 && u.role_why == 0);
     }
 
     // 6. Supported notification mask matches SharkyWoA bm_ucsi_supported_ntfy() bit-for-bit.

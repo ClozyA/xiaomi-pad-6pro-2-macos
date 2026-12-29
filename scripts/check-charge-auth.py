@@ -140,7 +140,7 @@ class Tablet:
 
     def __init__(self, lib, crypto, enabled=True, standard=1, **supply):
         self.lib, self.now, self.online = lib, 1000, False
-        self.supply = dict(real=8, port=31, pdo2=0x9c, svid=0x2717, genuine=True, contract_ms=0, host=1) | supply
+        self.supply = dict(real=8, port=31, pdo2=0x9c, svid=0x2717, shy=False, genuine=True, contract_ms=0, host=1) | supply
         self.gauges = [GAUGE_KEY, TABLES['gauge_keys'][1]]
         self.props, self.log, self.problems, self.challenge, self.permit = {AUTHENTIC: 0, SLAVE: 0}, [], [], None, None
         self.connector, self.battery, self.refuse, self.silent, self.host_asked, self.host_since = 300, 3000, {}, {}, 0, 0
@@ -152,10 +152,11 @@ class Tablet:
         self.lazy, self.weak, self.level = 0, False, 3900  # how many fast charges stay at the lowest current; a charger without more; mV
         self.dark, self.dark_until = 3000, 0               # "no supply" is read while suspended, and for how many ms after it; None: it is not
         self.port, self.eager = True, False                # UCSI tells of the cable; the pumps start without the permission from the first
+        self.named, self.host_given = 0, False             # the last vendor, which the firmware keeps when the cable is pulled; the data role in this connection
         lib.auth_init(*(crypto if enabled else (type(crypto[0])(), type(crypto[1])())), standard)
 
     def attach(self, on=True):
-        self.online, self.attached_ms, self.fast, self.known = on, self.now, False, False
+        self.online, self.attached_ms, self.fast, self.known, self.host_given = on, self.now, False, False, False
         self.props[PERMIT] = 1 if self.permit else 0      # the firmware keeps what was written
         self.lib.auth_reconnect(self.now)                  # UCSI: another connection
         self.lib.auth_observe(int(on), self.now)
@@ -229,7 +230,7 @@ class Tablet:
                 return frame
             if VDM < prop <= VDM + 7:
                 command = prop - VDM
-                if self.supply['host'] == 0 or self.supply['svid'] != 0x2717:
+                if self.supply['host'] == 0 or self.supply['svid'] != 0x2717 or (self.supply['shy'] and not self.host_given):
                     return scalar()       # no answer from this adapter: the state stays
                 if command == 4:
                     self.seed = SEEDS.index(words(frame[16:32]))
@@ -249,9 +250,11 @@ class Tablet:
             digest = hmac.new(key, self.words + struct.pack('>I', 0xa661), hashlib.sha256).digest()
             return frame[:12] + struct.pack('<I', prop) + words(digest[:16])
         there = self.online and self.now - self.attached_ms >= self.supply['contract_ms']
+        if there and self.supply['svid'] and (self.host_given or not self.supply['shy']):
+            self.named = self.supply['svid']
         live = {REAL_TYPE: self.supply['real'] if there else 0, PORT: self.supply['port'] if there else 25,
                 PDO2: self.supply['pdo2'] if there else 0, PUMP: (650 if self.low or self.weak else 1400) if self.fast else 39,
-                PUMP + 1: (560 if self.low or self.weak else 1350) if self.fast else 39, FAST: int(self.fast), 30: self.level, SVID: self.supply['svid'] if there else 0, ADAPTER_ID: 0xa661}
+                PUMP + 1: (560 if self.low or self.weak else 1350) if self.fast else 39, FAST: int(self.fast), 30: self.level, SVID: self.named, ADAPTER_ID: 0xa661}
         return scalar(live[prop] if prop in live else self.props.get(prop, 0))
 
     def run(self, ms, observe=True):
@@ -281,6 +284,7 @@ class Tablet:
                     self.host_since = self.now if wants == 2 else self.host_since
                     if callable(host):      # by the try's number and how long it has been waited for
                         host = host(self.host_asked, self.now - self.host_since)
+                    self.host_given |= host == 1
                     lib.auth_host(1 if host == 1 else host if host is not None and host < 0 else 0 if host is None else -95)
                 n = lib.auth_next(self.now, out)
             if n:
@@ -401,7 +405,7 @@ def main():
         t = tablet(real=6, pdo2=0); t.attach(); t.run(20000); check(t.permit == 1, 'a fixed PD contract of a Xiaomi charger')
         # Supplies that get no permission, whatever may be charged with; and with charge-auth=2 also none that is not Xiaomi's.
         fixed = (('a dedicated charger', dict(real=2, svid=0), 0), ('a computer', dict(real=7, svid=0), 0),
-                 ('a PD charger with fixed voltages', dict(real=6, svid=0), 0), ('PPS without its offer', dict(svid=0, pdo2=0), 0),
+                 ('a PD charger with fixed voltages', dict(real=6, svid=0), 1), ('one that keeps its data role', dict(real=6, svid=0, host=0), 2), ('PPS without its offer', dict(svid=0, pdo2=0), 0),
                  ('a counterfeit with fixed voltages', dict(real=6, genuine=False), 3))
         others = (('a PPS charger', dict(svid=0), 1), ('a PPS charger that keeps its data role', dict(svid=0, host=0), 1),
                   ('a counterfeit', dict(genuine=False), 3), ('no data role', dict(host=0), 3))
@@ -430,6 +434,30 @@ def main():
         # A Xiaomi charger that shows its vendor only once the tablet is the data host.
         t = tablet(svid=0); t.attach(); t.run(20000); t.supply['svid'] = 0x2717; t.run(15000)
         check(t.permit == 1 and 1 in t.writes(VDM + 6), 'a vendor that shows late')
+        # The 67 W charger as on the tablet (0.2.5): fixed voltages and no vendor until the tablet is the data host, whatever was there before.
+        for standard in (1, 0):
+            t = tablet(real=6, shy=True, standard=standard); t.attach(); t.run(15000)
+            check(t.permit == 1 and 1 in t.writes(VDM + 6) and lib.auth_attempts() == 1 and t.host_asked == 1, f'a charger without a vendor: {t.writes(PERMIT)}')
+            took = next(when for when, p, v in t.log if (p, v) == (PERMIT, 1)) - t.attached_ms; check(took < 11000, f'permitted after {took} ms')
+            for _ in range(3):
+                t.attach(False); t.run(3000); t.attach(); t.run(15000); check(t.permit == 1, 'and at each connection')
+        t = tablet(real=6, shy=True, host=lambda n, ms: 1 if n > 1 else -95); t.attach(); t.run(30000)
+        check(t.permit == 1 and lib.auth_attempts() == 2, 'the data role refused once')
+        t = tablet(real=6, shy=True, host=lambda n, ms: 1 if n > 2 else -95); t.attach(); t.run(60000)
+        check(not t.permit and lib.auth_attempts() == 2, 'refused twice: left alone')
+        t.attach(False); t.run(3000); t.attach(); t.run(15000); check(t.permit == 1, 'until the next connection')
+        # One that is named a little later needs no try of its own; and one that is named by the try, which failed, gets the others.
+        t = tablet(real=6, svid=0); t.attach(); t.run(6000); check(not t.host_asked, 'the vendor may still come'); t.supply['svid'] = 0x2717
+        t.run(10000); check(t.permit == 1 and lib.auth_attempts() == 1, 'and came')
+        for standard in (1, 0):
+            t = tablet(real=6, shy=True, standard=standard); t.silent = {VDM_STATE: 1}; t.attach(); t.run(30000)
+            check(t.permit == 1 and lib.auth_attempts() == 2, f'named by the try that failed: {lib.auth_attempts()}')
+        # After it, what is not Xiaomi's still reads as Xiaomi's vendor: a computer, whose data role the port's owner does not ask for, and others.
+        t = tablet(); t.attach(); t.run(20000); t.attach(False); t.run(3000); t.supply.update(real=6, svid=0, host=-95); wrote = len(t.log); t.attach(); t.run(600000)
+        check(not t.permit and t.host_asked <= 4 and not {p for _, p, _ in t.log[wrote:]} & {VDM + i for i in range(1, 8)}, 'a computer after a charger of Xiaomi\'s')
+        t = tablet(); t.attach(); t.run(20000); t.attach(False); t.run(3000); t.supply['svid'] = 0; t.attach(); t.run(45000)
+        check(t.permit == 1 and lib.auth_standard(), 'another maker\'s PPS charger after one of Xiaomi\'s')
+        t = tablet(real=6, svid=0, standard=2); t.attach(); t.run(30000); check(not t.host_asked, 'nor where only PPS counts')
         # A gauge that is not Xiaomi's.
         for which in (0, 1):
             t = tablet(svid=0x2717 * which); t.gauges[which] = bytes(32); t.attach(); t.run(60000)

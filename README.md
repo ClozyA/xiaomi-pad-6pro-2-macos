@@ -1,4 +1,6 @@
 > **TM512 分支 · 小米平板 6 Pro 12 GB / 512 GB 天马屏**
+> 0.1.8-clozya 的[定位与天气动画排查记录](docs/WEATHER.md)包含修复范围和实机复测方法。
+>
 > 开发与维护请看 [全局扫描与优化计划](docs/OPTIMIZATION.md) 和 [功耗与调度修复记录](docs/POWER-SCHED-FIXES.md)。
 >
 > 请先阅读 [天马版构建与验证说明](docs/TM512.md)。下文为上游华星版资料。上游 Release、在线更新和默认分区大小不适用于本分支。

@@ -12,6 +12,7 @@ from pathlib import Path
 
 TESTS = Path(__file__).resolve().parents[1] / 'userland/metal/tests'
 PROGRAMS = {
+    'surface usage': ['surface_usage.cpp'],
     'hazards': ['hazards.cpp'],
     'retirement': ['retirement.cpp'],
     'notifications': ['notifications.cpp'],
@@ -21,13 +22,21 @@ PROGRAMS = {
     'conformance, runner': ['conformance/host/test_runner.cpp', 'conformance/Runner.cpp'],
 }
 
+flags = ['-fsanitize=address,undefined', '-fno-sanitize-recover=all']
+if os.name == 'nt':
+    # MinGW lacks fork/poll and the sanitizer runtimes. subprocess supplies the deadlock timeout.
+    del PROGRAMS['conformance, runner']
+    print('SKIP metal conformance runner (POSIX), ASan/UBSan')
+    flags = []
+
 with tempfile.TemporaryDirectory(prefix='liuqin-metal-') as directory:
     def check(item):
         name, sources = item
         program = Path(directory) / name.replace(' ', '-')
-        built = subprocess.run([os.environ.get('CXX', 'c++'), '-std=c++20', '-Wall', '-Wextra', '-Werror', '-pthread', '-fsanitize=address,undefined',
-                                '-fno-sanitize-recover=all', *(str(TESTS / source) for source in sources), '-o', str(program)], capture_output=True, text=True)
-        ran = built if built.returncode else subprocess.run([str(program)], capture_output=True, text=True, timeout=120)
+        options = ['-Dalarm(seconds)=((void)0)'] if os.name == 'nt' and name in ('retirement', 'notifications') else flags
+        built = subprocess.run([os.environ.get('CXX', 'c++'), '-std=c++20', '-Wall', '-Wextra', '-Werror', '-pthread',
+                                *options, *(str(TESTS / source) for source in sources), '-o', str(program)], capture_output=True, text=True)
+        ran = built if built.returncode else subprocess.run([str(program)], capture_output=True, text=True, timeout=60 if os.name == "nt" else 120)
         return name, ran
 
     with ThreadPoolExecutor(os.cpu_count()) as pool:

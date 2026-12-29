@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
 #import "Texture.h"
+#include "SurfaceUsage.h"
 #import "Buffer.h"
 #import "Heap.h"
 #include "../SurfacePixels.h"
@@ -357,7 +358,7 @@ TextureShape shapeOf(MTLTextureDescriptor *descriptor) {
     const format::Coded *coded = format::coded(shape.pixelFormat);
     const format::Info &info = format::info(shape.pixelFormat);
     const VkFormat format = coded ? coded->format : info.format;
-    const bool drawn = format != info.format && (shape.usage & written);              // as colours, see showColorsOf:alpha:
+    const bool drawn = needsSurfaceColors(format, info.format, VK_FORMAT_UNDEFINED, shape.usage, written);
     const NSUInteger texelBytes = coded ? coded->texelBytes : info.blockBytes, texelsPerBlock = coded ? 1 : info.blockWidth;
     const bool flat = shape.type == MTLTextureType2D || (shape.type == MTLTextureType2DArray && shape.layers == 1);
     const NSUInteger rowBytes = (shape.width + texelsPerBlock - 1) / texelsPerBlock * texelBytes;
@@ -614,14 +615,21 @@ TextureShape shapeOf(MTLTextureDescriptor *descriptor) {
         logRefusal(@"a view of a texture buffer, or of levels or slices that the texture does not have");
         return nil;
     }
-    if (_codedRows && pixelFormat != _shape.pixelFormat) {                         // to which the codes are other colours
+    // A packed BGR10_XR parent has no conversion rows. Its writable sRGB view needs its own
+    // float image, just like a directly created sRGB surface. Reopen the original plane even
+    // when the parent had to copy misaligned rows. Read-only views can share packed codes.
+    const format::Coded *target = format::coded(pixelFormat);
+    const bool convertView = target && target->format == _format &&
+        needsSurfaceColors(_format, format::info(pixelFormat).format, VK_FORMAT_UNDEFINED, _shape.usage, written);
+    if (pixelFormat != _shape.pixelFormat && (_codedRows || (convertView && self.iosurface))) {
         MTLTextureDescriptor *descriptor = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:pixelFormat
                                                                                               width:_shape.width
                                                                                              height:_shape.height
                                                                                           mipmapped:NO];
+        descriptor.textureType = type;
         descriptor.usage = _shape.usage;
         descriptor.swizzle = compose(swizzle, _shape.swizzle);
-        return [[AdrenoTexture alloc] initWithSurface:_source->_memory plane:_plane descriptor:descriptor];
+        return [[AdrenoTexture alloc] initWithSurface:(_source ? _source->_memory : _memory) plane:_plane descriptor:descriptor];
     }
     TextureShape shape = _shape;
     const MTLSize size = _shape.sizeOfLevel(levels.location);

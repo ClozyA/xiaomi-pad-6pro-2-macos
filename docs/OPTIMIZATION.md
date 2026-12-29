@@ -129,7 +129,7 @@
 
 ## 本地复测
 
-在仓库根目录使用 PowerShell 7、uv 和 Python 3.13。Windows MinGW GCC/G++ 与 zstd 实测 20 项通过，跳过 12 项需要 Linux 工具链的检查和 9 项外部依赖检查。`--list` 仅校验清单并显示当前平台的选择及跳过原因。
+在仓库根目录使用 PowerShell 7、uv 和 Python 3.13。Windows MinGW GCC/G++ 与 zstd 可运行 22 项（含 Wi-Fi 扫描和 Metal 主机测试），其中 Metal 跳过 POSIX 子进程测试和 sanitizer。另跳过 11 项需要 Linux 工具链的检查和 9 项外部依赖检查。`--list` 仅校验清单并显示当前平台的选择及跳过原因。
 
 ```powershell
 $env:PYTHONUTF8 = '1'
@@ -140,7 +140,7 @@ $python = uv python find 3.13
 if ($LASTEXITCODE -ne 0) { throw '宿主回归失败' }
 ```
 
-Linux 使用同一入口。工作流在 `ubuntu-latest` 上安装 GCC、G++、Clang、Clang sanitizer 运行库与 zstd，覆盖 7 项 Python 和 25 项 C/C++ 检查。入口通过临时 `CC`、`CXX` 包装脚本补齐 ASan/UBSan，直接调用 `cc`、`c++`、`clang` 或 `clang++` 的测试程序已有 sanitizer 参数。Metal 着色器另用 `clang++` 检查语法。启动菜单与启动画面不生成预览，无需 Pillow。
+Linux 使用同一入口。工作流在 `ubuntu-latest` 上安装 GCC、G++、Clang、Clang sanitizer 运行库与 zstd，覆盖 7 项 Python 和 26 项 C/C++ 检查。入口通过临时 `CC`、`CXX` 包装脚本补齐 ASan/UBSan，直接调用 `cc`、`c++`、`clang` 或 `clang++` 的测试程序已有 sanitizer 参数。Metal 着色器另用 `clang++` 检查语法。启动菜单与启动画面不生成预览，无需 Pillow。
 
 以下名称省略 `check-` 和 `.py`，两端都跳过。
 

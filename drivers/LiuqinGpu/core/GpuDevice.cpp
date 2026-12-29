@@ -512,7 +512,8 @@ void GpuDevice::lose()
 void GpuDevice::faulted(uint64_t iova)
 {
     if(!started_)return;
-    const uint32_t owner=config_.space->ownerAt(iova);
+    uint64_t peakEnd;
+    const uint32_t owner=config_.space->ownerAt(iova,peakEnd);
     GpuHeld held(lock_);
     uint32_t mark=1;
     ++faults_;
@@ -520,8 +521,9 @@ void GpuDevice::faulted(uint64_t iova)
     if(mark!=faults_)return;                           /* the 1st, 10th, 100th, ... */
     const GpuConnection *c=connections_;
     while(c && (!owner || c->id!=owner))c=c->next;
-    char line[96];
-    snprintf(line,sizeof line,"page fault %u at %#llx: %s[%d]",faults_,static_cast<unsigned long long>(iova),c?c->name:"nobody's",c?c->pid:0);
+    char line[144];
+    snprintf(line,sizeof line,"page fault %u at %#llx: %s[%d], peak client end %#llx",faults_,
+             static_cast<unsigned long long>(iova),c?c->name:"nobody's",c?c->pid:0,static_cast<unsigned long long>(peakEnd));
     config_.services.log(line);
 }
 IOReturn GpuDevice::note(GpuConnection *c,const GpuNote &note)

@@ -65,7 +65,7 @@ public:
     void settle();
 
     bool readable(uint32_t owner,uint64_t iova,uint64_t bytes);
-    uint32_t ownerAt(uint64_t iova);
+    uint32_t ownerAt(uint64_t iova,uint64_t &peakEnd);
     uint64_t tableBytes() const {return uint64_t(space_.counters.table_pages)*GpuPageSize;}
     size_t rangeCount() const {return count_;}
     bool dead() const {return dead_;}
@@ -78,6 +78,7 @@ private:
     ArmSmmu4KPagedSpace space_{};
     GpuRange **ranges_=nullptr;                        /* by address */
     size_t count_=0,capacity_=0;
+    uint64_t peakEnd_=0;                               /* highest exclusive end ever returned by reserve(), including unbacked BOs */
     uint64_t taken_=0;                                 /* bytes of the ranges */
     uint64_t hint_=0;                                  /* nothing free in the pool below it */
     Chunk *chunks_=nullptr;

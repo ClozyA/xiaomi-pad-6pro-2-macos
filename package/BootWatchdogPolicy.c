@@ -85,7 +85,8 @@ static const char lite_jobs[] __attribute__((section("__DATA_CONST,__const"))) =
 // whenever it reads 1 (verified on both Apple silicon stock macOS and Adreno 740), leaving Weather's animated 3D sky
 // background as a flat gradient with zero clouds or particles. The kernel compares each name with proc_best_name and
 // keeps 255 bytes of the list; a name with a space (the "AirPlay Receiver" app) cannot be listed, as the boot arguments
-// are split at spaces.
+// are split at spaces. locationd also checks for a virtual device (CLPlatformInfo). Give it the physical-device
+// answer too. Whether that restores Wi-Fi positioning on 26C5035r needs a device test.
 // macOS gets no list of its own. Its launchd starts watchdogd (liuqin's starts 4 to 12) and ReportMemoryException (5 to 12) whatever
 // disabled.plist says of them, and drops them from the file when it next writes it; writing the file at every start only undid what the
 // owner had switched there, Remote Login among it. disable-watchdogd=1, disable-jobs= and enable-jobs= on the command line still write it.
@@ -95,7 +96,7 @@ char PE_builtin_boot_args[]="owner-staged-apps=1 owner-dataprotect=1 uefi-watchd
 #endif
     "sched_preemption_disable_debug_mode=0 interrupt-masked-debug-mode=0 validation_disables=0x11040"
 #if XNU_TARGET_OS_OSX
-    " boot-screen=1 timebase-hz=24000000 timebase-user=1 cs-lazy=1 keyboard-lone=1 armcpu-edge=1 boot-payload-release=1 thermal=1 thermal-ms=100 thermal-level=1 cpufreq-boost=1 board-clock=7 gpu-pool=0 acm_fastsim=1 exec-env=iconservicesagent:CI_ENABLE_MPS=0 vmm-hide=adid,fairplayd,fairplaydeviceidentityd,akd,corebrightnessd,apsd,identityservicesd,imagent,AirPlayXPCHelper,AirPlayUIAgent,sharingd,rapportd,ControlCenter,wifip2pd,Weather,WeatherWidget"
+    " boot-screen=1 timebase-hz=24000000 timebase-user=1 cs-lazy=1 keyboard-lone=1 armcpu-edge=1 boot-payload-release=1 thermal=1 thermal-ms=100 thermal-level=1 cpufreq-boost=1 board-clock=7 gpu-pool=0 acm_fastsim=1 exec-env=iconservicesagent:CI_ENABLE_MPS=0 vmm-hide=adid,fairplayd,fairplaydeviceidentityd,akd,corebrightnessd,apsd,identityservicesd,imagent,AirPlayXPCHelper,AirPlayUIAgent,sharingd,rapportd,ControlCenter,wifip2pd,Weather,WeatherWidget,locationd"
     " gpu-owned-coherent=1 gpu-bundle-system=1 offline-legacy-cpu-present=1 platform-sleep=1 gop-timed-present=1 kernel_stack_pages=2 awdl=1"
 #endif
     ;

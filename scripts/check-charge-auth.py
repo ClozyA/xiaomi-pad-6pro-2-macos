@@ -1,0 +1,343 @@
+#!/usr/bin/env python3
+"""Host checks of fast charging: package/ShengChargeAuth.c against a model of liuqin's charger firmware with Xiaomi's gauges and adapter
+(property numbers of Xiaomi's kernel source), the properties package/ShengBattmgr.c reads, and package/ConnectorTemp.h against a model of
+the PMIC's converter. What must hold: fast charging is permitted only after both gauges and the adapter answered right and while the
+connector's temperature reaches the firmware, the battery is not hot and the system is awake; and nothing sets a voltage or a current."""
+import ctypes
+import hashlib
+import hmac
+import os
+import re
+import struct
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+SHIM = r"""
+#include <stddef.h>
+#include <string.h>
+#include <stdint.h>
+static void adc_command(volatile uint32_t *channel, uint32_t word);
+#define BC_COMMAND(channel, word) adc_command(channel, word)
+#include "ConnectorTemp.h"
+#include "ShengBattmgr.h"
+#include "ShengChargeAuth.h"
+
+static uint32_t core[0x3000 / 4], cnfg[0x4000 / 4], obs[0x1000 / 4], chn[0x1000 / 4];
+static uint8_t reg[256]; static unsigned code, polls, faulty; static uint32_t foreign;
+static void adc_command(volatile uint32_t *channel, uint32_t word) {
+    const unsigned op = word >> 27, at = (word >> 4) & 0xff, bytes = (word & 7) + 1;
+    channel[BR_STATUS / 4] = 1;
+    if (op == BR_OP_EXT_READL) {
+        if (channel != obs + BR_OBS_APID_STRIDE * 5 / 4) foreign++;
+        if (at == CT_STATUS && reg[at] == 2 && !polls--) {
+            const int right = (reg[0x40] & 15) == 3 && reg[0x44] == 0x47 && (reg[0x45] & 15) == 2 && (reg[0x42] & 0x7c) == 0x18 && !(reg[0x43] & 7);
+            reg[at] = faulty ? 0x81 : 1; const unsigned v = right ? code : 0x8000; reg[0x50] = (uint8_t)v; reg[0x51] = (uint8_t)(v >> 8);
+        }
+        uint32_t v = 0; for (unsigned i = 0; i < bytes; ++i) v |= (uint32_t)reg[at + i] << (8 * i);
+        channel[BR_RDATA0 / 4] = v;
+        return;
+    }
+    if (channel != chn || at < 0x40 || at + bytes > 0x48) {foreign++; return;}
+    for (unsigned i = 0; i < bytes; ++i) reg[at + i] = (uint8_t)(channel[BR_WDATA0 / 4] >> (8 * i));
+    if (at == CT_REQUEST) reg[CT_STATUS] = 2;
+}
+/* Returns ct_read's last answer, or 100 + how often it was busy in *busy. */
+int adc_run(unsigned value, unsigned wait, int fault, int *temperature, unsigned *busy, uint32_t *others) {
+    struct ct_adc c = {{core, cnfg, 0}, obs, chn, -1};
+    int owner = -1;
+    core[(BR_APID_MAP + 4 * 5) / 4] = CT_PPID << 8; cnfg[5] = 0;
+    memset(reg, 0xa5, sizeof reg); code = value; polls = wait; faulty = (unsigned)fault; foreign = 0; *busy = 0;
+    c.apid = bc_find(&c.arbiter, 16, CT_PPID, &owner);
+    int rc = c.apid == 5 && owner == 0 ? ct_start(&c) : -1;
+    while (!rc && (rc = ct_read(&c, temperature)) == CT_BUSY && ++*busy < 100) rc = 0;
+    *others = foreign + ((reg[0x40] & 0xf0) != 0xa0) + ((reg[0x43] & 0xf8) != 0xa0) + ((reg[0x45] & 0xf0) != 0xa0) + ((reg[0x42] & 0x83) != 0x81);
+    return rc;
+}
+static ShengChargeAuth a;
+void auth_init(void (*random)(void *, uint32_t), void (*hmac)(const uint8_t *, uint32_t, const uint8_t *, uint32_t, uint8_t *)) {
+    const ShengChargeCrypto crypto = {random, hmac};
+    sheng_charge_auth_init(&a, random ? &crypto : NULL);
+}
+void auth_observe(int online, uint64_t now) {sheng_charge_auth_observe(&a, online, now);}
+void auth_reconnect(uint64_t now) {sheng_charge_auth_reconnect(&a, now);}
+void auth_connector(int32_t tenths) {sheng_charge_auth_connector(&a, tenths);}
+void auth_battery(int32_t hundredths, uint64_t now) {sheng_charge_auth_battery(&a, hundredths, now);}
+void auth_sleep(int asleep) {sheng_charge_auth_sleep(&a, asleep);}
+void auth_readback(int32_t value) {sheng_charge_auth_readback(&a, value);}
+void auth_host(int ready) {a.host_ready = ready;}
+uint32_t auth_guard(uint64_t now, uint8_t *out) {return sheng_charge_auth_guard(&a, now, out);}
+uint32_t auth_next(uint64_t now, uint8_t *out) {return sheng_charge_auth_next(&a, now, out);}
+int auth_exclusive(void) {return sheng_charge_auth_exclusive(&a);}
+int auth_receive(const uint8_t *data, uint32_t bytes, uint64_t now) {return sheng_charge_auth_receive(&a, data, bytes, now);}
+void auth_timeout(uint64_t now) {sheng_charge_auth_timeout(&a, now);}
+uint32_t auth_wait(uint64_t now) {return sheng_charge_auth_wait_ms(&a, now);}
+int auth_state(void) {return (int)a.state;}
+int auth_written(void) {return a.written;}
+uint32_t auth_blocked(void) {return a.blocked;}
+int auth_attempts(void) {return a.attempts;}
+int auth_host_wait(void) {return a.state == ChargeHostRole;}
+int auth_finished(void) {return a.state == ChargeDone || a.state == ChargeFailed;}
+int auth_failed(void) {return a.state == ChargeFailed;}
+/* The board's properties one slow refresh asks for, in order. */
+unsigned refresh_properties(uint8_t *out) {
+    ShengBattmgr b; uint8_t q[24], r[24]; unsigned n = 0;
+    sheng_battmgr_init(&b); sheng_battmgr_refresh(&b, 1);
+    while (sheng_battmgr_next(&b, q)) {
+        memcpy(r, q, 12); memcpy(r + 12, q + 16, 4); memset(r + 16, 0, 8);
+        if (q[8] == SHENG_BATTMGR_OP_BOARD_GET) out[n++] = q[16];
+        sheng_battmgr_receive(&b, r, 24);
+    }
+    return n;
+}
+"""
+FAILED = CHECKS = 0
+
+
+def check(condition, text):
+    global FAILED, CHECKS
+    CHECKS += 1
+    if not condition:
+        FAILED += 1
+        print(f'FAIL: {text}')
+
+
+SOURCE = (ROOT / 'package/ShengChargeAuth.c').read_text()
+TABLES = {name: [bytes.fromhex(x) for x in re.findall(r'"([0-9a-f]+)"', body)]
+          for name, body in re.findall(r'(\w+)\[\] = \{(.*?)\};', SOURCE, re.S) if '"' in body}
+GAUGE_KEY, SEEDS, ADAPTER_KEYS = TABLES['gauge_keys'][0], TABLES['session_seeds'], TABLES['adapter_keys']
+# Numbers of Xiaomi's kernel source for this tablet, written out here on their own.
+DIGEST, CONNECTOR, AUTHENTIC, REAL_TYPE, VDM, PORT, ADAPTER_ID, SVID, PERMIT, PDO2, VDM_STATE, SLAVE = 1, 2, 3, 6, 7, 16, 17, 18, 19, 20, 21, 139
+MAY_WRITE = {DIGEST, CONNECTOR, AUTHENTIC, SLAVE, PERMIT} | {VDM + i for i in range(1, 8)}
+
+
+def words(data):
+    return b''.join(data[i:i + 4][::-1] for i in range(0, 16, 4))
+
+
+class Tablet:
+    """The firmware with what hangs on it, and the owner's loop (ShengBattery.cpp pump)."""
+
+    def __init__(self, lib, crypto, enabled=True, **supply):
+        self.lib, self.now, self.online = lib, 1000, False
+        self.supply = dict(real=8, port=31, pdo2=0x9c, svid=0x2717, genuine=True, contract_ms=0, host=1) | supply
+        self.gauges = [GAUGE_KEY, TABLES['gauge_keys'][1]]
+        self.props, self.log, self.problems, self.challenge, self.permit = {AUTHENTIC: 0, SLAVE: 0}, [], [], None, None
+        self.connector, self.battery, self.refuse, self.silent, self.host_asked = 300, 3000, {}, {}, 0
+        self.attached_ms = self.last_battery = 0
+        lib.auth_init(*(crypto if enabled else (type(crypto[0])(), type(crypto[1])())))
+
+    def attach(self, on=True):
+        self.online, self.attached_ms = on, self.now
+        self.props[PERMIT] = 1 if self.permit else 0      # the firmware keeps what was written
+        self.lib.auth_reconnect(self.now)                  # UCSI: another connection
+        self.lib.auth_observe(int(on), self.now)
+
+    def answer(self, frame):
+        size, op = len(frame), frame[8]
+        prop = struct.unpack_from('<I', frame, 16 if size == 24 else 12)[0]
+        if self.challenge and not (prop == DIGEST and op == 0x50):
+            self.challenge = None      # any other message in between and the firmware answers the wrong challenge
+        if self.silent.get(prop):
+            self.silent[prop] -= 1
+            return None
+        def scalar(value=0, result=0):
+            return frame[:12] + struct.pack('<IIi', prop, value & 0xffffffff, result)
+        if op == 0x51:
+            if prop not in MAY_WRITE:
+                self.problems.append(f'wrote property {prop}')
+            if self.refuse.get(prop):
+                self.refuse[prop] -= 1
+                return scalar(result=-5)
+            value = struct.unpack_from('<i', frame, 20)[0]
+            if size == 24:
+                self.log.append((self.now, prop, value))
+                self.props[prop] = value
+                if prop == PERMIT:
+                    self.permit = value
+            if prop == DIGEST:
+                self.challenge = (frame[48], frame[16:48])
+                return frame
+            if VDM < prop <= VDM + 7:
+                command = prop - VDM
+                if not self.supply['host'] or self.supply['svid'] != 0x2717:
+                    return scalar()       # no answer from this adapter: the state stays
+                if command == 4:
+                    self.seed = SEEDS.index(words(frame[16:32]))
+                if command == 5:
+                    self.words = words(frame[16:32])
+                self.props[VDM_STATE] = command
+            return scalar()
+        if prop == DIGEST:
+            if not self.challenge or self.challenge[0] != frame[48]:
+                self.problems.append('the gauge was asked without its challenge')
+                return frame
+            digest = hmac.new(self.gauges[frame[48]], self.challenge[1], hashlib.sha256).digest()
+            self.challenge = None
+            return frame[:12] + struct.pack('<I', DIGEST) + digest + bytes(4)
+        if prop == VDM + 5:
+            key = ADAPTER_KEYS[self.seed] if self.supply['genuine'] else bytes(32)
+            digest = hmac.new(key, self.words + struct.pack('>I', 0xa661), hashlib.sha256).digest()
+            return frame[:12] + struct.pack('<I', prop) + words(digest[:16])
+        there = self.online and self.now - self.attached_ms >= self.supply['contract_ms']
+        live = {REAL_TYPE: self.supply['real'] if there else 0, PORT: self.supply['port'] if there else 25,
+                PDO2: self.supply['pdo2'] if there else 0, SVID: self.supply['svid'] if there else 0, ADAPTER_ID: 0xa661}
+        return scalar(live[prop] if prop in live else self.props.get(prop, 0))
+
+    def run(self, ms, observe=True):
+        lib, out = self.lib, (ctypes.c_uint8 * 52)()
+        end, tick, stuck = self.now + ms, self.now, 0
+        while self.now < end:
+            if self.now >= tick:
+                tick += 1000
+                if self.online and self.connector is not None:
+                    lib.auth_connector(self.connector)
+                if self.battery is not None and self.now - self.last_battery >= 10000:
+                    self.last_battery = self.now
+                    lib.auth_battery(self.battery, self.now)
+                    lib.auth_readback(self.props.get(PERMIT, 0))
+                    if observe:
+                        lib.auth_observe(int(self.online), self.now)
+            n = lib.auth_guard(self.now, out)
+            if not n:
+                if lib.auth_host_wait():
+                    self.host_asked += 1
+                    lib.auth_host(1 if self.supply['host'] else -95)
+                n = lib.auth_next(self.now, out)
+            if n:
+                reply = self.answer(bytes(out[:n]))
+                if reply is None:
+                    self.now += 2000
+                    lib.auth_timeout(self.now)
+                    continue
+                self.now += 2
+                if not lib.auth_receive(reply, len(reply), self.now):
+                    self.problems.append('an answer was not taken')
+                    lib.auth_timeout(self.now)
+                continue
+            wait = lib.auth_wait(self.now)
+            stuck = stuck + 1 if wait == 1 else 0
+            if stuck > 50:
+                self.problems.append('the owner is called in a circle')
+                return self
+            self.now = min(self.now + wait if wait else tick, max(tick, self.now + 1), end)
+        return self
+
+    def writes(self, prop):
+        return [value for _, p, value in self.log if p == prop]
+
+
+def main():
+    with tempfile.TemporaryDirectory() as folder:
+        source, library = Path(folder, 'shim.c'), Path(folder, 'shim.so')
+        source.write_text(SHIM)
+        subprocess.run([os.environ.get('CC') or 'cc', '-std=c11', '-O1', '-Wall', '-Wextra', '-Werror', '-fPIC', '-shared',
+                        '-fsanitize=undefined', '-fno-sanitize-recover=undefined', '-I', str(ROOT / 'package'), str(source),
+                        str(ROOT / 'package/ShengChargeAuth.c'), str(ROOT / 'package/ShengBattmgr.c'), '-o', str(library)], check=True)
+        lib = ctypes.CDLL(str(library))
+        now = ctypes.c_uint64
+        for name, types in {'observe': [ctypes.c_int, now], 'reconnect': [now], 'battery': [ctypes.c_int32, now],
+                            'guard': [now, ctypes.c_void_p], 'next': [now, ctypes.c_void_p],
+                            'receive': [ctypes.c_char_p, ctypes.c_uint32, now], 'timeout': [now], 'wait': [now]}.items():
+            getattr(lib, 'auth_' + name).argtypes = types
+        lib.auth_blocked.restype = lib.auth_wait.restype = ctypes.c_uint32
+        random_type = ctypes.CFUNCTYPE(None, ctypes.c_void_p, ctypes.c_uint32)
+        hmac_type = ctypes.CFUNCTYPE(None, ctypes.c_void_p, ctypes.c_uint32, ctypes.c_void_p, ctypes.c_uint32, ctypes.c_void_p)
+        crypto = (random_type(lambda at, count: ctypes.memmove(at, os.urandom(count), count)),
+                  hmac_type(lambda key, kn, message, mn, out: ctypes.memmove(
+                      out, hmac.new(ctypes.string_at(key, kn), ctypes.string_at(message, mn), hashlib.sha256).digest(), 32)))
+        tablets = []
+
+        def tablet(**more):
+            tablets.append(Tablet(lib, crypto, **more))
+            return tablets[-1]
+
+        # Xiaomi's charger: permission withdrawn first, both gauges, the adapter hears the verdict (compensation, then verified), permission.
+        t = tablet(); t.attach(); t.run(20000)
+        order = [(p, v) for _, p, v in t.log if p != CONNECTOR]
+        check(order[0] == (PERMIT, 0) and order[-1] == (PERMIT, 1) and t.writes(PERMIT) == [0, 1], f'order of the writes: {order}')
+        check(order[1:3] == [(AUTHENTIC, 1), (SLAVE, 1)] and order[-3:-1] == [(VDM + 7, 1), (VDM + 6, 1)], f'verdicts: {order}')
+        check(VDM + 8 not in {p for p, _ in order} and lib.auth_attempts() == 1, 'one try, no reverse authentication')
+        fed = [when for when, p, _ in t.log if p == CONNECTOR]
+        check(15 <= len(fed) <= 21 and fed[0] < next(when for when, p, v in t.log if (p, v) == (PERMIT, 1)), f'connector fed {len(fed)} times')
+        check(lib.auth_blocked() == 0 and lib.auth_finished() and not lib.auth_failed(), 'ends permitted')
+        given = next(when for when, p, v in t.log if (p, v) == (PERMIT, 1)) - 1000
+        check(given < 12000, f'permitted after {given} ms')
+
+        # What takes the permission back, and what brings it back.
+        t.battery = 4500; t.run(11000); check(t.permit == 0 and lib.auth_blocked() == 32, 'battery at 45 degrees')
+        t.battery = 4300; t.run(11000); check(t.permit == 0, 'battery at 43 degrees after 45')
+        t.battery = 4200; t.run(11000); check(t.permit == 1, 'battery cooled to 42 degrees')
+        t.connector = 650; t.run(2100); check(t.permit == 0 and lib.auth_blocked() == 64, 'connector at 65 degrees')
+        check(t.props[CONNECTOR] == 650, 'the firmware has the temperature that stopped it')
+        t.connector = 500; t.run(2100); check(t.permit == 1, 'connector cooled to 50 degrees')
+        t.connector = -55; t.run(2100); check(t.props[CONNECTOR] == -55 and t.permit == 1, 'a temperature below zero')
+        t.connector = None; t.run(9000); check(t.permit == 1, 'the connector unread for 9 s')
+        t.run(3000); check(t.permit == 0 and lib.auth_blocked() == 8, 'the connector unread for longer')
+        t.connector = 300; t.run(2100); check(t.permit == 1, 'the connector read again')
+        t.refuse = {CONNECTOR: 1000}; t.run(12500); check(t.permit == 0, 'the firmware refuses the temperature')
+        t.refuse = {}; t.run(2100); check(t.permit == 1, 'and takes it again')
+        t.battery = None; t.run(80000); check(t.permit == 0 and lib.auth_blocked() == 16, 'the battery unread')
+        t.battery = 3000; t.run(2100); check(t.permit == 1, 'the battery read again')
+        lib.auth_sleep(1); t.run(20); check(t.permit == 0 and lib.auth_blocked() == 128, 'before the system sleeps')
+        lib.auth_sleep(0); t.run(2100); check(t.permit == 1, 'after the wake')
+        lib.auth_battery(4500, t.now); t.refuse = {PERMIT: 2}; t.run(5000)
+        check(t.permit == 0, 'a refused withdrawal is repeated')
+        t.battery = 3000; t.last_battery = 0; t.silent = {PERMIT: 1}; t.run(9000); check(t.permit == 1, 'an unanswered permission is repeated')
+        check(t.host_asked == 1, 'one change of the data role for all of this')
+        t.attach(False); t.run(1000); check(t.permit == 0, 'unplugged')
+        t.supply['svid'] = 0; t.supply['real'] = 2; before = len(t.log); t.attach(); t.run(30000)
+        check(t.permit == 0 and 1 not in [v for _, p, v in t.log[before:] if p == PERMIT], 'an ordinary charger after it')
+
+        # Contracts that come late, also after this side has stopped asking.
+        for late in (3000, 30000):
+            t = tablet(contract_ms=late); t.attach(); t.run(late + 25000); check(t.permit == 1, f'contract after {late} ms')
+        t = tablet(real=6, pdo2=0); t.attach(); t.run(20000); check(t.permit == 1, 'a fixed PD contract of a Xiaomi charger')
+        # Supplies that are not Xiaomi's.
+        for name, supply, asked in (('a dedicated charger', dict(real=2, svid=0), 0), ('a computer', dict(real=7, svid=0), 0),
+                                    ('a PD charger', dict(real=6, svid=0), 0), ('a PPS charger', dict(real=8, svid=0), 1),
+                                    ('a counterfeit', dict(genuine=False), 3), ('no data role', dict(host=0), 3)):
+            t = tablet(**supply); t.attach(); t.run(60000)
+            check(1 not in t.writes(PERMIT) and t.permit == 0 and lib.auth_attempts() == asked, f'{name}: {lib.auth_attempts()} tries')
+            check(1 not in t.writes(VDM + 6), f'{name}: not told it is verified')
+            check(bool(t.host_asked) == bool(asked), f'{name}: data role')
+        # A gauge that is not Xiaomi's.
+        for which in (0, 1):
+            t = tablet(); t.gauges[which] = bytes(32); t.attach(); t.run(60000)
+            check(1 not in t.writes(PERMIT) and lib.auth_failed() and lib.auth_attempts() == 0 and lib.auth_blocked() & 2, f'gauge {which + 1}')
+        # Left permitted by whatever ran before.
+        t = tablet(); t.permit = 1; t.props[PERMIT] = 1; t.run(12000); check(t.permit == 0, 'a permission found at the start')
+        t.permit = t.props[PERMIT] = 1; t.run(12000); check(t.permit == 0, 'a permission nobody here gave')
+        # Unplugged in the middle, at every step of the exchange.
+        for ms in range(50, 9000, 370):
+            t = tablet(); t.attach(); t.run(ms); t.attach(False); t.run(700); check(not t.permit, f'unplugged after {ms} ms')
+            t.attach(); t.run(20000); check(t.permit == 1, f'plugged in again after {ms} ms')
+        t = tablet(enabled=False); t.attach(); t.run(20000); check(not t.log, 'without charge-auth nothing is written')
+        for t in tablets:
+            check(not t.problems, f'{t.supply}: {sorted(set(t.problems))}')
+
+        properties = (ctypes.c_uint8 * 32)()
+        n = lib.refresh_properties(properties)
+        check(list(properties[:n]) == [120, 121, 152, 153, 6, 46, 19, 3, 139, 37], f'board properties read: {list(properties[:n])}')
+
+        temperature, busy, others = ctypes.c_int(), ctypes.c_uint(), ctypes.c_uint32()
+        def adc(value, wait=0, fault=0):
+            rc = lib.adc_run(value, wait, fault, ctypes.byref(temperature), ctypes.byref(busy), ctypes.byref(others))
+            check(others.value == 0, 'the converter\'s other bits and registers stay')
+            return rc, temperature.value
+        def code(ohms):
+            return round(0x4000 * ohms / (ohms + 100000))
+        for ohms, celsius in ((355598, 0), (209390, 10.24), (100000, 25.6), (52940, 39.936), (34590, 50.176), (24033, 59.392), (19776, 64.512), (9858, 83.968)):
+            rc, value = adc(code(ohms), 2)
+            check(rc == 0 and busy.value == 2 and -60 <= value - celsius * 1000 <= 160, f'{ohms} ohm: {value} for {celsius}')
+        check([adc(v)[0] for v in (0, 100, 0x3fff, 0x4000, 0x8000)] == [6, 6, 5, 5, 5], 'no sensor, a short, no data')
+        check(adc(0x2000, 0, 1)[0] == 4, 'a failed conversion')
+    if not FAILED:
+        print(f'fast charging: PASS ({CHECKS} checks)')
+    return FAILED != 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())

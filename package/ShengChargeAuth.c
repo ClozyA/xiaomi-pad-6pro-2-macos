@@ -2,11 +2,24 @@
 #include "ShengChargeAuth.h"
 #include <string.h>
 
-enum {Owner = 32778, Get = 0x50, Set = 0x51, VerifyDigest = 1, Authentic = 3, SlaveAuthentic = 0xa5,
-      PdVerified = 0x18, VdmState = 0x1a};
+enum {Owner = 32778, Get = 0x50, Set = 0x51};
+/* The firmware's own properties, as liuqin numbers them. */
+enum {VerifyDigest = 1, ConnectorTemperature = 2, Authentic = 3, RealType = 6, VdmBase = 7 /* + a command of the adapter: version 1,
+      voltage 2, temperature 3, session seed 4, challenge 5, verified 6, compensation 7 */, PortState = 16, AdapterId = 17,
+      AdapterSvid = 18, PdVerified = 19, Pdo2 = 20, VdmState = 21, SlaveAuthentic = 139};
+enum {VdmSeed = 4, VdmChallenge = 5, VdmVerified = 6, VdmCompensation = 7};
+enum {TypePd = 6, TypePps = 8, SinkReady = 31, XiaomiSvid = 0x2717, BothGauges = 3};
+enum {ForState, ForPermission, ForConnector};    /* what the request in flight is for */
+enum {
+    ContractPollMs = 250, ContractWaitMs = 8000, Attempts = 3,
+    ConnectorFreshMs = 10000, BatteryFreshMs = 75000,    /* the owner reads them every second and every minute at least */
+    BatteryHot = 4500, BatteryCool = 4200,               /* hundredths of a degree */
+    ConnectorHot = 650, ConnectorCool = 500              /* tenths */
+};
 static const uint8_t diagnostic_properties[ChargeDiagnosticCount] = {
-    0x17, 0x19, 0x16, 0x32, 0x33, 0x2b, 0x31, 0xe7, 0x1b, 0x1c, 0x1d, 0x1e, 0x20, 0x23,
-    0x8f, 0x0d, 0x0e, 0x0f
+    AdapterSvid, Pdo2, AdapterId, 45 /* the most an APDO offers */, 46 /* adapter watts */, 38 /* fast charge mode */,
+    44 /* quick charge type */, RealType, 22, 23 /* charge pumps present */, 24, 25 /* their input currents */, 27 /* and voltage */,
+    30 /* battery voltage */, PortState, VdmBase + 1, VdmBase + 2, VdmBase + 3
 };
 /* Public protocol constants from xiaomi-mipps-auth. */
 static const char *const gauge_keys[] = {
@@ -64,55 +77,122 @@ static void diagnostics(ShengChargeAuth *a, int result) {
     memset(a->challenge, 0, sizeof a->challenge);
     memset(a->expected, 0, sizeof a->expected);
 }
+static void decided(ShengChargeAuth *a, int result) {a->outcomes++; a->parked = 0; diagnostics(a, result);}
 static void failure(ShengChargeAuth *a, int result, uint64_t now) {
     a->errors++; a->last_result = result;
-    if (a->state >= ChargeGaugeCheck && a->state <= ChargeGaugeMark && a->tries < 10) {
-        a->retries++; a->state = ChargeGaugeChallenge; a->due_ms = now + 200; return;
+    if (a->state >= ChargeGaugeCheck && a->state <= ChargeGaugeMark) {
+        if (a->tries < 10) {a->retries++; a->state = ChargeGaugeChallenge; a->due_ms = now + 200; return;}
+    } else if (a->state == ChargeContract) {    /* not an answer about the adapter: asked again like a contract that is not there yet */
+        if (now < a->deadline_ms) {a->contract_step = 0; a->due_ms = now + ContractPollMs; return;}
+        a->parked = 1; diagnostics(a, 0); return;
+    } else if (a->attempts < (a->diagnostic[ChargeAdapterSvid] == XiaomiSvid ? Attempts : 1)) {
+        a->retries++; a->state = ChargeContract; a->contract_step = 0;
+        a->due_ms = now + 1000u * a->attempts; a->deadline_ms = a->due_ms + ContractWaitMs; return;
     }
-    if (a->state == ChargeReverse || (a->state == ChargeVdmState && a->vdm_command == 8)) {
-        a->state = ChargeCompensation; a->due_ms = now; return;
-    }
-    diagnostics(a, result);
+    decided(a, result);
 }
 static void gauge_done(ShengChargeAuth *a, uint64_t now) {
     a->gauge_verified |= 1u << a->slave;
     a->tries = 0;
-    a->state = a->slave ? ChargeAdapterCheck : ChargeGaugeCheck;
-    a->slave = 1;
     a->due_ms = now + 500;
+    if (!a->slave) {a->slave = 1; a->state = ChargeGaugeCheck; return;}
+    a->state = ChargeContract; a->contract_step = 0; a->deadline_ms = a->due_ms + ContractWaitMs;
 }
-static void vdm_next(ShengChargeAuth *a, uint64_t now) {
-    if (a->vdm_command == 8) {a->state = ChargeCompensation; a->due_ms = now;}
-    else if (a->vdm_command < 5) {a->vdm_command++; a->state = ChargeVdmWrite; a->due_ms = now;}
-    else {a->state = ChargeVdmDigest; a->due_ms = now;}
+/* The contract is there and the adapter may be one of Xiaomi's: its challenge. */
+static void adapter_begin(ShengChargeAuth *a, uint64_t now) {
+    uint8_t seed; a->crypto.random(&seed, 1); a->seed_index = seed % 10;
+    a->attempts++; a->matched = 0; a->state = ChargeHostRole; a->host_ready = 0; a->deadline_ms = now + 5000;
+}
+/* The supply's kind and the port's state, then the adapter's vendor. Whatever is missing may still come: the first contract is a fixed
+ * one, the vendor is asked for after it. A computer's port never gets further, so it keeps its data role. */
+static void contract(ShengChargeAuth *a, uint32_t value, uint64_t now) {
+    static const uint8_t slot[4] = {ChargeRealType, ChargePortState, ChargePdo2, ChargeAdapterSvid};
+    a->diagnostic[slot[a->contract_step]] = (int32_t)value; a->diagnostic_valid |= 1u << slot[a->contract_step];
+    const int pps = a->diagnostic[ChargeRealType] == TypePps;
+    int go = 0;
+    switch (a->contract_step) {
+    case 0: go = value == TypePd || value == TypePps; break;
+    case 1: go = value == SinkReady; break;
+    case 2: go = value || !pps; break;
+    default: if (value == XiaomiSvid || pps) {adapter_begin(a, now); return;}
+    }
+    if (go) {a->contract_step++; return;}
+    a->contract_step = 0;
+    if (now < a->deadline_ms) {a->due_ms = now + ContractPollMs; return;}
+    a->parked = 1; diagnostics(a, 0);
 }
 void sheng_charge_auth_init(ShengChargeAuth *a, const ShengChargeCrypto *crypto) {
     memset(a, 0, sizeof *a);
+    a->written = -1;
     if (crypto) {a->crypto = *crypto; a->enabled = crypto->random && crypto->hmac;}
 }
 void sheng_charge_auth_reconnect(ShengChargeAuth *a, uint64_t now) {
-    const ShengChargeCrypto crypto = a->crypto;
-    const uint32_t generation = a->generation, pending = a->pending, opcode = a->opcode,
-                   property = a->property, bytes = a->pending_bytes;
-    sheng_charge_auth_init(a, &crypto);
-    a->generation = generation; a->due_ms = now;
-    if (pending) {
+    const ShengChargeAuth old = *a;
+    sheng_charge_auth_init(a, &old.crypto);
+    a->generation = old.generation; a->due_ms = now;
+    a->outcomes = old.outcomes; a->permissions = old.permissions; a->connector_fed = old.connector_fed;
+    a->battery_hundredths = old.battery_hundredths; a->battery_ms = old.battery_ms; a->battery_hot = old.battery_hot;
+    a->connector_tenths = old.connector_tenths; a->connector_hot = old.connector_hot; a->asleep = old.asleep;
+    if (old.pending) {
         a->pending = a->cancelled = 1;
-        a->opcode = opcode; a->property = property; a->pending_bytes = bytes;
+        a->opcode = old.opcode; a->property = old.property; a->pending_bytes = old.pending_bytes;
     }
 }
-void sheng_charge_auth_observe(ShengChargeAuth *a, int online, int usb_type, uint64_t now) {
-    const int pd = usb_type == 6 || usb_type == 7 || usb_type == 8;
-    if (!online || (!pd && a->online)) {
-        sheng_charge_auth_reconnect(a, now);
-        return;
-    }
-    if (!a->enabled || !pd) return;
+void sheng_charge_auth_observe(ShengChargeAuth *a, int online, uint64_t now) {
+    if (!online) {if (a->online) sheng_charge_auth_reconnect(a, now); return;}
+    if (!a->enabled) return;
     if (!a->online) {
         a->online = 1; a->generation++; a->state = ChargeGaugeCheck; a->due_ms = now;
+    } else if (a->state == ChargeDone && a->parked) {
+        a->parked = 0; a->state = ChargeContract; a->contract_step = 0; a->due_ms = a->deadline_ms = now;
     } else if (a->state == ChargeDone || a->state == ChargeFailed) {
         a->diagnostic_due = 1;
     }
+}
+void sheng_charge_auth_connector(ShengChargeAuth *a, int32_t tenths) {
+    a->connector_tenths = tenths; a->connector_due = 1;
+    if (tenths >= ConnectorHot) a->connector_hot = 1; else if (tenths <= ConnectorCool) a->connector_hot = 0;
+}
+void sheng_charge_auth_battery(ShengChargeAuth *a, int32_t hundredths, uint64_t now) {
+    a->battery_hundredths = hundredths; a->battery_ms = now;
+    if (hundredths >= BatteryHot) a->battery_hot = 1; else if (hundredths <= BatteryCool) a->battery_hot = 0;
+}
+void sheng_charge_auth_sleep(ShengChargeAuth *a, int asleep) {a->asleep = asleep != 0;}
+void sheng_charge_auth_readback(ShengChargeAuth *a, int32_t value) {
+    if (a->enabled && value && !a->written) {a->written = -1; a->write_due_ms = 0;}    /* permitted, and not by this side */
+}
+int sheng_charge_auth_exclusive(const ShengChargeAuth *a) {
+    return a->state == ChargeGaugeDigest || (a->state >= ChargeVdmWrite && a->state <= ChargeVerified);
+}
+static uint32_t blocked(const ShengChargeAuth *a, uint64_t now) {
+    return (a->online ? 0u : ChargeNoSupply) | (a->gauge_verified == BothGauges ? 0u : ChargeGaugesOpen) |
+           (a->adapter_verified ? 0u : ChargeAdapterOpen) | (a->battery_hot ? ChargeBatteryHot : 0u) |
+           (a->connector_ms && now - a->connector_ms <= ConnectorFreshMs ? 0u : ChargeConnectorUnknown) |
+           (a->battery_ms && now - a->battery_ms <= BatteryFreshMs ? 0u : ChargeBatteryUnknown) |
+           (a->connector_hot ? ChargeConnectorHot : 0u) | (a->asleep ? ChargeAsleep : 0u);
+}
+uint32_t sheng_charge_auth_guard(ShengChargeAuth *a, uint64_t now, uint8_t out[SHENG_CHARGE_REQUEST_BYTES]) {
+    if (!a->enabled) return 0;
+    a->blocked = blocked(a, now);
+    if (a->pending || sheng_charge_auth_exclusive(a)) return 0;
+    const int8_t want = !a->blocked;
+    if (a->written != want && now >= a->write_due_ms) {
+        a->written = -1; a->writing = want; if (a->write_tries < 30) a->write_tries++;
+        scalar(a, out, Set, PdVerified, (uint32_t)want); a->purpose = ForPermission; return 24;
+    }
+    if (a->connector_due && a->online) {
+        a->connector_due = 0;
+        scalar(a, out, Set, ConnectorTemperature, (uint32_t)a->connector_tenths); a->purpose = ForConnector; return 24;
+    }
+    return 0;
+}
+/* The end of a request of the guard's: 0 taken by the firmware. */
+static void guarded(ShengChargeAuth *a, int result, uint64_t now) {
+    if (result) {a->errors++; a->last_result = result;}
+    if (a->purpose == ForConnector) {if (!result) {a->connector_ms = now; a->connector_fed++;}}
+    else if (result) a->write_due_ms = now + 1000u * a->write_tries;
+    else {a->written = a->writing; a->write_tries = 0; if (a->written) {a->permissions++; a->outcomes++;}}
+    a->purpose = ForState;
 }
 uint32_t sheng_charge_auth_next(ShengChargeAuth *a, uint64_t now, uint8_t out[SHENG_CHARGE_REQUEST_BYTES]) {
     if (!a->online || !a->enabled || a->pending || now < a->due_ms) return 0;
@@ -127,16 +207,18 @@ uint32_t sheng_charge_auth_next(ShengChargeAuth *a, uint64_t now, uint8_t out[SH
         request(a, out, Get, VerifyDigest, 52); out[48] = a->slave; return 52;
     case ChargeGaugeMark:
         return scalar(a, out, Set, a->slave ? SlaveAuthentic : Authentic, 1);
-    case ChargeAdapterCheck:
-        return scalar(a, out, Get, a->diagnostic_valid & (1u << ChargeAdapterSvid) ? 0x19 : 0x17, 0);
+    case ChargeContract: {
+        static const uint8_t asked[4] = {RealType, PortState, Pdo2, AdapterSvid};
+        return scalar(a, out, Get, asked[a->contract_step], 0);
+    }
     case ChargeHostRole:
         if (a->host_ready > 0) {a->vdm_command = 1; a->state = ChargeVdmWrite; return sheng_charge_auth_next(a, now, out);}
         if (a->host_ready < 0 || now >= a->deadline_ms) {failure(a, -95, now); return sheng_charge_auth_next(a, now, out);}
         a->due_ms = now + 100; return 0;
     case ChargeVdmWrite:
-        if (a->vdm_command <= 3) return scalar(a, out, Set, 0x0c + a->vdm_command, 0);
-        request(a, out, Set, 0x0c + a->vdm_command, 32);
-        if (a->vdm_command == 4) {
+        if (a->vdm_command < VdmSeed) return scalar(a, out, Set, VdmBase + a->vdm_command, 0);
+        request(a, out, Set, VdmBase + a->vdm_command, 32);
+        if (a->vdm_command == VdmSeed) {
             uint8_t seed[16]; unhex(seed, session_seeds[a->seed_index], 16); vdm_words(out + 16, seed);
         } else {
             a->crypto.random(a->challenge, 16); vdm_words(out + 16, a->challenge);
@@ -145,17 +227,13 @@ uint32_t sheng_charge_auth_next(ShengChargeAuth *a, uint64_t now, uint8_t out[SH
     case ChargeVdmState:
         return scalar(a, out, Get, VdmState, 0);
     case ChargeVdmDigest:
-        return request(a, out, Get, 0x11, 32);
+        return request(a, out, Get, VdmBase + VdmChallenge, 32);
     case ChargeAdapterId:
-        return scalar(a, out, Get, 0x16, 0);
-    case ChargeVerified:
-        return scalar(a, out, Set, 0x12, a->adapter_verified);
-    case ChargeReverse:
-        request(a, out, Set, 0x14, 32); vdm_words(out + 16, a->expected + 16); return 32;
+        return scalar(a, out, Get, AdapterId, 0);
     case ChargeCompensation:
-        return scalar(a, out, Set, 0x13, a->adapter_verified);
-    case ChargePdMark:
-        return scalar(a, out, Set, PdVerified, a->adapter_verified);
+        return scalar(a, out, Set, VdmBase + VdmCompensation, a->matched);
+    case ChargeVerified:
+        return scalar(a, out, Set, VdmBase + VdmVerified, a->matched);
     case ChargeDiagnostics:
         if (a->diagnostic_cursor < ChargeDiagnosticCount)
             return scalar(a, out, Get, diagnostic_properties[a->diagnostic_cursor], 0);
@@ -173,9 +251,13 @@ int sheng_charge_auth_receive(ShengChargeAuth *a, const uint8_t *data, uint32_t 
     const int32_t result = scalar_reply ? (int32_t)get32(data+20) : 0;
     if ((!scalar_reply && bytes < 16 + (a->pending_bytes == 52 ? 32u : 16u)) ||
         (a->opcode == Get && a->pending_bytes > 24 && scalar_reply && !result)) {
-        a->pending = 0; failure(a, -61, now); return 1;
+        a->pending = 0;
+        if (a->purpose != ForState) guarded(a, -61, now); else failure(a, -61, now);
+        return 1;
     }
-    a->pending = 0; a->last_result = result; a->due_ms = now;
+    a->pending = 0;
+    if (a->purpose != ForState) {guarded(a, result, now); return 1;}
+    a->last_result = result; a->due_ms = now;
     if (result) {
         if (a->state == ChargeDiagnostics) {
             a->diagnostic_valid &= ~(1u << a->diagnostic_cursor); a->diagnostic_cursor++; a->errors++;
@@ -203,26 +285,17 @@ int sheng_charge_auth_receive(ShengChargeAuth *a, const uint8_t *data, uint32_t 
     case ChargeGaugeMark:
         gauge_done(a, now);
         break;
-    case ChargeAdapterCheck:
-        if (a->property == 0x17) {
-            a->diagnostic[ChargeAdapterSvid] = (int32_t)value; a->diagnostic_valid |= 1u << ChargeAdapterSvid;
-            if (value != 0x2717) diagnostics(a, 0);
-        } else {
-            a->diagnostic[ChargePdo2] = (int32_t)value; a->diagnostic_valid |= 1u << ChargePdo2;
-            if (!value) diagnostics(a, 0);
-            else {
-                uint8_t seed; a->crypto.random(&seed, 1); a->seed_index = seed % 10;
-                a->state = ChargeHostRole; a->host_ready = 0; a->deadline_ms = now + 5000;
-            }
-        }
+    case ChargeContract:
+        contract(a, value, now);
         break;
     case ChargeVdmWrite:
         a->state = ChargeVdmState; a->deadline_ms = now + 2000;
-        a->due_ms = now + (a->vdm_command >= 4 ? 500 : 5);
+        a->due_ms = now + (a->vdm_command >= VdmSeed ? 500 : 5);
         break;
     case ChargeVdmState:
-        if (value == a->vdm_command) vdm_next(a, now);
-        else if (now >= a->deadline_ms) failure(a, -60, now);
+        if (value == a->vdm_command) {
+            if (a->vdm_command < VdmChallenge) {a->vdm_command++; a->state = ChargeVdmWrite;} else a->state = ChargeVdmDigest;
+        } else if (now >= a->deadline_ms) failure(a, -60, now);
         else a->due_ms = now + 20;
         break;
     case ChargeVdmDigest:
@@ -235,24 +308,18 @@ int sheng_charge_auth_receive(ShengChargeAuth *a, const uint8_t *data, uint32_t 
         memcpy(message, a->challenge, 16);
         for (unsigned i = 0; i < 4; ++i) message[16+i] = (uint8_t)(value >> (24-8*i));
         unhex(key, adapter_keys[a->seed_index], 32); a->crypto.hmac(key, 32, message, 20, digest);
-        a->adapter_verified = (uint32_t)equal(a->expected, digest, 16);
-        memcpy(a->expected, digest, 32);
+        a->matched = (uint8_t)equal(a->expected, digest, 16);
         memset(key, 0, sizeof key); memset(message, 0, sizeof message); memset(digest, 0, sizeof digest);
-        if (!a->adapter_verified) {a->result = -74; a->errors++;}
-        a->state = ChargeVerified;
+        a->state = ChargeCompensation;
         break;
     }
-    case ChargeVerified:
-        a->state = a->adapter_verified ? ChargeReverse : ChargeCompensation; a->due_ms = now + 100;
-        break;
-    case ChargeReverse:
-        a->vdm_command = 8; a->state = ChargeVdmState; a->deadline_ms = now + 2000; a->due_ms = now + 20;
-        break;
+    /* The adapter hears the verdict: the compensation first, then "verified". */
     case ChargeCompensation:
-        a->state = ChargePdMark; a->due_ms = now + 100;
+        a->state = ChargeVerified; a->due_ms = now + 100;
         break;
-    case ChargePdMark:
-        diagnostics(a, a->result);
+    case ChargeVerified:
+        if (!a->matched) {failure(a, -74, now); break;}
+        a->adapter_verified = 1; decided(a, 0); a->due_ms = now + 20;
         break;
     case ChargeDiagnostics:
         a->diagnostic[a->diagnostic_cursor] = (int32_t)value;
@@ -267,10 +334,17 @@ void sheng_charge_auth_timeout(ShengChargeAuth *a, uint64_t now) {
     if (!a->pending) return;
     a->pending = 0; a->timeouts++;
     if (a->cancelled) {a->cancelled = 0; return;}
+    if (a->purpose != ForState) {guarded(a, -60, now); return;}
     if (a->state == ChargeDiagnostics) {a->diagnostic_valid &= ~(1u << a->diagnostic_cursor); a->diagnostic_cursor++; return;}
     failure(a, -60, now);
 }
 uint32_t sheng_charge_auth_wait_ms(const ShengChargeAuth *a, uint64_t now) {
-    if (!a->enabled || !a->online || a->pending || a->state == ChargeIdle || a->state == ChargeDone || a->state == ChargeFailed) return 0;
-    return a->due_ms > now ? (uint32_t)(a->due_ms - now) : 1;
+    if (!a->enabled || a->pending) return 0;
+    uint64_t due = 0;
+    if (a->online && a->state != ChargeIdle && a->state != ChargeDone && a->state != ChargeFailed) due = a->due_ms > now ? a->due_ms : now + 1;
+    if (!sheng_charge_auth_exclusive(a) && a->written != !blocked(a, now)) {
+        const uint64_t write = a->write_due_ms > now ? a->write_due_ms : now + 1;
+        if (!due || write < due) due = write;
+    }
+    return due ? (uint32_t)(due - now) : 0;
 }

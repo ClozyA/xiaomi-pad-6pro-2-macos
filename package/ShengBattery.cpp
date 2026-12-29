@@ -8,12 +8,16 @@
 // IOInterruptEventSource (no provider: a software event), so the DSP thread never waits for this driver. One request is in flight at a
 // time; a 2 s timer gives up on an unanswered one. Battery notifications start a refresh at once, and a 60 s timer refreshes in any case
 // (the fields that hardly change, every tenth time). Charging itself is the DSP firmware's; writes synchronize keyboard attachment and the input current
-// limit on a computer's USB port (ShengBattmgr.c; boot argument usb-sdp-ma, 0 leaves the firmware's limit).
+// limit on a computer's USB port (ShengBattmgr.c; boot argument usb-sdp-ma, 0 leaves the firmware's limit). With charge-auth=1 also what
+// Xiaomi's fast charging needs from this side (ShengChargeAuth.c): the challenge of the gauges and the adapter, and once a second the
+// temperature of the USB-C connector (ConnectorTemp.h).
 #include <IOKit/IOLib.h>
 #include <IOKit/IOWorkLoop.h>
 #include <IOKit/IOTimerEventSource.h>
 #include <IOKit/IOInterruptEventSource.h>
 #include <IOKit/IOPlatformExpert.h>
+#include <IOKit/IODeviceMemory.h>
+#include <IOKit/IOMemoryDescriptor.h>
 #include <IOKit/pwr_mgt/IOPM.h>
 #include <IOKit/pwr_mgt/IOPMPowerSource.h>
 #include <IOKit/pwr_mgt/RootDomain.h>
@@ -31,6 +35,7 @@ extern "C" {
 #include "LiuqinStatus.h"
 }
 #include "BatteryReserve.h"
+#include "ConnectorTemp.h"
 
 extern "C" void qcom_dwc3_vbus(int) __attribute__((weak_import));
 // The USB-C owner (32779) shares this channel: QcomDwc3 asks what is on the cable over UCSI.
@@ -57,15 +62,24 @@ extern "C" {volatile int32_t native_battery_raw[10];}
 // level, [11] charge current mA, [12] adapter watts, [13] bits: 0 cell 1 authenticated, 1 cell 2, 2 PD adapter authenticated, 3 input
 // suspended (each with bit +8 set when read), [14] limit sets | tries << 8 | port type << 16, [15] last limit result
 extern "C" {volatile int32_t native_charger_stats[16];}
-extern "C" {volatile int32_t native_charger_auth_stats[32];}
+// Fast charging (ShengChargeAuth.h): [0] state, [1] attachment, [2] result, [3] last result, [4] gauges, [5] adapter, [6] request in flight,
+// [7] reads, [8] writes, [9] errors, [10] timeouts, [11] retries, [12] host role, [13] which of [14..31] are read; [32] the permission the
+// firmware holds (1 given, 0 not, -1 not known), [33] what stands against it (ChargeNoSupply...), [34] connector temperature, tenths,
+// [35] result of its last reading (ConnectorTemp.h, -1 none), [36] how many the firmware took, [37] tries at the adapter, [38] battery
+// temperature, hundredths, [39] permissions given
+extern "C" {volatile int32_t native_charger_auth_stats[40];}
 
 namespace {
 // The keyboard thread only writes atomics. This service and its event source live for the platform lifetime.
 volatile int gKeyboardAttached = -1;
 IOInterruptEventSource *volatile gKeyboardInbox;
+volatile int gAsleep;    // the system sleeps or is about to (sheng_battery_sleep)
+volatile int gPermitted; // the firmware may charge fast, or may still believe so
 volatile int gWatched;   // someone looks at the power figures (sheng_battery_watch)
 constexpr uint32_t kRequestMs = 2000, kRefreshMs = 60000, kSlowEvery = 10, kRing = 16, kMessage = 560;
-constexpr uint64_t kWatchMs = 3000;
+constexpr uint64_t kWatchMs = 3000, kFastRefreshMs = 10000;
+constexpr uint32_t kConnectorMs = 1000, kConversionMs = 20, kConversionPolls = 25;
+constexpr uint64_t kSpmiCore = 0xc400000, kSpmiObs = 0xc440000, kSpmiChannels = 0xc500000, kSpmiCnfg = 0xc42d000;
 uint64_t chargeNowMs() {uint64_t ns; absolutetime_to_nanoseconds(mach_absolute_time(), &ns); return ns / 1000000;}
 void chargeRandom(void *bytes, uint32_t count) {read_random(bytes, count);}
 void chargeHmac(const uint8_t *key, uint32_t keyBytes, const uint8_t *message, uint32_t bytes, uint8_t digest[32]) {
@@ -109,7 +123,12 @@ class ShengBattery : public IOPMPowerSource {
     uint64_t lastRefreshMs = 0;
     ShengBattmgr bm;
     ShengChargeAuth auth;
-    bool chargeAuthEnabled = true;
+    bool chargeAuthEnabled = false;
+    IOTimerEventSource *connectorTimer = nullptr;
+    ct_adc connector = {};
+    int connectorResult = -1, connectorOpen = 0;   // connectorOpen: 1 usable, -1 not
+    uint32_t connectorPolls = 0;                   // 0: no conversion under way
+    bool connectorArmed = false;
     bool cableKnown = false, usbDisconnected = false;
     uint32_t cableGeneration = 0;
     IOTimerEventSource *authTimer = nullptr;
@@ -132,10 +151,67 @@ class ShengBattery : public IOPMPowerSource {
             authTimer->cancelTimeout();
             sheng_battmgr_refresh(&bm, 1);
         }
-        const int connected = ((status >> 19) & 1) && !usbDisconnected;
-        const int pd_sink = ((status >> 16) & 7) == 3 && !((status >> 20) & 1);
-        sheng_charge_auth_observe(&auth, connected, pd_sink ? 6 : 5, now);
+        // A supply: the charger firmware sees one, or something is connected and this side takes power (bit 20 is set while it gives power).
+        const int supply = !usbDisconnected && ((((status >> 19) & 1) && !((status >> 20) & 1)) ||
+                                                ((bm.valid >> BmUsbOnline) & 1 && bm.value[BmUsbOnline]));
+        sheng_charge_auth_observe(&auth, supply, now);
         return true;
+    }
+
+    // The converter that reads the connector's thermistor, over the PMIC arbiter: only when its write channel is this side's.
+    static volatile uint32_t *window(uint64_t base, uint64_t size) {
+        IODeviceMemory *memory = IODeviceMemory::withRange(base, size);
+        IOMemoryMap *map = memory ? memory->map(kIOMapAnywhere | kIOMapInhibitCache) : nullptr;
+        if (memory) memory->release();
+        return map ? reinterpret_cast<volatile uint32_t *>(map->getVirtualAddress()) : nullptr;   // kept as long as the service
+    }
+    int openConnector() {
+        volatile uint32_t *core = window(kSpmiCore, 0x3000), *cnfg = window(kSpmiCnfg, 0x4000);
+        if (!core || !cnfg) return CT_NO_ARBITER;
+        const uint32_t version = core[0], apids = core[BR_FEATURES / 4] & BR_FEATURES_APIDS_MASK;
+        if (version < BR_VERSION_V7_MIN || version >= BR_VERSION_V8_MIN || !apids || apids > 1024) return CT_NO_ARBITER;
+        int owner = -1;
+        connector.arbiter.core = core; connector.arbiter.cnfg = cnfg; connector.arbiter.ee = 0;
+        connector.apid = bc_find(&connector.arbiter, apids, CT_PPID, &owner);
+        if (connector.apid < 0) return CT_NO_ARBITER;
+        if (owner != connector.arbiter.ee) return CT_NOT_OWNER;
+        connector.obs = window(kSpmiObs, (static_cast<uint64_t>(BR_OBS_APID_STRIDE) * apids + 0xfff) & ~0xfffull);
+        connector.channel = window(kSpmiChannels + static_cast<uint64_t>(BR_CHNL_APID_STRIDE) * static_cast<uint32_t>(connector.apid), BR_CHNL_APID_STRIDE);
+        return connector.obs && connector.channel ? CT_OK : CT_NO_ARBITER;
+    }
+    // Once a second while a supply is connected: a conversion, then its result to the firmware. The work loop does not wait for it.
+    static void connectorAction(OSObject *owner, IOTimerEventSource *) {
+        ShengBattery *self = OSDynamicCast(ShengBattery, owner);
+        if (!self) return;
+        if (!self->wasUp || !self->auth.enabled || !self->auth.online) {self->connectorArmed = false; self->connectorPolls = 0; return;}
+        uint32_t next = kConnectorMs;
+        if (self->connectorPolls) {
+            int millidegrees = 0;
+            const int rc = ct_read(&self->connector, &millidegrees);
+            if (rc == CT_BUSY && self->connectorPolls++ < kConversionPolls) next = kConversionMs;
+            else {
+                self->connectorPolls = 0;
+                self->connectorResult = rc;
+                if (rc == CT_OK) sheng_charge_auth_connector(&self->auth, millidegrees / 100);
+            }
+        } else {
+            if (!self->connectorOpen) {
+                self->connectorResult = self->openConnector();
+                self->connectorOpen = self->connectorResult == CT_OK ? 1 : -1;
+                IOLog("liuqin battery: connector thermistor: result %d, channel %d\n", self->connectorResult, self->connector.apid);
+            }
+            if (self->connectorOpen > 0) {
+                const int rc = ct_start(&self->connector);
+                if (rc == CT_OK) {self->connectorPolls = 1; next = kConversionMs;} else self->connectorResult = rc;
+            }
+        }
+        // The permission depends on the battery's temperature: read more often while it is given.
+        if (self->auth.written == 1 && chargeNowMs() - self->lastRefreshMs >= kFastRefreshMs) {
+            self->lastRefreshMs = chargeNowMs();
+            sheng_battmgr_refresh(&self->bm, 0);
+        }
+        self->connectorTimer->setTimeoutMS(next);
+        self->handle(BmAnswer);
     }
 
     void ucsiSend(uint32_t n) {
@@ -178,7 +254,9 @@ class ShengBattery : public IOPMPowerSource {
         if (!wasUp) return;
         if (auth.pending || bm.in_flight || bm.limit_in_flight || bm.keyboard_in_flight >= 0) return;
         uint8_t out[SHENG_CHARGE_REQUEST_BYTES];
-        uint32_t n = sheng_battmgr_next(&bm, out);
+        uint32_t n = sheng_charge_auth_guard(&auth, chargeNowMs(), out);
+        // The firmware keeps one challenge at a time: no other request comes between it and its answer.
+        if (!n && !sheng_charge_auth_exclusive(&auth)) n = sheng_battmgr_next(&bm, out);
         if (!n) {
             if (auth.state == ChargeHostRole) {
                 auth.host_ready = qcom_ucsi_data_host ? qcom_ucsi_data_host() : -95;
@@ -377,18 +455,21 @@ class ShengBattery : public IOPMPowerSource {
         native_charger_auth_stats[13] = (int32_t)auth.diagnostic_valid;
         for (unsigned i = 0; i < ChargeDiagnosticCount; ++i)
             native_charger_auth_stats[14+i] = (auth.diagnostic_valid >> i) & 1 ? auth.diagnostic[i] : -1;
+        const int32_t guard[8] = {auth.written, (int32_t)auth.blocked, auth.connector_tenths, connectorResult, (int32_t)auth.connector_fed,
+                                  auth.attempts, auth.battery_hundredths, (int32_t)auth.permissions};
+        for (unsigned i = 0; i < 8; ++i) native_charger_auth_stats[32+i] = guard[i];
+        __atomic_store_n(&gPermitted, wasUp && auth.enabled && auth.written ? 1 : 0, __ATOMIC_RELEASE);
     }
     void handle(int result) {
         if (result == BmCycleDone) {
             publish();
-            if (!observeCable() && (bm.valid >> BmUsbOnline) & 1) {
-                int type = (bm.valid >> BmUsbAdapter) & 1 ? bm.value[BmUsbAdapter] : 0;
-                if (!type && (bm.valid >> BmUsbType) & 1) type = bm.value[BmUsbType];
-                if (type < 6 && (bm.valid >> BmRealType) & 1 && bm.value[BmRealType] >= 6 && bm.value[BmRealType] <= 8)
-                    type = bm.value[BmRealType];
-                sheng_charge_auth_observe(&auth, bm.value[BmUsbOnline], type, chargeNowMs());
-            }
+            if ((bm.valid >> BmTemperature) & 1 && bm.value[BmTemperature] >= -4000 && bm.value[BmTemperature] <= 9000)
+                sheng_charge_auth_battery(&auth, bm.value[BmTemperature], chargeNowMs());
+            if ((bm.valid >> BmPdVerified) & 1) sheng_charge_auth_readback(&auth, bm.value[BmPdVerified]);
+            if (!observeCable() && (bm.valid >> BmUsbOnline) & 1) sheng_charge_auth_observe(&auth, bm.value[BmUsbOnline], chargeNowMs());
         }
+        sheng_charge_auth_sleep(&auth, __atomic_load_n(&gAsleep, __ATOMIC_ACQUIRE));
+        if (auth.enabled && auth.online && !connectorArmed) {connectorArmed = true; connectorTimer->setTimeoutMS(1);}
         pump();
         counters();
     }
@@ -434,6 +515,8 @@ class ShengBattery : public IOPMPowerSource {
             sheng_battmgr_keyboard(&self->bm, attached);
             self->pump();
         }
+        const int asleep = __atomic_load_n(&gAsleep, __ATOMIC_ACQUIRE);
+        if (self->wasUp && asleep != self->auth.asleep) self->handle(BmAnswer);   // takes it over, and the permission with it
         if (__atomic_exchange_n(&gWatched, 0, __ATOMIC_ACQ_REL) && self->wasUp && chargeNowMs() - self->lastRefreshMs >= kWatchMs) {
             self->lastRefreshMs = chargeNowMs();
             sheng_battmgr_refresh(&self->bm, 0);
@@ -458,10 +541,10 @@ class ShengBattery : public IOPMPowerSource {
                 self->pump();
                 continue;
             }
+            const uint32_t outcomes = self->auth.outcomes;
             if (sheng_charge_auth_receive(&self->auth, data, length, chargeNowMs())) {
                 self->request->cancelTimeout();
-                if (self->auth.state == ChargeDiagnostics && !self->auth.diagnostic_cursor)
-                    sheng_battmgr_refresh(&self->bm, 1);
+                if (self->auth.outcomes != outcomes) sheng_battmgr_refresh(&self->bm, 1);
                 self->handle(BmAnswer);
                 continue;
             }
@@ -470,7 +553,7 @@ class ShengBattery : public IOPMPowerSource {
             if (onlineReply && (result == BmAnswer || result == BmCycleDone) && (self->bm.valid >> BmUsbOnline) & 1) {
                 self->usbDisconnected = self->bm.value[BmUsbOnline] == 0;
                 if (self->usbDisconnected) {
-                    sheng_charge_auth_observe(&self->auth, 0, 0, chargeNowMs());
+                    sheng_charge_auth_observe(&self->auth, 0, chargeNowMs());
                     self->authTimer->cancelTimeout();
                 }
             }
@@ -503,7 +586,7 @@ class ShengBattery : public IOPMPowerSource {
 public:
     bool startBattery() {
         sheng_battmgr_init(&bm);
-        // Disable sheng-specific dual-cell 120W charge auth by default on liuqin.
+        // Off until a test on the tablet has shown that it charges as it should: charge-auth=1 asks for it.
         uint32_t authentication = 0;
         PE_parse_boot_argn("charge-auth", &authentication, sizeof authentication);
         chargeAuthEnabled = authentication != 0;
@@ -520,9 +603,12 @@ public:
         refresh = IOTimerEventSource::timerEventSource(this, &ShengBattery::refreshAction);
         ucsiTimer = IOTimerEventSource::timerEventSource(this, &ShengBattery::ucsiTick);
         authTimer = IOTimerEventSource::timerEventSource(this, &ShengBattery::authAction);
-        if (!loop || !ringLock || !inbox || !request || !refresh || !ucsiTimer || !authTimer || loop->addEventSource(inbox) != kIOReturnSuccess ||
+        connectorTimer = IOTimerEventSource::timerEventSource(this, &ShengBattery::connectorAction);
+        if (!loop || !ringLock || !inbox || !request || !refresh || !ucsiTimer || !authTimer || !connectorTimer ||
+            loop->addEventSource(inbox) != kIOReturnSuccess ||
             loop->addEventSource(request) != kIOReturnSuccess || loop->addEventSource(refresh) != kIOReturnSuccess ||
-            loop->addEventSource(ucsiTimer) != kIOReturnSuccess || loop->addEventSource(authTimer) != kIOReturnSuccess)
+            loop->addEventSource(ucsiTimer) != kIOReturnSuccess || loop->addEventSource(authTimer) != kIOReturnSuccess ||
+            loop->addEventSource(connectorTimer) != kIOReturnSuccess)
             return false;
         native_battery_stats[0] = 1;
         const ShengAdspClient client = {&ShengBattery::dspState, &ShengBattery::dspReceive};
@@ -544,6 +630,19 @@ extern "C" void sheng_battery_watch(void) {
     IOInterruptEventSource *inbox = __atomic_load_n(&gKeyboardInbox, __ATOMIC_ACQUIRE);
     if (!inbox || __atomic_exchange_n(&gWatched, 1, __ATOMIC_ACQ_REL)) return;
     inbox->interruptOccurred(nullptr, nullptr, 0);
+}
+
+// The system goes to sleep (LiuqinSleep.cpp): nobody watches the temperatures then, so fast charging is taken back first and the firmware
+// charges on at ordinary power. Waits until it has heard of it, half a second at most. After the wake the permission is given again.
+extern "C" void sheng_battery_sleep(int sleeping) {
+    __atomic_store_n(&gAsleep, sleeping ? 1 : 0, __ATOMIC_RELEASE);
+    IOInterruptEventSource *inbox = __atomic_load_n(&gKeyboardInbox, __ATOMIC_ACQUIRE);
+    if (!inbox) return;
+    inbox->interruptOccurred(nullptr, nullptr, 0);
+    unsigned waited = 0;
+    for (; sleeping && waited < 500 && __atomic_load_n(&gPermitted, __ATOMIC_ACQUIRE); waited += 10) IOSleep(10);
+    if (waited) IOLog("liuqin battery: fast charging %s for sleep after %u ms\n",
+                      __atomic_load_n(&gPermitted, __ATOMIC_ACQUIRE) ? "still permitted" : "taken back", waited);
 }
 
 // Called by BatteryProbe.cpp once this file's classes are registered.

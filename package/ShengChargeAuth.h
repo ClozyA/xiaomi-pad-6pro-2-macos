@@ -3,21 +3,33 @@
 #define SHENG_CHARGE_AUTH_H
 #include <stdint.h>
 
-/* Xiaomi's PMIC GLINK authentication protocol, as used by sm8550-mainline
- * 87ac0f2347eb and xiaomi-mipps-auth 9176efbdf276. The firmware owns PD/PPS
- * contracts, charge pumps, current limits and thermal regulation. */
+/* Xiaomi's fast charging of liuqin (Pad 6 Pro, "MiPPS") over the battery manager of the audio DSP (PMIC GLINK).
+ *
+ * The firmware holds the PD and PPS contracts, the charge pumps and every limit of voltage, current and temperature, and nothing here
+ * writes one of them. It keeps to ordinary power (about 15 to 18 W) until this side has done what Xiaomi's system does: shown both fuel
+ * gauges and the adapter to be Xiaomi's by a challenge, and set "PD verified". That permission is given here only while the connector's
+ * temperature reaches the firmware as well (which protects the connector by it but cannot measure it), the battery is not hot and the
+ * system is awake; it is taken back when one of these ends.
+ *
+ * The property numbers are liuqin's: those of sheng (Pad 6S Pro), which this file had before, differ from the fifth on. Sources:
+ * Xiaomi's kernel source for this tablet (MiCode, liuqin-t-oss, qti_battery_charger) and yzddmr6/xiaomipad-6pro-mainline, whose
+ * docs/FASTCHARGE.md describes the sequence as it works on this hardware. */
 #define SHENG_CHARGE_REQUEST_BYTES 52u
 enum {
     ChargeIdle, ChargeGaugeCheck, ChargeGaugeChallenge, ChargeGaugeDigest, ChargeGaugeMark,
-    ChargeAdapterCheck, ChargeHostRole, ChargeVdmWrite, ChargeVdmState, ChargeVdmDigest,
-    ChargeAdapterId, ChargeVerified, ChargeReverse, ChargeCompensation, ChargePdMark,
-    ChargeDiagnostics, ChargeDone, ChargeFailed
+    ChargeContract, ChargeHostRole, ChargeVdmWrite, ChargeVdmState, ChargeVdmDigest,
+    ChargeAdapterId, ChargeCompensation, ChargeVerified, ChargeDiagnostics, ChargeDone, ChargeFailed
 };
 enum {
     ChargeAdapterSvid, ChargePdo2, ChargeAdapterIdValue, ChargeApdoMax, ChargePowerMax,
-    ChargeFastMode, ChargeQuickType, ChargePpsPtf, ChargePump1Ok, ChargePump2Ok,
+    ChargeFastMode, ChargeQuickType, ChargeRealType, ChargePump1Ok, ChargePump2Ok,
     ChargePump1Current, ChargePump2Current, ChargePumpVoltage, ChargePumpBatteryVoltage,
-    ChargeGaugeFast, ChargeVdmVersion, ChargeVdmVoltage, ChargeVdmTemperature, ChargeDiagnosticCount
+    ChargePortState, ChargeVdmVersion, ChargeVdmVoltage, ChargeVdmTemperature, ChargeDiagnosticCount
+};
+/* Why fast charging is not permitted now. */
+enum {
+    ChargeNoSupply = 1, ChargeGaugesOpen = 2, ChargeAdapterOpen = 4, ChargeConnectorUnknown = 8, ChargeBatteryUnknown = 16,
+    ChargeBatteryHot = 32, ChargeConnectorHot = 64, ChargeAsleep = 128
 };
 typedef struct {
     void (*random)(void *, uint32_t);
@@ -28,20 +40,39 @@ typedef struct {
     uint32_t state, pending, opcode, property, pending_bytes;
     uint64_t due_ms, deadline_ms;
     uint32_t generation, reads, writes, errors, timeouts, ignored, retries;
+    uint32_t outcomes;            /* counts what is worth a look at the battery: an adapter decided, a permission changed */
     uint32_t gauge_verified, adapter_verified, diagnostic_valid;
     int32_t diagnostic[ChargeDiagnosticCount];
     int32_t result, last_result, host_ready;
     uint8_t online, enabled, slave, tries, seed_index, vdm_command, diagnostic_cursor, diagnostic_due, cancelled;
+    uint8_t purpose, contract_step, attempts, parked, matched;
     uint8_t challenge[32], expected[32];
+    /* the permission */
+    int8_t written, writing;      /* what the firmware holds: 0, 1, or -1 not known */
+    uint8_t write_tries, connector_due;
+    uint32_t blocked, permissions, connector_fed;
+    int32_t connector_tenths, battery_hundredths;
+    uint64_t write_due_ms, connector_ms, battery_ms;   /* when the firmware last took a temperature; when the battery's was last read */
+    uint8_t battery_hot, connector_hot, asleep;
 } ShengChargeAuth;
 
 void sheng_charge_auth_init(ShengChargeAuth *, const ShengChargeCrypto *);
 /* Retire an attachment. An outstanding exchange keeps its queue slot until its
  * reply or timeout, so the reply cannot advance a replacement attachment. */
 void sheng_charge_auth_reconnect(ShengChargeAuth *, uint64_t now_ms);
-/* Called after a battery refresh. Authentication runs once per PD attachment. */
-void sheng_charge_auth_observe(ShengChargeAuth *, int online, int usb_type, uint64_t now_ms);
-/* All requests share the battery manager's serialized GLINK queue. */
+/* Called after a battery refresh: whether a supply is connected. The gauges are checked once per attachment, the adapter as soon as it
+ * and the firmware have agreed on a PD contract. */
+void sheng_charge_auth_observe(ShengChargeAuth *, int online, uint64_t now_ms);
+/* What the permission depends on. The connector's temperature (tenths of a degree) is also sent to the firmware. */
+void sheng_charge_auth_connector(ShengChargeAuth *, int32_t tenths);
+void sheng_charge_auth_battery(ShengChargeAuth *, int32_t hundredths, uint64_t now_ms);
+void sheng_charge_auth_sleep(ShengChargeAuth *, int asleep);
+/* What the firmware reads back as "PD verified", as part of a refresh. */
+void sheng_charge_auth_readback(ShengChargeAuth *, int32_t value);
+/* All requests share the battery manager's serialized GLINK queue. A due change of the permission and a new connector temperature go
+ * ahead of everything (guard); during an exchange of several messages nothing else may use the channel (exclusive). */
+uint32_t sheng_charge_auth_guard(ShengChargeAuth *, uint64_t now_ms, uint8_t out[SHENG_CHARGE_REQUEST_BYTES]);
+int sheng_charge_auth_exclusive(const ShengChargeAuth *);
 uint32_t sheng_charge_auth_next(ShengChargeAuth *, uint64_t now_ms, uint8_t out[SHENG_CHARGE_REQUEST_BYTES]);
 int sheng_charge_auth_receive(ShengChargeAuth *, const uint8_t *, uint32_t, uint64_t now_ms);
 void sheng_charge_auth_timeout(ShengChargeAuth *, uint64_t now_ms);

@@ -12,6 +12,8 @@
 
 extern "C" volatile uint32_t native_liuqin_gpu_submits = 0;
 extern "C" void sheng_sched_note_gpu_client_thread(void) __attribute__((weak_import));
+extern "C" void liuqin_cpu_launch(void);
+extern "C" void liuqin_gpu_launch(void);
 
 extern "C" {
 void proc_name(int pid,char *,int);
@@ -126,6 +128,7 @@ class LiuqinGpuUserClient final : public IOUserClient {
     GpuConnection *connection_=nullptr;
     IOMemoryMap *page_=nullptr;
     uint32_t closed_=0,presents_=0;                    /* presents_: it asked for frames, so the display driver counts on it */
+    uint32_t first_info_=0,first_work_=0;
     bool render_server_=false;
     IOReturn screen(GpuScreen *);
     IOReturn nextFrame(const GpuFrameWait &,GpuFrame *);
@@ -226,6 +229,8 @@ IOReturn LiuqinGpuUserClient::call(uint32_t method,const void *in,uint32_t in_by
         GpuInfo info;
         gDevice->info(connection_,&info);
         info.page=page_->getAddress();
+        // kernel::connect asks once, before Vulkan and the compiler are set up.
+        if(!render_server_ && !__atomic_exchange_n(&first_info_,1u,__ATOMIC_RELAXED))liuqin_cpu_launch();
         return reply(info);
     }
     case GpuMethodBoCreate: {
@@ -283,8 +288,11 @@ IOReturn LiuqinGpuUserClient::call(uint32_t method,const void *in,uint32_t in_by
         request(&header);  /* submit validated the header and all trailing arrays. */
         if(header.ibs>0) {
             __atomic_fetch_add(&native_liuqin_gpu_submits,1u,__ATOMIC_RELAXED);
-            if(!connection_->render_server && sheng_sched_note_gpu_client_thread)
-                sheng_sched_note_gpu_client_thread();
+            if(!connection_->render_server) {
+                if(!__atomic_load_n(&first_work_,__ATOMIC_RELAXED) &&
+                   !__atomic_exchange_n(&first_work_,1u,__ATOMIC_RELAXED))liuqin_gpu_launch();
+                if(sheng_sched_note_gpu_client_thread)sheng_sched_note_gpu_client_thread();
+            }
         }
         return reply(submitted);
     }

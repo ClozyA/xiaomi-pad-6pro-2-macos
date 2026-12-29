@@ -12,6 +12,7 @@
 //   cpu-limit-pct                    lowest effective CPU ceiling in percent
 //   gpu-mhz, gpu-max-mhz             two-second mean GPU clock (current if unavailable) and maximum clock in MHz
 //   gpu-busy-pct                     GPU busy share over the last two seconds while DCVS is active
+//   launch-cpu, launch-gpu           input floor extensions accepted since boot (not an app or frame count)
 //   refresh-hz                       software refresh target (60 Hz fallback)
 //   pending-next                     "fastboot" or "update" while the next restart goes there
 // Settable by root and by the user at the screen:
@@ -44,6 +45,8 @@ extern "C" {
 extern volatile uint64_t native_cpufreq_sum[3], native_cpufreq_sum_ns;
 extern volatile uint64_t native_cpufreq_state_sum[3];
 extern volatile uint32_t native_cpufreq_max[3];
+uint32_t liuqin_cpu_launch_count(void);
+uint32_t liuqin_gpu_launch_count(void);
 // ThermalProbe.cpp: the hottest sensor of each group at the last sample; [0] is 2 once there was one
 bool sheng_thermal_snapshot(int32_t out[THERMAL_GROUPS]);
 extern volatile uint32_t native_thermal_info[9];
@@ -112,6 +115,8 @@ class LiuqinStatus : public IOService {
         }
         sumNs = ns;
         number("power-mode", sheng_power_read_mode());
+        number("launch-cpu", liuqin_cpu_launch_count());
+        number("launch-gpu", liuqin_gpu_launch_count());
         number("cpu-limit-pct", limit / 10);
         int32_t groups[THERMAL_GROUPS];
         sheng_thermal_sample();

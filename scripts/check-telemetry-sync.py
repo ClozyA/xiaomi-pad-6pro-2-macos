@@ -146,6 +146,8 @@ void fields() {
     std::map<std::string, unsigned> values;
     auto number = [&](const char *key, unsigned value) { values[key] = value; };
     auto sheng_power_read_mode = [] { return 1u; };
+    auto liuqin_cpu_launch_count = [] { return 3u; };
+    auto liuqin_gpu_launch_count = [] { return 2u; };
     for (unsigned pass = 1; pass <= 2; ++pass) {
         native_cpufreq_sum_ns = pass * 100;
         for (unsigned d = 0; d < 3; ++d) {
@@ -161,6 +163,7 @@ void fields() {
         assert(values.at("heat-cpu"+id) == native_heat_limit_pm[d]);
     }
     assert(values.at("power-mode") == 1 && values.at("cpu-limit-pct") == 60);
+    assert(values.at("launch-cpu") == 3 && values.at("launch-gpu") == 2);
     uint32_t native_gpu_dcvs[15] = {}, extra[5] = {};
     native_gpu_dcvs[4] = 73;
     for (bool present : {false, true}) {

@@ -167,7 +167,7 @@ def main():
     for name, data in (('front.bin', front), ('tail.dtb', tail), ('page.bin', page), ('manifest.bin', manifest)):
         (args.output / name).write_bytes(data)
     shutil.copytree(args.seed, args.output / 'seed')
-    info = dict(version=args.version, name='macOS 27.3 (26C5035r)', board=board.get('description', ''), kernel_args=about['kernel_args'],
+    info = dict(version=args.version, name='macOS 27.3 (26C5035r)', board=board['board']['description'], kernel_args=about['kernel_args'],
                 system=dict(url=url, image_bytes=root['image_bytes'], manifest_sha256=root['manifest_sha256'], windows=windows), kernelcache=cache,
                 payload_sha256=sha(bytes(fat.v)), files={p.name: sha_of(p) for p in sorted(args.output.iterdir()) if p.is_file()})
     (args.output / 'pack.json').write_text(json.dumps(info, indent=1, sort_keys=True) + '\n')

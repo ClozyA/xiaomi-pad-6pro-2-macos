@@ -27,11 +27,12 @@
 
 ### P1　收口 TM512 的上游更新入口与测试脚本不一致
 
-- **问题**：[TM512.md](TM512.md#L10) 与 [setup.py](../installer/tablet/setup.py#L283-L300) 已特意移除内置安装器的上游华星版更新入口，防止天马 512 GB 机型误刷华星 256 GB 包；但：
-  1. 桌面状态栏软件配置 [status/profile.json5](../status/profile.json5#L9-L14) 仍指向 `github: "fangjiejiee/xiaomi-pad-6pro-2-macos"`，且 `boot_switch.targets` 仍保留 `update` 目标（[status/profile.json5](../status/profile.json5#L48-L51)），用户在桌面收到华星版更新提示并点击“重启并更新”会与 TM512 策略冲突；
-  2. [setup.py](../installer/tablet/setup.py#L40-L41) 仍残留上游 `RELEASE` / `LATEST` URL；
-  3. [check-installer-vm.py](../scripts/check-installer-vm.py#L526) 的可选 `online` 场景仍点击已移除的“检查更新”入口。
-- **建议与验收**：将 `status/profile.json5` 的更新源改为 TM512 专用发布仓库（或明确禁用自动检查更新与 `update` 重启目标）；同步清理或适配 `setup.py` 上游地址与 `check-installer-vm.py`，补充“上游入口不可见、错误包被拒绝、本地更新保留数据”测试。
+**已修复，主机回归通过，未在真机验证。** [MiPadTools](../status/profile.json5) 只检查 ClozyA 仓库的发布，更新说明指向 [TM512 文档](TM512.md)，重启目标只保留 Fastboot。版本文件目录不变。
+
+- [安装器](../installer/tablet/setup.py) 默认拒绝在线更新，写入前核对本地包的机型、容量和触控固件参数。[打包脚本](../scripts/make-installer-pack.py) 从配置的 `[board]` 读取机型描述。
+- [0.1.7 重打包脚本](../scripts/tm512.py) 将 `disk.py`、`setup.py` 和 `system.py` 统一为 LF 换行后一起替换，再从生成的镜像中逐一比对内容并检查语法，避免新版安装器调用旧版恢复模块。
+- [状态栏检查](../scripts/check-status.py)和 [TM512 测试](../scripts/check-tm512.py)覆盖配置、首页入口、默认拒绝联网、错误包及非 TM512 分区。[恢复测试](../scripts/check-installer-recovery.py)核对本地更新中断续传后用户数据保持不变。
+- [VM 脚本](../scripts/check-installer-vm.py)用本地更新场景替代原在线场景。本机无 QEMU，仅检查了脚本语法和场景逻辑。
 
 ---
 
@@ -93,7 +94,7 @@
 | --- | --- | --- |
 | P1 | [移植记录工作流](../.github/workflows/porting-record.yml) 按基线检查变更。单独校验 13 个区域通过，对比 `main`（`cd07ff9`）失败 | 在 [porting.toml](../porting.toml) 补充下表 5 个区域的源码发现与主机证据，按实际 PR 基线复测，保留真机待验证标记 |
 | P1 | 仓库已有 **37 个** `scripts/check-*.py`，但 [TM512 构建工作流](../.github/workflows/build-tm512-installer.yml#L258-L280) 仅跑 `check-build-args.py` 与 `check-tm512.py` 两项 | 新增轻量 `ubuntu-latest` PR/push 回归工作流，按工具链依赖分组自动运行全部纯宿主 `check-*.py`（Linux 下启用 ASan/UBSan），守住后续合并 `upstream/main` 的回归风险 |
-| P1 | [构建脚本](../scripts/build-installer.py#L221) 检查了镜像拼装，工作流仅核验暂存 `pack.json` 与 `installer.json` | 从最终 `installer.img` 独立解包，验证两份 DTB、启动菜单固件、实际启动参数、文件哈希与分区检查逻辑，并用替换单组件负例验证校验有效（参考 [tm512.py](../scripts/tm512.py#L163)） |
+| P1 | [构建脚本](../scripts/build-installer.py#L221) 检查了镜像拼装，工作流仅核验暂存 `pack.json` 与 `installer.json` | 从最终 `installer.img` 独立解包，验证两份 DTB、启动菜单固件、实际启动参数、文件哈希与分区检查逻辑，并用替换单组件负例验证校验有效（参考 [tm512.py](../scripts/tm512.py#L167)） |
 | P2 | [build-mac.sh](../scripts/build-mac.sh#L40) 使用多个 `latest` 地址；[build-tm512-installer.yml](../.github/workflows/build-tm512-installer.yml) 每次从零编译 LLVM + Mesa（TurnipMetal）并安装 `tools/` | 固定工具版本与 SHA-256 摘要；按 `userland/metal/` + `scripts/build-turnip-metal.py` 哈希缓存 `TurnipMetal.bundle`，并按 OS/架构/锁文件缓存 `tools/`，大幅缩短重复出包耗时 |
 | P2 | [board.toml](../board.toml#L96) 仍保留 `debug=0x14e`，[patches/xnu-12377/series](../patches/xnu-12377/series) 保留多条 bring-up 诊断补丁（`latency-trace`、`exit-latency`、`unnest-trace`、`main-thread-profile`、`process-exit-log` 等） | 逐项核查这些补丁在 `diag != 1` 时是否零/近零热路径开销，确认正式包是否可精简调试参数 |
 

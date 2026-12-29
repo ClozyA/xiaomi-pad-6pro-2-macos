@@ -11,6 +11,7 @@ from pathlib import Path as P
 import start_image as si
 
 ROOT = P(__file__).resolve().parents[1]
+INSTALLER_FILES = ("disk.py", "setup.py", "system.py")
 if not __debug__:
     raise RuntimeError("TM512 requires assertions enabled")
 
@@ -94,6 +95,15 @@ def panel(tree):
     return bytes(data)
 
 
+def installer_files():
+    return {
+        "opt/installer/installer/tablet/" + n: (ROOT / "installer/tablet" / n)
+        .read_bytes()
+        .replace(b"\r\n", b"\n")
+        for n in INSTALLER_FILES
+    }
+
+
 def build():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("installer", type=P)
@@ -131,13 +141,7 @@ def build():
         "installer.dtb": panel(f["pack/installer.dtb"]),
     }
     j["files"].update({n: sha(b) for n, b in changes.items()})
-    mods = {
-        "opt/installer/installer/tablet/" + n: (ROOT / "installer/tablet" / n)
-        .read_bytes()
-        .replace(b"\r\n", b"\n")
-        for n in ("disk.py", "setup.py")
-    }
-    first = zstd(edit(x, mods), "-17", "-T4")
+    first = zstd(edit(x, installer_files()), "-17", "-T4")
     env.update(initrd=len(first), initrd_sha256=sha(first))
     changes["pack.json"] = (json.dumps(j, indent=1, sort_keys=True) + "\n").encode()
     both = first + zstd(
@@ -174,11 +178,9 @@ def verify(out, expected, volume, firmware):
     assert volume.count(b"touch-fw=1") == 2 and firmware in volume
     installer = files(x)
     assert firmware in installer.values()
-    for name in ("disk.py", "setup.py"):
-        data = installer["opt/installer/installer/tablet/" + name]
-        assert data == (ROOT / "installer/tablet" / name).read_bytes().replace(
-            b"\r\n", b"\n"
-        )
+    for name, source in installer_files().items():
+        data = installer[name]
+        assert data == source, name
         compile(data, name, "exec")
 
 

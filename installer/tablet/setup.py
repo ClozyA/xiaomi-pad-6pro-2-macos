@@ -37,10 +37,10 @@ import start_image  # noqa: E402
 import system  # noqa: E402
 from disk import GIB, Refused, need  # noqa: E402
 
-# The newest release, by GitHub's interface and by its website. From some networks in China the website answers only now and then, while the
-# interface and the server that holds the files always do; the interface answers 60 questions an hour from one address.
-RELEASE = 'https://api.github.com/repos/fangjiejiee/xiaomi-pad-6pro-2-macos/releases/latest'
-LATEST = 'https://github.com/fangjiejiee/xiaomi-pad-6pro-2-macos/releases/latest/download/'
+# Only the host download tests supply release endpoints.
+RELEASE = ''
+LATEST = ''
+TM512_ONLY = 'TM512: 请使用天马专用安装包。'
 LEAST_MACOS = 24          # GiB for the user's data
 WIPE = 16 << 20
 INITRD = Path('/sys/firmware/initrd')
@@ -309,7 +309,7 @@ class Installer:
         text = 'macOS 和安卓都在这台平板上。' if installed and present.android else 'macOS 已经装在这台平板上。' if installed else \
             '平板的存储会分成两份，安卓和 macOS 各用一份，每次开机都可以选进哪个。'
         choice = self.ui.choose('你想做什么？', text, items, note=f'TM512 {pack.version if pack else present.about.get("version", "")}')
-        {'update': self.update, 'continue': self.go_on, 'install': self.install, 'online': self.newer, 'android': self.android, 'power': self.power}[choice]()
+        {'update': self.update, 'continue': self.go_on, 'install': self.install, 'android': self.android, 'power': self.power}[choice]()
 
     def asked(self):
         """What wished() says, without the first page."""
@@ -412,6 +412,13 @@ class Installer:
 
     def ready(self, android=True):
         tablet = self.tablet
+        if self.pack:
+            # Both the repacked release and the source build identify the storage and panel.
+            info = self.pack.info
+            board = info.get('board', '')
+            args = info.get('kernel_args', '')
+            need(isinstance(board, str) and 'liuqin' in board and '12GB/512GB' in board and isinstance(args, str)
+                 and [arg for arg in args.split() if arg.startswith('touch-fw=')] == ['touch-fw=1'], TM512_ONLY)
         need(tablet.memory > 10 * GIB, 'only the 12 GB model is supported')
         apple.ready()
         payload.ready()
@@ -659,10 +666,12 @@ class Installer:
     # ---- a newer installer from the internet
 
     def newer(self):
-        raise Refused('TM512: 请使用天马专用安装包。')
+        raise Refused(TM512_ONLY)
 
     def open(self, name, **headers):
         """A file of the newest release."""
+        if not RELEASE or not LATEST:
+            raise Refused(TM512_ONLY)
         for _ in range(2):      # now and then a connection does not come about
             try:
                 if not self.files:

@@ -39,6 +39,7 @@ extern volatile int32_t native_backlight_stats[16] __attribute__((weak_import));
 }
 
 #include "../../package/InputWake.h"
+#include "../../package/RefreshPolicy.h"
 
 static InputWake gInputWake;
 extern "C" void sheng_gpu_dcvs_input_wake(void) {
@@ -716,11 +717,13 @@ static void gpu_dcvs_loop(void *, wait_result_t)
     uint32_t touches = user_inputs();
     gInputWake.configure(inputWake, boost_abs);
     bool idle = false;
+    const auto refresh = liuqin::refresh(PE_boot_args());
+    bool pacing = false;
     bool was_screen_off = false, was_sleeping = false;
 
     for (;;) {
         if (was_sleeping || was_screen_off) IOSleep(was_sleeping ? 250 : 128);
-        else gInputWake.wait(touch_end);
+        else gInputWake.wait(touch_end, refresh.pollMs(pacing));
         const uint64_t busy = gmu_busy_ticks();
         const uint64_t t = mach_absolute_time();
         uint64_t ns = 0;
@@ -789,6 +792,9 @@ static void gpu_dcvs_loop(void *, wait_result_t)
             if (want > top) want = top;
         }
 
+        // A single quiet sample between frames should not double the next
+        // wait. Return to the idle cadence after the existing 80 ms grace.
+        pacing = !screen_off && !sleeping && (!idle || t < touch_end);
         if (want != cur || vote_dirty) {
             const unsigned bus = PongAdrenoPowerLevels[PongAdrenoPowerLevelCount - want].bus;
             if (PongAdrenoGmuVotePerfLevel(&gmu, want, bus) == PongGpuSuccess) {

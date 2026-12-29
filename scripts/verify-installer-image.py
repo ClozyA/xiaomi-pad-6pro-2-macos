@@ -111,7 +111,9 @@ def check_args(line):
     args = line.split()
     for token in ("touch-fw=0", "usb=4", "exec-log=1"):
         require(token not in args, f"kernel_args: forbidden {token}")
-    for token in ("touch-fw=1", "gpu-turnip=1", "usb=1", *minimum):
+    for arg in args:
+        require(arg.partition("=")[0] not in ("dpu", "panel-hz"), f"kernel_args: forbidden {arg}")
+    for token in ("touch-fw=1", "gpu-turnip=1", "usb=1", "vsync=60", "vsync-fixed=1", "dpu-scanout=0", *minimum):
         key = token.partition("=")[0]
         require([arg for arg in args if arg.partition("=")[0] == key] == [token],
                 f"kernel_args: expected exactly one {token}")

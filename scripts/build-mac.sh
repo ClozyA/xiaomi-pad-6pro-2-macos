@@ -7,7 +7,7 @@
 #   scripts/build-mac.sh account [custom]      the tablet's account: admin with the password admin, or, with custom, one it asks you for;
 #                                              needs this Mac's password too, so run it yourself in Terminal
 #   scripts/build-mac.sh driver                TurnipMetal, the graphics driver for the Adreno 730
-#   scripts/build-mac.sh boot NAME [ARG...]    first-start/boot-NAME.img; each ARG is a kernel argument, such as data-reset=1
+#   scripts/build-mac.sh boot NAME [ARG...]    first-start/boot-NAME.img; e.g. boot hz120 vsync=120 (inherits vsync-fixed=1)
 #   scripts/build-mac.sh system                first-start/userdata-root.simg, the system for the userdata partition
 #   scripts/build-mac.sh pack VERSION          pack/VERSION, what scripts/build-installer.py puts into installer.img; after the step system;
 #                                              the first time it asks for this Mac's password

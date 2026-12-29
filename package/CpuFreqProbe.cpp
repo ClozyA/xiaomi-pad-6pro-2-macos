@@ -65,7 +65,7 @@ volatile uint64_t native_cpufreq_state_sum[3];
 volatile uint32_t native_cpufreq_max[3];
 // Mode 4: touch boosts started since boot
 volatile uint32_t native_cpufreq_boosts;
-// Mode 4: frame floors started, 16 ms windows spent in one
+// Mode 4: frame floors started, sampling windows spent in one
 volatile uint32_t native_cpufreq_frame[2];
 // Mode 4, per domain: busy windows (busiest CPU >= 50 %), throttled ones among them, lowest domain state (MHz) in a throttled one
 volatile uint32_t native_cpufreq_throttle[9];
@@ -90,6 +90,7 @@ static_assert(sizeof(native_cpufreq_rec) == 32, "cpufreq record");
 enum {kCpuFreqRing = 32768};   // BootDiagExport.c CpuFreqRing
 
 #include "InputWake.h"
+#include "RefreshPolicy.h"
 
 static InputWake gInputWake;
 extern "C" void sheng_cpufreq_input_wake(void) {
@@ -348,6 +349,7 @@ void governorThread(void *, wait_result_t) {
     gInputWake.configure(inputWake, boostAbs);
     uint64_t frameAbs = 0, frameEnd = 0;
     nanoseconds_to_absolutetime((uint64_t)gFrameMs * 1000000, &frameAbs);
+    const auto refresh = liuqin::refresh(PE_boot_args());
     uint32_t submits = gpuSubmits(), recent = 0;
     uint64_t winNs = 0, khzNs[3] = {}, busyNs[3] = {};
     uint32_t changes[3] = {};
@@ -362,7 +364,7 @@ void governorThread(void *, wait_result_t) {
                                   __atomic_load_n(&sheng_system_sleeping, __ATOMIC_ACQUIRE);
         if (sleepPending) IOSleep(250);
         else if (offBeforeWait) waitForPanelWake();
-        else gInputWake.wait(boostEnd);
+        else gInputWake.wait(boostEnd, refresh.pollMs(recent != 0 || lastT < boostEnd));
         const bool screenOff = samplePanel(wasOff, seen);
         const uint64_t t = mach_absolute_time(), dt = t - lastT;
         lastT = t;

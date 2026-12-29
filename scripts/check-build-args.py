@@ -27,6 +27,11 @@ def main():
     if "usb=1" not in args:
         raise SystemExit("board.toml: missing usb=1")
     check_release("board.toml", args)
+    for token in ("vsync=60", "vsync-fixed=1", "dpu-scanout=0"):
+        if [a for a in args if a.partition("=")[0] == token.partition("=")[0]] != [token]:
+            raise SystemExit(f"board.toml: expected exactly one {token}")
+    if any(a.partition("=")[0] in ("dpu", "panel-hz") for a in args):
+        raise SystemExit("board.toml: unexpected panel override or DPU probe")
     policy = (ROOT / "package/BootWatchdogPolicy.c").read_text(encoding="utf-8")
     hide, = re.findall(r' vmm-hide=([^" ]+)', policy)
     if len(hide.encode("ascii")) > 255 or not {"Weather", "WeatherWidget", "locationd"} <= set(hide.split(",")):
@@ -37,6 +42,10 @@ def main():
     check_release("package()", body(script, "package"))
     pack = body(script, "pack")
     check_release("pack()", pack)
+    if 'for arg in "$@"; do args+=(--kernel-arg "$arg"); done' not in body(script, "package"):
+        raise SystemExit("package(): kernel overrides no longer forwarded")
+    if re.search(r'\b(?:vsync(?:-fixed)?|panel-hz|dpu(?:-scanout)?)=', pack + body(script, "package") + body(script, "boot")):
+        raise SystemExit("build-mac.sh must inherit display defaults")
     if not re.search(r"(?m)^[ \t]*package[ \t]+\S", pack):
         raise SystemExit("pack(): missing package call")
     boot = body(script, "boot")

@@ -191,7 +191,7 @@ void gpuSleep() {
     const uint64_t ns = 16000000, busy_ns = ns, wake_abs = 50000000, boost_abs = 300000000;
     uint64_t t = 0, idle_since = 0, touch_end = 0, wake_end = 0, win_mhz = 0;
     unsigned cur = g_gpu_cur, touches = inputs;
-    bool was_sleeping = false, idle = true;
+    bool was_sleeping = false, idle = true, pacing = false;
     const bool active = true, screen_off = false;
 """ + fragment(GPU, "    uint32_t mhz[PongAdrenoPowerLevelCount", "    IOLockLock(g_dcvs_lock);") + r"""
     auto tick = [&] {
@@ -199,6 +199,7 @@ void gpuSleep() {
 """ + fragment(GPU[GPU.index("static void gpu_dcvs_loop("):], "        IOLockLock(g_dcvs_lock);",
                "        if (win_ns >=") + r"""
         assert(!gpuLock.held && was_sleeping == bool(sheng_system_sleeping));
+        assert(pacing == !was_sleeping);
     };
     tick();
     assert(g_gpu_cur > 1 && touch_end > t && wake_end > t);

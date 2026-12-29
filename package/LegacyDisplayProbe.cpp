@@ -12,6 +12,7 @@
 #include <kern/thread.h>
 #include <sys/proc.h>
 #include <pexpert/pexpert.h>
+#include "RefreshPolicy.h"
 #include <mach/kmod.h>
 #include <machine/machine_routines.h>
 extern "C" kmod_info_t g_kernel_kmod_info;
@@ -231,7 +232,17 @@ static volatile unsigned vsyncHz;
 // Each tick event while the diagnostic export holds a ring (BootDiagExport.c kernel.vsync.bin): (mach time << 3) | event, events as above
 // (0 armed, 1 sent, 2 idle stop, 3 late, 4 started, 5 refresh reported). native_legacy_vsync_count counts every one.
 extern "C" {uint64_t *native_legacy_vsync_ring;volatile uint32_t native_legacy_vsync_count;}
+unsigned native_legacy_refresh_hz(void) {
+    static unsigned cached;
+    unsigned hz = __atomic_load_n(&cached, __ATOMIC_ACQUIRE);
+    if (!hz) {
+        hz = liuqin::refresh(PE_boot_args()).hz;
+        __atomic_store_n(&cached, hz, __ATOMIC_RELEASE);
+    }
+    return hz;
+}
 void native_legacy_vsync_observed(unsigned event,unsigned hz) {
+    if(event==4)IOLog("liuqin-display: software timer ready %uHz (client driven)\n",hz);
     if(event<6)vsyncEvents[event]=vsyncEvents[event]+1;
     vsyncHz=hz;
     if(uint64_t *ring=native_legacy_vsync_ring) {

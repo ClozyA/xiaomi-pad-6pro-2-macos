@@ -22,13 +22,13 @@ struct InputWake {
             thread_wakeup(event_t(&pending));
     }
 
-    void wait(uint64_t until) {
+    void wait(uint64_t until, unsigned ms = 16) {
         if (!__atomic_load_n(&enabled, __ATOMIC_ACQUIRE)) {
-            IOSleep(16);
+            IOSleep(ms);
             return;
         }
         __atomic_store_n(&boostedUntil, until, __ATOMIC_RELEASE);
-        assert_wait_timeout(event_t(&pending), THREAD_UNINT, 16, NSEC_PER_MSEC);
+        assert_wait_timeout(event_t(&pending), THREAD_UNINT, ms, NSEC_PER_MSEC);
         // Cover reports before registration, including while processing the last sample.
         if (__atomic_load_n(&pending, __ATOMIC_ACQUIRE)) thread_wakeup(event_t(&pending));
         thread_block(THREAD_CONTINUE_NULL);

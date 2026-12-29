@@ -91,6 +91,9 @@ for board, args in (("liuqin 12GB/256GB", "touch-fw=1"), ("liuqin 12GB/512GB", "
         m["Installer"](UI(), tab, wrong).update()
 with patch.object(m["apple"], "ready"), patch.object(m["payload"], "ready"), patch.object(m["shutil"], "which", return_value="zstd"):
     config = tomllib.loads((ROOT / "board.toml").read_text(encoding="utf-8"))
+    defaults = config["payload"]["kernel_args"]
+    assert sorted(a for a in defaults if a.partition("=")[0] in {"vsync", "vsync-fixed", "dpu-scanout"}) == [
+        "dpu-scanout=0", "vsync-fixed=1", "vsync=60"]
     for board, args in (("Xiaomi Pad 6 Pro liuqin TM512 (12GB/512GB Tianma)", "debug=1 touch-fw=1"),
                         (config["board"]["description"], " ".join(config["payload"]["kernel_args"]))):
         pack = NS(info=dict(board=board, kernel_args=args), ready=Mock())

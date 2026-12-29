@@ -52,7 +52,7 @@ def check_sources():
     check("CPU", cpu, "__atomic_exchange_n(&gPanelWake, 0u, __ATOMIC_ACQUIRE);",
           "const bool offBeforeWait = samplePanel(wasOff, seen);",
           "const bool sleepPending = " + sleeping, "if (sleepPending) IOSleep(250);",
-          "else if (offBeforeWait) waitForPanelWake();", "else gInputWake.wait(boostEnd);",
+          "else if (offBeforeWait) waitForPanelWake();", "else gInputWake.wait(boostEnd, refresh.pollMs(recent != 0 || lastT < boostEnd));",
           "const bool screenOff = samplePanel(wasOff, seen);", "if (!dt) continue;", "gInputWake.acknowledge();",
           "IOLockLock(gLock);", "const bool sleeping = " + sleeping,
           "if (!screenOff && !sleeping && boostAbs", "if (!screenOff && !sleeping && frameAbs",
@@ -62,7 +62,7 @@ def check_sources():
           "if (prevCur > top || ((screenOff || sleeping) && prevCur > want)) down[d] = 4;", "IOLockUnlock(gLock);")
     check("GPU", gpu, "bool was_screen_off = false, was_sleeping = false;",
           "for (;;) { if (was_sleeping || was_screen_off) IOSleep(was_sleeping ? 250 : 128);",
-          "else gInputWake.wait(touch_end);", "if (!ns) continue;", "gInputWake.acknowledge();",
+          "else gInputWake.wait(touch_end, refresh.pollMs(pacing));", "if (!ns) continue;", "gInputWake.acknowledge();",
           "const bool screen_off = (&native_backlight_stats != nullptr) && "
           "(native_backlight_stats[0] >= 3) && (native_backlight_stats[2] == 0);",
           "was_screen_off = screen_off;", "IOLockLock(g_dcvs_lock);", "const bool sleeping = " + sleeping,
@@ -152,7 +152,7 @@ void thread_wakeup(event_t event) {
     if (waiting == event) waiting = nullptr;
 }
 void assert_wait_timeout(event_t event, int, unsigned ms, int scale) {
-    assert(!waiting && (ms == 16 || ms == (event == &gHeatPanelWake ? 1000u : 128u)) && scale == NSEC_PER_MSEC);
+    assert(!waiting && (ms == 16 || ms == 8 || ms == 7 || ms == (event == &gHeatPanelWake ? 1000u : 128u)) && scale == NSEC_PER_MSEC);
     timeoutMs = ms;
     if (early) early();
     waiting = event;
@@ -180,6 +180,8 @@ std::vector<int> notifications;
 void (*sheng_wifi_awdl_panel_power)(int) = [](int on) { notifications.push_back(on); };
 uint64_t mach_absolute_time();
 #include "InputWake.h"
+#include "RefreshPolicy.h"
+liuqin::Refresh refresh{60, false};
 static InputWake gInputWake;
 // HELPERS
 auto wakeHook = &sheng_cpufreq_panel_wake;
@@ -294,6 +296,19 @@ int main() {
     assert(elapsed == 128 && notifications.size() == 9 && notifications.back() == 0);
     light();
     testInputWake();
+    for (unsigned hz : {60u, 120u, 144u}) {
+        refresh = {hz, false};
+        for (unsigned n = 0; n < 5; ++n) cycle(nullptr);
+        assert(elapsed == 16);
+        ++submitsCount;
+        cycle(nullptr);
+        assert(elapsed == 16);
+        const auto floors = native_cpufreq_frame[1];
+        ++submitsCount;
+        cycle(nullptr);
+        assert(elapsed == (hz == 60 ? 16u : hz == 120 ? 8u : 7u));
+        assert(native_cpufreq_frame[1] == floors + 1);
+    }
     for (unsigned timing : {0u, 1u, 2u}) {
         dark();
         __atomic_exchange_n(&gHeatPanelWake, 0u, __ATOMIC_ACQUIRE);

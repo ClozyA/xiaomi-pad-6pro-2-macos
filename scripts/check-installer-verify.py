@@ -18,7 +18,7 @@ TM = (ROOT / "firmware/novatek/novatek_nt36532_m81_fw_tm.bin").read_bytes()
 CSOT = (ROOT / "firmware/novatek/novatek_nt36532_m81_fw_csot.bin").read_bytes()
 BOARD = tomllib.loads((ROOT / "board.toml").read_text(encoding="utf-8"))
 MINIMUM = next(arg for arg in BOARD["payload"]["kernel_args"] if arg.startswith("gpu-dcvs-min="))
-ARGS = f"touch-fw=1 gpu-turnip=1 usb=1 {MINIMUM}"
+ARGS = f"touch-fw=1 gpu-turnip=1 usb=1 vsync=60 vsync-fixed=1 dpu-scanout=0 {MINIMUM}"
 
 
 def sha(data):
@@ -103,6 +103,13 @@ def main():
 
         check()
         check(boot=2)
+        for token in ("vsync=60", "vsync-fixed=1", "dpu-scanout=0"):
+            for bad in ("", token + " " + token, token.split("=")[0] + "=2"):
+                check(f"expected exactly one {token}", args=ARGS.replace(token, bad))
+        for hz in (120, 144):
+            check("expected exactly one vsync=60", args=ARGS.replace("vsync=60", f"vsync={hz}"))
+        for arg in ("dpu=2", "panel-hz=144"):
+            check(f"forbidden {arg}", args=ARGS + " " + arg)
         check("boot DTB", tree="csot")
         check("pack/installer.dtb: expected Tianma", panel="csot")
         check("pack/start.bin: expected Tianma", stage=CSOT)

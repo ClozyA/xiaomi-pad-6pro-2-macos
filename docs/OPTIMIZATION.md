@@ -96,8 +96,8 @@
 | 优先级 | 证据 | 建议与验收 |
 | --- | --- | --- |
 | P1 | **已补齐，三项基线校验全部通过，真机待验证标记已保留**。[porting.toml](../porting.toml) 已补充全部变更区域的源码发现与主机证据 | 单独校验、`--base cd07ff9`（`main`）与 `--base dd51f6f`（`upstream/main`）均通过 13 个区域检查，未声称 `device-verified` |
-| P1 | **已实现，远端 CI 尚未触发**。41 个 `scripts/check-*.py` 中，32 个只需本仓源码，其中 20 个支持 Windows MinGW | [宿主回归工作流](../.github/workflows/host-checks.yml) 在 PR、指定分支 push 和手动触发时，通过[统一入口](../scripts/run-host-checks.py)运行 Ubuntu 宿主检查。新增脚本未分类、重复分类或清单失效都会报错 |
-| P1 | **已实现，本地合成镜像通过，未运行远端 CI 或真机**。[构建工作流](../.github/workflows/build-tm512-installer.yml) 在上传前调用[独立校验器](../scripts/verify-installer-image.py)解包最终 `dist/installer.img` | 核对外部摘要与版本、两份 DTB、启动菜单和环境层的天马固件、镜像内启动参数、文件哈希与安装器源码。用解包出的 `disk.py` 检查内存中的分区边界。[主机自测](../scripts/check-installer-verify.py)覆盖 v4 和构建脚本沿用的 v2 布局及 19 个单项负例 |
+| P1 | **已实现，远端 CI 尚未触发**。44 个 `scripts/check-*.py` 中，35 个只需本仓源码，其中 24 个支持 Windows MinGW | [宿主回归工作流](../.github/workflows/host-checks.yml) 在 PR、指定分支 push 和手动触发时，通过[统一入口](../scripts/run-host-checks.py)运行 Ubuntu 宿主检查。新增脚本未分类、重复分类或清单失效都会报错 |
+| P1 | **已实现，本地合成镜像通过，未运行远端 CI 或真机**。[构建工作流](../.github/workflows/build-tm512-installer.yml) 在上传前调用[独立校验器](../scripts/verify-installer-image.py)解包最终 `dist/installer.img` | 核对外部摘要与版本、两份 DTB、启动菜单和环境层的天马固件、镜像内启动参数、文件哈希与安装器源码。用解包出的 `disk.py` 检查内存中的分区边界。[主机自测](../scripts/check-installer-verify.py)覆盖 v4 和构建脚本沿用的 v2 布局及启动参数等单项负例 |
 | P2 | [构建工作流](../.github/workflows/build-tm512-installer.yml) 已接入 `TurnipMetal.bundle`、`tools/` 和 Linux 安装器 `build/installer/inputs/` 缓存，远端 CI 尚未复跑 | `tools/` 按系统、架构和构建脚本哈希区分，命中后仍执行工具校验与补装。Linux 输入缓存按 `installer/inputs.toml` 哈希区分。[build-mac.sh](../scripts/build-mac.sh#L40) 的 `latest` 下载地址待在 macOS 上联网核验后再固定版本和 SHA-256 摘要。 |
 | P2 | [board.toml](../board.toml#L96) 仍保留 `debug=0x14e`，[patches/xnu-12377/series](../patches/xnu-12377/series) 保留多条 bring-up 诊断补丁（`latency-trace`、`exit-latency`、`unnest-trace`、`main-thread-profile`、`process-exit-log` 等） | 逐项核查这些补丁在 `diag != 1` 时是否零/近零热路径开销，确认正式包是否可精简调试参数 |
 
@@ -122,14 +122,14 @@
 3. **SM8475 / Adreno 730 的 GPU IFPC 与 LLCC**：[GpuIfpc.h](../package/GpuIfpc.h) 与 [GpuLlcc.h](../package/GpuLlcc.h) 目前仅面向 SM8550/A740，未接入 `drivers/LiuqinAdreno/`，导致 A730 GX 域常开（[LiuqinGpuStart.cpp](../drivers/LiuqinGpu/LiuqinGpuStart.cpp#L97)）。适配 A730 IFPC 与 SM8475 GPU/GPUHTW LLCC slice 可同时降低帧间待机功耗与渲染期 DDR 带宽压力。
 4. **显示送显与 GPU 调度管线**：
    - **送显**已实现[输入唤醒与送显](#输入唤醒与送显)中的查找缓存和旋转命令复用。每帧仍按序列号导入，未跨帧保留源图像。
-   - **中长期**：推进硬件鼠标指针、DPU 硬件扫描输出（当前 `dpu-scanout=0`）/ 120 Hz 或静止降刷（当前固定 `vsync=60`），以及将 [GpuScheduler.cpp](../drivers/LiuqinGpu/core/GpuScheduler.cpp) 拆分为桌面合成器 + 应用双硬件队列，缓解重 GPU 负载下掉帧并实现单进程挂死隔离。
+   - **中长期**：推进硬件鼠标指针、DPU 硬件扫描输出（当前 `dpu-scanout=0`）、物理高刷或静止降刷（当前仅支持软件定时），以及将 [GpuScheduler.cpp](../drivers/LiuqinGpu/core/GpuScheduler.cpp) 拆分为桌面合成器 + 应用双硬件队列，缓解重 GPU 负载下掉帧并实现单进程挂死隔离。
 5. **后续维护（P2 / P3）**：集中维护机型、面板、GPT 边界与默认空间配置并保留写盘前独立校验；文档明确区分 [0.1.7 重打包](TM512.md) 与 [0.1.8 系列源码构建](../.github/workflows/build-tm512-installer.yml)；按模块拆分过长驱动函数并统一 LF 换行符、测试入口与编译器配置（重构前保持行为测试覆盖）。
 
 ---
 
 ## 本地复测
 
-在仓库根目录使用 PowerShell 7、uv 和 Python 3.13。Windows MinGW GCC/G++ 与 zstd 可运行 23 项（含 Wi-Fi 扫描和 Metal 主机测试），其中 Metal 跳过 POSIX 子进程测试和 sanitizer。另跳过 11 项需要 Linux 工具链的检查和 9 项外部依赖检查。`--list` 仅校验清单并显示当前平台的选择及跳过原因。
+在仓库根目录使用 PowerShell 7、uv 和 Python 3.13。Windows MinGW GCC/G++ 与 zstd 可运行 24 项（含 Wi-Fi 扫描和 Metal 主机测试），其中 Metal 跳过 POSIX 子进程测试和 sanitizer。另跳过 11 项需要 Linux 工具链的检查和 9 项外部依赖检查。`--list` 仅校验清单并显示当前平台的选择及跳过原因。
 
 ```powershell
 $env:PYTHONUTF8 = '1'
@@ -140,7 +140,7 @@ $python = uv python find 3.13
 if ($LASTEXITCODE -ne 0) { throw '宿主回归失败' }
 ```
 
-Linux 使用同一入口。工作流在 `ubuntu-latest` 上安装 GCC、G++、Clang、Clang sanitizer 运行库与 zstd，覆盖 7 项 Python 和 26 项 C/C++ 检查。入口通过临时 `CC`、`CXX` 包装脚本补齐 ASan/UBSan，直接调用 `cc`、`c++`、`clang` 或 `clang++` 的测试程序已有 sanitizer 参数。Metal 着色器另用 `clang++` 检查语法。启动菜单与启动画面不生成预览，无需 Pillow。
+Linux 使用同一入口。工作流在 `ubuntu-latest` 上安装 GCC、G++、Clang、Clang sanitizer 运行库与 zstd，覆盖 7 项 Python 和 28 项 C/C++ 检查。入口通过临时 `CC`、`CXX` 包装脚本补齐 ASan/UBSan，直接调用 `cc`、`c++`、`clang` 或 `clang++` 的测试程序已有 sanitizer 参数。Metal 着色器另用 `clang++` 检查语法。启动菜单与启动画面不生成预览，无需 Pillow。
 
 以下名称省略 `check-` 和 `.py`，两端都跳过。
 
@@ -174,3 +174,47 @@ git diff --check
 LiuqinGpu 对表面对象和帧描述符分别保留最近三次不同的查找结果。TurnipMetal 复用旋转命令，逐帧更新 `ScreenRows`，提交后仍同步等待，随后释放源帧。XNU 在 BSD 初始化时读取退出诊断开关，AppSync 缓存启动参数判断。
 
 主机模拟覆盖输入等待竞态、缓存查找、连续送显和故障后重新录制。尚未在平板上测量应用启动、帧时间或功耗。
+
+## 软件刷新率测试
+
+天马 TM512 和华星共用同一套定时策略，各自保留原有触控固件。发行版沿用 `vsync=60 vsync-fixed=1 dpu-scanout=0`。测试镜像用一个 `vsync` 覆盖默认值。仅接受十进制 60、120、144，高刷还需要唯一的 `vsync-fixed=1`。缺少速率、重复、非法值或高刷缺少固定模式都会回到 60。没有 `panel-hz` 开关。
+
+| 软件目标 | 定时器周期（ns） | CPU / GPU 活动采样（ms） |
+| --- | ---: | ---: |
+| 60 Hz | 16,666,666 | 16 |
+| 120 Hz | 8,333,333 | 8 |
+| 144 Hz | 6,944,444 | 7 |
+
+CPU 在近期有 GPU 提交或输入加速时缩短等待，最近四个窗口中两个有提交就维持原有帧频率下限。GPU 按实际忙碌时间占比决定频率，空闲 80 ms 后恢复常规等待。两者亮屏空闲仍等 16 ms，熄屏 128 ms，休眠 250 ms。输入加速、温控和看门狗仍按实际时间工作。采样变快也会缩短按窗口计数的降频延迟，功耗和稳定性待测。
+
+ABL 留下 1800×2880 帧缓冲，GOP 继承画面。TurnipMetal 旋转并复制帧，不切换 DSI 模式。GopFramebuffer `46de7847` 的 `NativeLegacyDisplay` 在高刷时通过槽 301 发布固定的 IOMFB 刷新间隔，60 Hz 沿用原生属性。IOAV 报告本次启动的单一软件目标。两档高刷的像素时钟都超过 EDID 基础详细时序的 655.35 MHz 上限，因此基础 EDID 保留 60 Hz 兼容时序。没有新增“显示器”设置中的硬件模式列表。只有注册客户时才发软件 VSync 消息，WindowServer 可以自行计时，CADisplayLink 回调频率和实际交付帧率都要另测。
+
+[第 26、27 次启动](../reports/ram-starts.md#L510)把重启范围缩小到 `dpu=2` 的记录过程。DPU 8 已删除的 0x380–0x3a7 和之前的管线、控制寄存器均有嫌疑。原探针通过行计数器回绕和帧计数差估算周期，没有验证过的 TE 中断。现在禁用整条探测和写回路径、直接扫描及硬件 VBlank。日志中的 `physical=unknown` 表示无法通过 GOP 判定物理扫描率。要确认面板扫描率，需要独立的可靠时序证据，例如外部仪器测得的 TE 周期。禁止用软件定时器日志代替测量。
+
+### 分档验证和回退
+
+先在已按 [构建说明](BUILD.md) 准备好工具、镜像、账户和驱动的 Mac 上，从仓库根目录运行以下 PowerShell 7 命令。构建脚本把同名参数传给 UniXNU 替换默认值，自动附加 `usb=4 exec-log=1`。输出在上一级的 `first-start`，已有同名镜像时请换名。
+
+```powershell
+& ./scripts/build-mac.sh boot hz60 vsync=60
+& ./scripts/build-mac.sh boot hz120 vsync=120
+& ./scripts/build-mac.sh boot hz144 vsync=144
+```
+
+仅对已有兼容 macOS 系统和数据的对应设备测试，确认已备份并能返回 fastboot。**每次启动都要先单独获得机主批准**，每次只执行下方对应的一行，先验证 60，再分别评估 120、144。临时启动仍会运行系统并可能写入用户数据。不要带 `data-reset`，不刷分区、不换槽、不清数据。若画面异常、重启或温升明显，停止升档，返回 fastboot 后经批准用第一行回退。每次都在 `reports/ram-starts.md` 记录镜像摘要、面板、参数和结果。
+
+```powershell
+fastboot boot ../first-start/boot-hz60.img
+fastboot boot ../first-start/boot-hz120.img
+fastboot boot ../first-start/boot-hz144.img
+```
+
+在另一终端用 Mac 或 Linux 的 PowerShell 7 采集 USB 日志，每次换用新的文件名。比较同一组静置、连续滚动、动画、熄屏和唤醒操作，记录实际帧间隔、CPU/GPU 频率、温度及掉帧。
+
+```powershell
+$python = uv python find 3.13
+& $python -B scripts/liuqin-usb-log.py --output ../hz120.log --seconds 180
+Select-String -Path ../hz120.log -Pattern 'liuqin-display:'
+```
+
+例如 120 Hz 应看到 `target=120Hz period=8333333ns fallback=0 physical=unknown` 和 `software timer ready 120Hz`。若出现 `fallback=1`，先核对最终参数。只有目标行、没有定时器就绪行时，不能确认定时器已启动。以上仅做主机验证。

@@ -12,7 +12,7 @@
 //   cpu-limit-pct                    lowest effective CPU ceiling in percent
 //   gpu-mhz, gpu-max-mhz             two-second mean GPU clock (current if unavailable) and maximum clock in MHz
 //   gpu-busy-pct                     GPU busy share over the last two seconds while DCVS is active
-//   refresh-hz                       the panel's refresh rate (boot argument vsync)
+//   refresh-hz                       software refresh target (60 Hz fallback)
 //   pending-next                     "fastboot" or "update" while the next restart goes there
 // Settable by root and by the user at the screen:
 //   request-next = "fastboot"        the next restart goes to fastboot: the reboot reason in the power chip (BootReset.c), the same cell
@@ -32,6 +32,7 @@
 #include <mach/mach_time.h>
 #include <pexpert/pexpert.h>
 #include "LiuqinStatus.h"
+#include "RefreshPolicy.h"
 #include "ThermalProbe.h"
 #include "ShengPowerPolicy.h"
 #include "HeatLimit.h"
@@ -115,8 +116,7 @@ public:
         lock = IOLockAlloc();
         if (!lock) return false;
         nanoseconds_to_absolutetime(500 * 1000 * 1000ull, &interval);
-        uint32_t hz = 0;
-        if (PE_parse_boot_argn("vsync", &hz, sizeof hz) && hz) number("refresh-hz", hz);
+        number("refresh-hz", liuqin::refresh(PE_boot_args()).hz);
         update();
         return true;
     }

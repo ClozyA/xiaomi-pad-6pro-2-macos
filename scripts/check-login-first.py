@@ -75,6 +75,8 @@ static void login(unsigned now) {
 	if (now >= 5000 && now < 5200) {extension->task.threads[0] = 0; cut->gone = 1;}   // one ended
 	if (now > HoldMs + PassMs) for (int i = 0; i < 2; ++i) assert(!agent->task.raised[i] && (!extension->task.threads[i] || !extension->task.raised[i]));
 }
+static unsigned seen;
+static void folders_first(unsigned now) {if (now > PassMs && now < HoldMs) for (unsigned i = 0; i < count; ++i) if (procs[i].task.raised[0]) seen |= 1u << i;}
 static void begin(unsigned how, unsigned is_given) {memset(&first, 0, sizeof first); memset(procs, 0, sizeof procs); count = started = waiting = 0; clock_ms = 0; desktop_at = 60000; mode = how; given = is_given;}
 int main(void) {
 	begin(0, 1); liuqin_login_first_start(); assert(!started);
@@ -95,7 +97,15 @@ int main(void) {
 	liuqin_login_first_start(); assert(first.held == Held && first.missed && !first.raised);
 	for (unsigned i = 0; i < 150; ++i) assert(!procs[i].task.background);
 	begin(4, 1); sound = add("audiomxd", 1); add("Wallpaper", 1)->task.count = 1; liuqin_login_first_start(); assert(sound->task.sets >= 2);
-	puts("PASS: the wallpaper's threads are raised, the others wait 20 s after the Dock's start, and all of it is taken back");
+	for (unsigned how = 8; how; how = how == 8 ? 7 : 0) {   // the programs of iCloud Drive's folders, with 8 and not without it
+		begin(how, 1); sound = NULL; const unsigned wanted = how == 8 ? 3 : 1;
+		static const char *const names[] = {"fileproviderd", "bird", "com.apple.CloudDocs.iCloudDriveF", "birdcage", "WallpaperAgent"};
+		for (unsigned i = 0; i < 5; ++i) {struct proc *p = add(names[i], 1); p->task.threads[0] = 300 + i; p->task.count = 1;}
+		seen = 0; story = folders_first; liuqin_login_first_start(); story = NULL;
+		assert(first.raised == wanted && !first.held && seen == (how == 8 ? 7u : 16u));
+		for (unsigned i = 0; i < 5; ++i) assert(!procs[i].task.raised[0] && !procs[i].task.sets);
+	}
+	puts("PASS: the threads of the wallpaper and of iCloud Drive's folders are raised, the others wait 20 s after the Dock's start, and all of it is taken back");
 }
 """
 

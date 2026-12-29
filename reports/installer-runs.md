@@ -225,7 +225,9 @@
 - “查找”登记成功：同一个请求这次回答 200，接着两次 `FMDRequestRegister` 都是 200。镜像、Wi-Fi 地址和请求的大小都没有变，变的只有时间和重启。为什么前六次被重置，日志里看不出来；别的项目从 12 月 28 日起也报告苹果的服务器会重置一部分登录请求。机主确认“查找”能用了。
 - “桌面与文稿文件夹”：机主打开开关，它自己跳回关。后台其实接上了：`fileproviderctl dump` 里 supported 和 replicated 都是 `desktop,documents`，两个文件夹都在原位，带着 `com.apple.file-provider-domain-id` 和同步根标记（`EF_IS_SYNC_ROOT`），没有归档文件夹，没有冲突。机主确认同步正常。
 - 错的是访达的判断：`Finder expected detached state to be correct for 3 got 0`，之后 `FXICloudDriveDesktop` 是 0。开机时访达向 `fileproviderd` 要文件夹的信息，等 5 秒超时（11:07:49.8 PST），而 `fileproviderd` 到 50.6 才列出它的域，51.0 才准备好；到 11:08:29 最后一次检查只对上了桌面。推断是开机太忙，访达问早了，没有证实。
-- 下一次启动后看同样几行。还是一样的话，在 `login-first=` 里让 `fileproviderd` 和 `bird` 先跑。
+- 0.2.3 第一次启动又是一样：访达 02.9 秒就开始问，`fileproviderd` 18.0 秒才列出域，18.3 秒准备好，之后访达还有一次等满 5 秒没有等到（18.5 到 23.5）；判断一直是关，最后一次在 49.5 秒。换了平板自己的 Wi-Fi 地址，账户还在，“查找”的登记回答 200。
+- 已改（`package/LoginFirst.c`，`login-first=` 的第 8 位，默认打开）：登录后的前 20 秒，`fileproviderd`、`bird` 和 iCloud 云盘的扩展和画壁纸的程序一样先跑。电脑上的检查 `scripts/check-login-first.py` 通过，还没有在平板上试过。`fileproviderd` 慢是不是因为没有分到核心，日志还没有证实。
+- 装上以后看：访达最后一次 `Finder cloud State` 是不是 `syncDesktop=true`；壁纸出现的时间有没有变晚；日志里 `LIUQIN LOGIN` 一行的 `did not fit` 是不是 0。
 - 还没有确认：iMessage 和 FaceTime，连一个新的 Wi-Fi。
 - 所有平板的 Wi-Fi 地址现在还是同一个，在苹果那边也会报同一个。发布前先改成每台一个（`local/wifi-address`），改的时候看已登录的账户还在不在。
 

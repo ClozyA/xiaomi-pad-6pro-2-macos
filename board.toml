@@ -130,7 +130,7 @@
   "gpu-metal=1",
   "ir3-debug=noaliastex",
   "gpu-dcvs=1",
-  "gpu-dcvs-min=5",
+  "gpu-dcvs-min=2",
   "thermal=1",
   "thermal-level=1",
   "fb-gpu=1",

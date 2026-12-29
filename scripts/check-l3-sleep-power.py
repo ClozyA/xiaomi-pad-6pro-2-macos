@@ -5,6 +5,7 @@ from pathlib import Path
 import shutil
 import subprocess
 import tempfile
+import tomllib
 
 ROOT = Path(__file__).resolve().parents[1]
 DRIVER = ROOT / "drivers/LiuqinAdreno"
@@ -58,6 +59,14 @@ int main(void) {
         {0x50000,bcm,sizeof bcm}, {0x50004,bcm,sizeof bcm},
         {0x50008,bcm,sizeof bcm}, {0x5000c,bcm,sizeof bcm}
     };
+    const unsigned floor = BOARD_GPU_FLOOR;
+    assert(floor >= 1 && floor <= PongAdrenoPowerLevelCount);
+    PongPowerTables idle;
+    assert(PongAdrenoBuildPowerTables(&in, PongAdrenoPowerLevelCount - floor, &idle) == PongPowerSuccess);
+    assert(idle.gpu_index == floor && idle.bus_index <= 5);
+    assert(idle.bandwidth[31 + 8 * idle.bus_index + 2] == 0x40000000u);
+    assert(idle.bus_index == 2);
+
     for (unsigned level = 0; level <= 12; level += 12) {
         PongPowerTables table;
         assert(PongAdrenoBuildPowerTables(&in, level, &table) == PongPowerSuccess);
@@ -158,6 +167,10 @@ def run(name, code, standard, *sources):
 
 if __name__ == "__main__":
     check_sources()
-    run("power", POWER, "c11", DRIVER / "PongAdrenoPower.c")
+    args = tomllib.loads((ROOT / "board.toml").read_text(encoding="utf-8"))["payload"]["kernel_args"]
+    floors = [arg.split("=", 1)[1] for arg in args if arg.startswith("gpu-dcvs-min=")]
+    if len(floors) != 1 or floors[0] != "2":
+        raise ValueError("expected exactly one gpu-dcvs-min=2 in board.toml")
+    run("power", f"#define BOARD_GPU_FLOOR {int(floors[0])}u\n" + POWER, "c11", DRIVER / "PongAdrenoPower.c")
     run("epss", EPSS, "c++17")
     print("PASS: GPU power tables, DCVS and sleep wiring, L3 scaling and CPU/L3 sleep votes")

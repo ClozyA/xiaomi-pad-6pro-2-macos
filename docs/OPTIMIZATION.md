@@ -38,11 +38,11 @@
 
 ## 第二批 · 功耗与调度高收益修复（波次 0–1 遗留缝隙）
 
-### P0　`board.toml` 的 `gpu-dcvs-min=5` 架空亮屏低带宽去 `ACV=8` 优化
+### P0　降低亮屏 GPU 下限，让低带宽档去掉 `ACV=8`
 
-- **问题**：[board.toml](../board.toml#L127) 设置了 `gpu-dcvs-min=5`。按 [PongAdrenoPowerProfile.h](../drivers/LiuqinAdreno/PongAdrenoPowerProfile.h#L10)，HFI 5 档（索引 `13 - 5 = 8`）为 `439 MHz / gfx=0x60 / cx=0x80 / bus=6 (6.07 GB/s)`。然而 [PongAdrenoPower.c](../drivers/LiuqinAdreno/PongAdrenoPower.c#L149-L152) 刚在 `6727ce1` 中对 `bus 0–5` 去掉了 `ACV=8`（DDR perfmode）。因为亮屏被 `gpu-dcvs-min=5` 锁在 `bus=6`，**亮屏空闲时永远无法落入 `bus 0–5`，`ACV=8` 与低 CX/GFX 电压档位在亮屏下实际从未生效**。
-- **建议**：[PongAdrenoPlatform.cpp](../drivers/LiuqinAdreno/PongAdrenoPlatform.cpp#L673) 源码默认值本身就是 `floor = 2`（285 MHz，`gfx=0x38`，`cx=0x40`，`bus=2` = 1.76 GB/s，不带 `ACV=8`）。现已有 580 MHz 唤醒下限与 710 MHz 输入提频兜底，建议将 `board.toml` 的 `gpu-dcvs-min` 降至 `2`（若保守可先试 `3` 或 `4`，均对应 `bus <= 3` 且去除了 `ACV=8`）。
-- **验收**：更新主机配置检查并上机对比亮屏静置整机功耗、DDR/GPU 档位驻留与首帧响应。
+- **已修复，主机回归通过，待真机实测功耗与首帧响应**。
+- [board.toml](../board.toml#L133) 将 `gpu-dcvs-min` 从 5（439 MHz，`bus=6`）降至 2，与 [驱动默认下限](../drivers/LiuqinAdreno/PongAdrenoPlatform.cpp#L678) 一致。亮屏空闲时可降至 285 MHz（`gfx=0x38`，`cx=0x40`，`bus=2`）。
+- `scripts/check-l3-sleep-power.py` 从启动参数选取 HFI 档，验证低带宽档的 ACV 仅有提交位 `0x40000000`。真机需对比亮屏静置功耗、DDR/GPU 档位驻留与首帧响应。
 
 ### P0　睡眠前降频（`sleep_quiesce`）与 CPU/GPU 调频线程存在竞态
 

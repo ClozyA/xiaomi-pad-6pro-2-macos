@@ -12,7 +12,9 @@
 #include <net/mac80211.h>
 #include "core.h"
 #include "debug.h"
+#include "dp_tx.h"
 #include "peer.h"
+#include "pong_counts.h"
 #include "pong_recovery.h"
 #include "pong_reorder.h"
 #include <linux/mhi.h>
@@ -172,6 +174,17 @@ void nw_wifi_country_get(char cc[3])
     lx_shared_spin_lock(&info_lock); memcpy(cc, info_country, sizeof info_country); lx_shared_spin_unlock(&info_lock);
 }
 
+/* Once a minute while joined the firmware is asked for its receive statistics (reorder/pong_counts.h); the answer comes on its own. */
+static void ask_counts(void)
+{
+    static u64 next;
+    struct nw_wifi_status state; nw_wifi_status_get(&state);
+    if (state.state != NW_STA_UP || lx_now_ms() < next) return;
+    next = lx_now_ms() + PONG_COUNTS_EVERY_MS;
+    struct htt_ext_stats_cfg_params none = {};
+    ath11k_dp_tx_htt_h2t_ext_stats_req(g_hw->priv, PONG_COUNTS_ASK, &none, 0);
+}
+
 int nw_wifi_step(void)
 {
     static unsigned last_frames;
@@ -183,6 +196,7 @@ int nw_wifi_step(void)
         next_look = lx_now_ms() + 1000;
         char link[128]; nw_wifi_link_state(link, sizeof link);
         info_refresh();
+        ask_counts();
     }
     const unsigned frames = nw_wifi_stats.frames;
     const bool moved = frames != last_frames;
@@ -227,6 +241,8 @@ void nw_wifi_rx_refused(char *out, int n)
     out[0] = 0;
     if (g_hw) pong_reorder_state(((struct ath11k *)g_hw->priv)->ab, out, n);
 }
+/* Frames to a group, as the chip gave them and as its firmware counts them (reorder/pong_counts.h). */
+void nw_wifi_rx_groups(char *out, int n) { pong_counts_text(out, n); }
 void nw_wifi_rx_state(char *out, int n)
 {
     out[0] = 0;

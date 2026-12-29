@@ -8,7 +8,7 @@
 // IOInterruptEventSource (no provider: a software event), so the DSP thread never waits for this driver. One request is in flight at a
 // time; a 2 s timer gives up on an unanswered one. Battery notifications start a refresh at once, and a 60 s timer refreshes in any case
 // (the fields that hardly change, every tenth time). Charging itself is the DSP firmware's; writes synchronize keyboard attachment and the input current
-// limit on a computer's USB port (ShengBattmgr.c; boot argument usb-sdp-ma, 0 leaves the firmware's limit). With charge-auth=1 also what
+// limit on a computer's USB port (ShengBattmgr.c; boot argument usb-sdp-ma, 0 leaves the firmware's limit). With kern.fastcharge=1 also what
 // Xiaomi's fast charging needs from this side (ShengChargeAuth.c): the challenge of the gauges and the adapter, and once a second the
 // temperature of the USB-C connector (ConnectorTemp.h).
 #include <IOKit/IOLib.h>
@@ -63,8 +63,8 @@ extern "C" {volatile int32_t native_battery_raw[10];}
 // suspended (each with bit +8 set when read), [14] limit sets | tries << 8 | port type << 16, [15] last limit result
 extern "C" {volatile int32_t native_charger_stats[16];}
 // Fast charging (ShengChargeAuth.h): [0] state, [1] attachment, [2] result, [3] last result, [4] gauges, [5] adapter (1 Xiaomi's, 2 another
-// maker's with PPS), [6] request in flight, [7] reads, [8] writes, [9] errors, [10] timeouts, [11] retries, [12] host role, [13] which of [14..31] are read; [32] the permission the
-// firmware holds (1 given, 0 not, -1 not known), [33] what stands against it (ChargeNoSupply...), [34] connector temperature, tenths,
+// maker's with PPS), [6] request in flight, [7] reads, [8] writes, [9] errors, [10] timeouts, [11] retries, [12] host role, [13] which of
+// [14..31] are read; [32] the permission the firmware holds (1 given, 0 not, -1 not known), [33] what stands against it (ChargeNoSupply...), [34] connector temperature, tenths,
 // [35] result of its last reading (ConnectorTemp.h, -1 none), [36] how many the firmware took, [37] tries at the adapter, [38] battery
 // temperature, hundredths, [39] permissions given
 extern "C" {volatile int32_t native_charger_auth_stats[40];}
@@ -75,6 +75,7 @@ volatile int gKeyboardAttached = -1;
 IOInterruptEventSource *volatile gKeyboardInbox;
 volatile int gAsleep;    // the system sleeps or is about to (sheng_battery_sleep)
 volatile int gPermitted; // the firmware may charge fast, or may still believe so
+volatile int gFastCharge;   // kern.fastcharge: 0 off, 1 on, 2 only from Xiaomi's chargers
 volatile int gWatched;   // someone looks at the power figures (sheng_battery_watch)
 constexpr uint32_t kRequestMs = 2000, kRefreshMs = 60000, kSlowEvery = 10, kRing = 16, kMessage = 560;
 constexpr uint64_t kWatchMs = 3000, kFastRefreshMs = 10000;
@@ -123,7 +124,8 @@ class ShengBattery : public IOPMPowerSource {
     uint64_t lastRefreshMs = 0;
     ShengBattmgr bm;
     ShengChargeAuth auth;
-    bool chargeAuthEnabled = false, chargeStandard = false;
+    int chargeMode = 0;                            // gFastCharge as it was taken over
+    int32_t toldPermission = 0, toldAdapter = 0;
     IOTimerEventSource *connectorTimer = nullptr;
     ct_adc connector = {};
     int connectorResult = -1, connectorOpen = 0;   // connectorOpen: 1 usable, -1 not
@@ -283,10 +285,15 @@ class ShengBattery : public IOPMPowerSource {
         if (symbol) setPSProperty(symbol, value ? kOSBooleanTrue : kOSBooleanFalse);
         OSSafeReleaseNULL(symbol);
     }
+    // The charge pumps take their current past the input the firmware reports at the port: added while it charges fast through them.
+    int pumpMa() const {
+        const auto read = [this](unsigned i) {return (auth.diagnostic_valid >> i) & 1 && auth.diagnostic[i] > 0 && auth.diagnostic[i] < 10000 ? auth.diagnostic[i] : 0;};
+        return auth.written == 1 && read(ChargeFastMode) ? read(ChargePump1Current) + read(ChargePump2Current) : 0;
+    }
     // macOS's own name for what flows in and out, which status displays read. The firmware reports the USB port's voltage and current.
     void telemetry(const ShengBatterySnapshot &s) {
         const bool usb = (bm.valid >> BmUsbVoltage) & 1 && (bm.valid >> BmUsbCurrent) & 1;
-        const int mv = usb ? bm.value[BmUsbVoltage] / 1000 : 0, ma = usb ? bm.value[BmUsbCurrent] / 1000 : 0;
+        const int mv = usb ? bm.value[BmUsbVoltage] / 1000 : 0, ma = usb ? bm.value[BmUsbCurrent] / 1000 + pumpMa() : 0;
         const lq_power p = lq_power_flow(s.external, mv, ma, s.voltage_mv, s.current_ma);
         const struct {const char *key; int64_t value;} rows[5] = {{"SystemVoltageIn", s.external ? mv : 0},
             {"SystemCurrentIn", s.external ? ma : 0}, {"SystemPowerIn", p.in_mw}, {"BatteryPower", p.battery_mw}, {"SystemLoad", p.load_mw}};
@@ -459,6 +466,12 @@ class ShengBattery : public IOPMPowerSource {
                                   auth.attempts, auth.battery_hundredths, (int32_t)auth.permissions};
         for (unsigned i = 0; i < 8; ++i) native_charger_auth_stats[32+i] = guard[i];
         __atomic_store_n(&gPermitted, wasUp && auth.enabled && auth.written ? 1 : 0, __ATOMIC_RELEASE);
+        const int32_t permission = auth.written == 1, adapter = native_charger_auth_stats[5];
+        if (permission != toldPermission || adapter != toldAdapter)
+            IOLog("liuqin battery: fast charging %s, charger %s, gauges %x, against it %x, battery %d, connector %d\n",
+                  permission ? "permitted" : "not permitted", adapter == 1 ? "Xiaomi's" : adapter == 2 ? "with PPS" : "not known",
+                  auth.gauge_verified, auth.blocked, auth.battery_hundredths, auth.connector_tenths);
+        toldPermission = permission; toldAdapter = adapter;
     }
     void handle(int result) {
         if (result == BmCycleDone) {
@@ -484,7 +497,7 @@ class ShengBattery : public IOPMPowerSource {
                 self->request->cancelTimeout();
                 self->authTimer->cancelTimeout();
                 sheng_battmgr_init(&self->bm);
-                sheng_charge_auth_init(&self->auth, self->chargeAuthEnabled ? &kChargeCrypto : nullptr, self->chargeStandard);
+                sheng_charge_auth_init(&self->auth, self->chargeMode ? &kChargeCrypto : nullptr, self->chargeMode == 1);
                 self->cableKnown = self->usbDisconnected = false;
                 self->bm.sdp_limit_ua = self->sdpLimit;
                 self->wasUp = false;
@@ -506,7 +519,7 @@ class ShengBattery : public IOPMPowerSource {
             if (!up && before) {
                 self->request->cancelTimeout(); self->authTimer->cancelTimeout();
                 sheng_battmgr_init(&self->bm); self->bm.sdp_limit_ua = self->sdpLimit;
-                sheng_charge_auth_init(&self->auth, self->chargeAuthEnabled ? &kChargeCrypto : nullptr, self->chargeStandard);
+                sheng_charge_auth_init(&self->auth, self->chargeMode ? &kChargeCrypto : nullptr, self->chargeMode == 1);
                 self->cableKnown = self->usbDisconnected = false;
             }
         }
@@ -514,6 +527,16 @@ class ShengBattery : public IOPMPowerSource {
         if (self->wasUp && attached >= 0) {
             sheng_battmgr_keyboard(&self->bm, attached);
             self->pump();
+        }
+        const int mode = __atomic_load_n(&gFastCharge, __ATOMIC_ACQUIRE);
+        if (mode != self->chargeMode) {
+            self->chargeMode = mode;
+            if (self->wasUp) {
+                IOLog("liuqin battery: fast charging switched %s\n", mode ? mode == 1 ? "on" : "on for Xiaomi's chargers" : "off");
+                sheng_charge_auth_switch(&self->auth, &kChargeCrypto, mode != 0, mode == 1, chargeNowMs());
+                sheng_battmgr_refresh(&self->bm, 1);   // its end looks for a supply
+                self->handle(BmAnswer);
+            } else sheng_charge_auth_init(&self->auth, mode ? &kChargeCrypto : nullptr, mode == 1);
         }
         const int asleep = __atomic_load_n(&gAsleep, __ATOMIC_ACQUIRE);
         if (self->wasUp && asleep != self->auth.asleep) self->handle(BmAnswer);   // takes it over, and the permission with it
@@ -586,12 +609,13 @@ class ShengBattery : public IOPMPowerSource {
 public:
     bool startBattery() {
         sheng_battmgr_init(&bm);
-        // Off until a test on the tablet has shown that it charges as it should: charge-auth=1 asks for it, 2 for Xiaomi's chargers alone.
+        // Off until a test on the tablet has shown that it charges as it should. The boot argument charge-auth is kern.fastcharge's first
+        // value; the switch itself holds until the next restart.
         uint32_t authentication = 0;
         PE_parse_boot_argn("charge-auth", &authentication, sizeof authentication);
-        chargeAuthEnabled = authentication != 0;
-        chargeStandard = authentication == 1;
-        sheng_charge_auth_init(&auth, chargeAuthEnabled ? &kChargeCrypto : nullptr, chargeStandard);
+        chargeMode = authentication <= 2 ? (int)authentication : 0;
+        __atomic_store_n(&gFastCharge, chargeMode, __ATOMIC_RELEASE);
+        sheng_charge_auth_init(&auth, chargeMode ? &kChargeCrypto : nullptr, chargeMode == 1);
         uint32_t ma = 0;
         if (PE_parse_boot_argn("usb-sdp-ma", &ma, sizeof ma)) bm.sdp_limit_ua = ma > 3000 ? 3000000u : ma * 1000u;
         sdpLimit = bm.sdp_limit_ua;
@@ -631,6 +655,15 @@ extern "C" void sheng_battery_watch(void) {
     IOInterruptEventSource *inbox = __atomic_load_n(&gKeyboardInbox, __ATOMIC_ACQUIRE);
     if (!inbox || __atomic_exchange_n(&gWatched, 1, __ATOMIC_ACQ_REL)) return;
     inbox->interruptOccurred(nullptr, nullptr, 0);
+}
+
+// kern.fastcharge (BootDiagExport.c): the switch as it stands, or with set a new one, which the work loop takes over. -1 no such value.
+extern "C" int sheng_battery_fast_charge(int set, int value) {
+    if (!set) return __atomic_load_n(&gFastCharge, __ATOMIC_ACQUIRE);
+    if (value < 0 || value > 2) return -1;
+    __atomic_store_n(&gFastCharge, value, __ATOMIC_RELEASE);
+    if (IOInterruptEventSource *inbox = __atomic_load_n(&gKeyboardInbox, __ATOMIC_ACQUIRE)) inbox->interruptOccurred(nullptr, nullptr, 0);
+    return value;
 }
 
 // The system goes to sleep (LiuqinSleep.cpp): nobody watches the temperatures then, so fast charging is taken back first and the firmware

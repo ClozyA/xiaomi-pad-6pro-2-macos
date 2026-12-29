@@ -61,6 +61,11 @@ void auth_init(void (*random)(void *, uint32_t), void (*hmac)(const uint8_t *, u
     const ShengChargeCrypto crypto = {random, hmac};
     sheng_charge_auth_init(&a, random ? &crypto : NULL, standard);
 }
+void auth_switch(void (*random)(void *, uint32_t), void (*hmac)(const uint8_t *, uint32_t, const uint8_t *, uint32_t, uint8_t *), int mode, uint64_t now) {
+    const ShengChargeCrypto crypto = {random, hmac};
+    sheng_charge_auth_switch(&a, &crypto, mode != 0, mode == 1, now);
+}
+int auth_enabled(void) {return a.enabled;}
 void auth_observe(int online, uint64_t now) {sheng_charge_auth_observe(&a, online, now);}
 void auth_reconnect(uint64_t now) {sheng_charge_auth_reconnect(&a, now);}
 void auth_connector(int32_t tenths) {sheng_charge_auth_connector(&a, tenths);}
@@ -135,6 +140,10 @@ class Tablet:
         self.props[PERMIT] = 1 if self.permit else 0      # the firmware keeps what was written
         self.lib.auth_reconnect(self.now)                  # UCSI: another connection
         self.lib.auth_observe(int(on), self.now)
+
+    def switch(self, crypto, mode):
+        self.lib.auth_switch(*crypto, mode, self.now)
+        self.lib.auth_observe(int(self.online), self.now)
 
     def answer(self, frame):
         size, op = len(frame), frame[8]
@@ -239,13 +248,14 @@ def main():
                         str(ROOT / 'package/ShengChargeAuth.c'), str(ROOT / 'package/ShengBattmgr.c'), '-o', str(library)], check=True)
         lib = ctypes.CDLL(str(library))
         now = ctypes.c_uint64
-        for name, types in {'observe': [ctypes.c_int, now], 'reconnect': [now], 'battery': [ctypes.c_int32, now],
+        random_type = ctypes.CFUNCTYPE(None, ctypes.c_void_p, ctypes.c_uint32)
+        hmac_type = ctypes.CFUNCTYPE(None, ctypes.c_void_p, ctypes.c_uint32, ctypes.c_void_p, ctypes.c_uint32, ctypes.c_void_p)
+        for name, types in {'switch': [random_type, hmac_type, ctypes.c_int, now], 'observe': [ctypes.c_int, now],
+                            'reconnect': [now], 'battery': [ctypes.c_int32, now],
                             'guard': [now, ctypes.c_void_p], 'next': [now, ctypes.c_void_p],
                             'receive': [ctypes.c_char_p, ctypes.c_uint32, now], 'timeout': [now], 'wait': [now]}.items():
             getattr(lib, 'auth_' + name).argtypes = types
         lib.auth_blocked.restype = lib.auth_wait.restype = ctypes.c_uint32
-        random_type = ctypes.CFUNCTYPE(None, ctypes.c_void_p, ctypes.c_uint32)
-        hmac_type = ctypes.CFUNCTYPE(None, ctypes.c_void_p, ctypes.c_uint32, ctypes.c_void_p, ctypes.c_uint32, ctypes.c_void_p)
         crypto = (random_type(lambda at, count: ctypes.memmove(at, os.urandom(count), count)),
                   hmac_type(lambda key, kn, message, mn, out: ctypes.memmove(
                       out, hmac.new(ctypes.string_at(key, kn), ctypes.string_at(message, mn), hashlib.sha256).digest(), 32)))
@@ -338,7 +348,23 @@ def main():
         for ms in range(50, 9000, 370):
             t = tablet(); t.attach(); t.run(ms); t.attach(False); t.run(700); check(not t.permit, f'unplugged after {ms} ms')
             t.attach(); t.run(20000); check(t.permit == 1, f'plugged in again after {ms} ms')
-        t = tablet(enabled=False); t.attach(); t.run(20000); check(not t.log, 'without charge-auth nothing is written')
+        # The switch: off at the start, on and off while a charger is connected, and in the middle of the exchange.
+        t = tablet(enabled=False); t.attach(); t.run(20000); check(not t.log, 'switched off, nothing is written')
+        t.switch(crypto, 0); t.run(5000); check(not t.log, 'off once more')
+        t.switch(crypto, 1); t.run(20000); check(t.writes(PERMIT) == [0, 1], 'switched on with a charger connected')
+        t.switch(crypto, 0); t.run(100); check(t.permit == 0 and not lib.auth_enabled(), 'switched off')
+        wrote = len(t.log); t.run(20000); t.attach(False); t.run(2000); t.attach(); t.run(20000)
+        check(len(t.log) == wrote, 'and nothing is written after it')
+        t.switch(crypto, 2); t.run(20000); check(t.permit == 1, 'on for Xiaomi\'s chargers')
+        t.refuse = {PERMIT: 3}; t.switch(crypto, 0); t.run(1500); t.attach(False); t.run(300); t.attach(); t.run(12000)
+        check(t.permit == 0 and not lib.auth_enabled(), 'switched off against refusals, the cable moved meanwhile')
+        t = tablet(svid=0); t.attach(); t.run(20000); check(t.permit == 1, 'a PPS charger')
+        t.switch(crypto, 2); t.run(20000); check(t.permit == 0, 'which Xiaomi\'s alone leaves out')
+        t.switch(crypto, 1); t.run(20000); check(t.permit == 1, 'and 1 takes in again')
+        for ms in range(50, 9000, 450):
+            t = tablet(); t.attach(); t.run(ms); t.switch(crypto, 0); t.run(8000)
+            check(t.permit == 0 and not lib.auth_enabled(), f'switched off after {ms} ms')
+            t.switch(crypto, 1); t.run(20000); check(t.permit == 1, f'and on again after {ms} ms')
         for t in tablets:
             check(not t.problems, f'{t.supply}: {sorted(set(t.problems))}')
 

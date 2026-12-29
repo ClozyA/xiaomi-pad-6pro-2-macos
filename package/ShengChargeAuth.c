@@ -146,14 +146,20 @@ void sheng_charge_auth_reconnect(ShengChargeAuth *a, uint64_t now) {
     a->outcomes = old.outcomes; a->permissions = old.permissions; a->connector_fed = old.connector_fed;
     a->battery_hundredths = old.battery_hundredths; a->battery_ms = old.battery_ms; a->battery_hot = old.battery_hot;
     a->connector_tenths = old.connector_tenths; a->connector_hot = old.connector_hot; a->asleep = old.asleep;
+    a->leaving = old.leaving;
     if (old.pending) {
         a->pending = a->cancelled = 1;
         a->opcode = old.opcode; a->property = old.property; a->pending_bytes = old.pending_bytes;
     }
 }
+void sheng_charge_auth_switch(ShengChargeAuth *a, const ShengChargeCrypto *crypto, int on, int allow_standard, uint64_t now) {
+    if (!on && !a->enabled) return;
+    a->crypto = *crypto; a->allow_standard = allow_standard != 0; a->leaving = !on;
+    sheng_charge_auth_reconnect(a, now);
+}
 void sheng_charge_auth_observe(ShengChargeAuth *a, int online, uint64_t now) {
     if (!online) {if (a->online) sheng_charge_auth_reconnect(a, now); return;}
-    if (!a->enabled) return;
+    if (!a->enabled || a->leaving) return;
     if (!a->online) {
         a->online = 1; a->generation++; a->state = ChargeGaugeCheck; a->due_ms = now;
     } else if ((a->state == ChargeDone || a->state == ChargeFailed) && a->parked) {
@@ -182,7 +188,8 @@ static uint32_t blocked(const ShengChargeAuth *a, uint64_t now) {
            (a->adapter_verified || a->standard ? 0u : ChargeAdapterOpen) | (a->battery_hot ? ChargeBatteryHot : 0u) |
            (a->connector_ms && now - a->connector_ms <= ConnectorFreshMs ? 0u : ChargeConnectorUnknown) |
            (a->battery_ms && now - a->battery_ms <= BatteryFreshMs ? 0u : ChargeBatteryUnknown) |
-           (a->connector_hot ? ChargeConnectorHot : 0u) | (a->asleep ? ChargeAsleep : 0u);
+           (a->connector_hot ? ChargeConnectorHot : 0u) | (a->asleep ? ChargeAsleep : 0u) |
+           (a->leaving ? ChargeSwitchedOff : 0u);
 }
 uint32_t sheng_charge_auth_guard(ShengChargeAuth *a, uint64_t now, uint8_t out[SHENG_CHARGE_REQUEST_BYTES]) {
     if (!a->enabled) return 0;
@@ -204,7 +211,11 @@ static void guarded(ShengChargeAuth *a, int result, uint64_t now) {
     if (result) {a->errors++; a->last_result = result;}
     if (a->purpose == ForConnector) {if (!result) {a->connector_ms = now; a->connector_fed++;}}
     else if (result) a->write_due_ms = now + 1000u * a->write_tries;
-    else {a->written = a->writing; a->write_tries = 0; if (a->written) {a->permissions++; a->outcomes++;}}
+    else {
+        a->written = a->writing; a->write_tries = 0;
+        if (a->written) {a->permissions++; a->outcomes++;}
+        else if (a->leaving) {memset(&a->crypto, 0, sizeof a->crypto); a->enabled = a->leaving = 0;}
+    }
     a->purpose = ForState;
 }
 uint32_t sheng_charge_auth_next(ShengChargeAuth *a, uint64_t now, uint8_t out[SHENG_CHARGE_REQUEST_BYTES]) {

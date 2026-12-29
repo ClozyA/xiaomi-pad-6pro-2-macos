@@ -33,7 +33,7 @@ enum {
 /* Why fast charging is not permitted now. */
 enum {
     ChargeNoSupply = 1, ChargeGaugesOpen = 2, ChargeAdapterOpen = 4, ChargeConnectorUnknown = 8, ChargeBatteryUnknown = 16,
-    ChargeBatteryHot = 32, ChargeConnectorHot = 64, ChargeAsleep = 128
+    ChargeBatteryHot = 32, ChargeConnectorHot = 64, ChargeAsleep = 128, ChargeSwitchedOff = 256
 };
 typedef struct {
     void (*random)(void *, uint32_t);
@@ -60,9 +60,13 @@ typedef struct {
     int32_t connector_tenths, battery_hundredths;
     uint64_t write_due_ms, connector_ms, battery_ms;   /* when the firmware last took a temperature; when the battery's was last read */
     uint8_t battery_hot, connector_hot, asleep;
+    uint8_t leaving;              /* switched off: only the end of the permission is still to be written */
 } ShengChargeAuth;
 
 void sheng_charge_auth_init(ShengChargeAuth *, const ShengChargeCrypto *, int allow_standard);
+/* Switched on (standard: also for other makers' PPS chargers) or off while the system runs. On, everything starts anew with the next
+ * observe; off, the permission is taken back first and nothing is written after that. */
+void sheng_charge_auth_switch(ShengChargeAuth *, const ShengChargeCrypto *, int on, int allow_standard, uint64_t now_ms);
 /* Retire an attachment. An outstanding exchange keeps its queue slot until its
  * reply or timeout, so the reply cannot advance a replacement attachment. */
 void sheng_charge_auth_reconnect(ShengChargeAuth *, uint64_t now_ms);

@@ -803,6 +803,22 @@ static const char d_charge_limit[] BDE_DC = "Opt-in battery charge limit percent
 SYSCTL_PROC(_kern, OID_AUTO, unixnu_charge_limit, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, NULL, 0, unixnu_charge_limit, "I",
             d_charge_limit);
 
+// ShengBattery.cpp. A name without underscores: it is typed on the tablet.
+extern int sheng_battery_fast_charge(int set, int value) __attribute__((weak_import));
+static int unixnu_fast_charge SYSCTL_HANDLER_ARGS {
+#pragma unused(arg1, arg2)
+  if (!&sheng_battery_fast_charge) return ENOTSUP;
+  int value = sheng_battery_fast_charge(0, 0);
+  const int error = sysctl_handle_int(oidp, &value, 0, req);
+  if (error || !req->newptr) return error;
+  const int auth = unixnu_require_root(req);
+  if (auth) return auth;
+  return sheng_battery_fast_charge(1, value) < 0 ? EINVAL : 0;
+}
+static const char d_fast_charge[] BDE_DC = "Fast charging until the next restart (0=off, 1=on, 2=Xiaomi's chargers only)";
+SYSCTL_PROC(_kern, OID_AUTO, fastcharge, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, NULL, 0, unixnu_fast_charge, "I",
+            d_fast_charge);
+
 static int unixnu_kb_backlight SYSCTL_HANDLER_ARGS {
 #pragma unused(oidp, arg1, arg2)
   if (!&sheng_kb_backlight_level) return ENOTSUP;

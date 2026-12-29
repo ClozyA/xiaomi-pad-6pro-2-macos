@@ -159,6 +159,8 @@ class Tablet:
         self.online, self.attached_ms, self.fast, self.known, self.host_given = on, self.now, False, False, False
         self.props[PERMIT] = 1 if self.permit else 0      # the firmware keeps what was written
         self.lib.auth_reconnect(self.now)                  # UCSI: another connection
+        if on and self.battery is not None:                # read before the supply is noticed (ShengBattery.cpp handle)
+            self.lib.auth_battery(self.battery, self.now)
         self.lib.auth_observe(int(on), self.now)
 
     def look(self):
@@ -559,6 +561,16 @@ def main():
             check(not t.fast and t.props[LIMIT] == 11 and t.props[SUSPEND] == 0, 'plugged in again while it is hot')
             t.connector = 300; t.run(30000); check(t.fast and t.props[LIMIT] == 0, 'cooled')
             lib.auth_sleep(1, t.now); t.run(50000); check(not t.fast and lib.auth_may_sleep(), 'asleep'); lib.auth_sleep(0, t.now)
+        # On from the start: no fast charge, the firmware's own neither, before both temperatures are there, also when one never comes.
+        for more in (dict(svid=0), dict(), dict(standard=0, svid=0), dict(real=6, shy=True)):
+            for missing in ('connector', 'battery'):
+                t = tablet(**more); t.eager = True; setattr(t, missing, None); t.attach(); t.run(30000); t.starts = 0; worst = 0
+                for _ in range(120):
+                    t.run(1000); worst = max(worst, t.limit if t.supply['real'] == 8 else 0)
+                check(1 not in t.writes(PERMIT) and not t.fast and not t.starts and worst <= 2000, f'{more}, no {missing}: {t.starts} {worst}')
+                check(not t.writes(SUSPEND) and lib.auth_attempts() <= 3, f'{more}, no {missing}: charges on: {t.writes(SUSPEND)}')
+                setattr(t, missing, 300 if missing == 'connector' else 3000); t.run(20000)
+                check(t.props[LIMIT] == 0 and (t.permit == 1 or more.get('standard') == 0), f'{more}, {missing} there: {t.props[LIMIT]} {t.permit}')
         for ms in range(0, 60000, 1130):
             t = tablet(); t.attach(); t.run(20000); t.connector = 700; t.run(ms); t.attach(False); t.run(3000); t.connector = 300; t.run(2500)
             check(not t.permit and not t.props.get(SUSPEND) and not t.fast and t.props[LIMIT] == 0, f'unplugged {ms} ms after it got hot')

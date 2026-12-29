@@ -8,7 +8,7 @@
 // IOInterruptEventSource (no provider: a software event), so the DSP thread never waits for this driver. One request is in flight at a
 // time; a 2 s timer gives up on an unanswered one. Battery notifications start a refresh at once, and a 60 s timer refreshes in any case
 // (the fields that hardly change, every tenth time). Charging itself is the DSP firmware's; writes synchronize keyboard attachment and the input current
-// limit on a computer's USB port (ShengBattmgr.c; boot argument usb-sdp-ma, 0 leaves the firmware's limit). With kern.fastcharge=1 also what
+// limit on a computer's USB port (ShengBattmgr.c; boot argument usb-sdp-ma, 0 leaves the firmware's limit). With kern.fastcharge=1, as it is at the start, also what
 // Xiaomi's fast charging needs from this side (ShengChargeAuth.c): the challenge of the gauges and the adapter, and once a second the
 // temperature of the USB-C connector (ConnectorTemp.h).
 #include <IOKit/IOLib.h>
@@ -77,7 +77,7 @@ volatile int gKeyboardAttached = -1;
 IOInterruptEventSource *volatile gKeyboardInbox;
 volatile int gAsleep;    // the system sleeps or is about to (sheng_battery_sleep)
 volatile int gPermitted; // the firmware may charge fast, may still believe so, or has not been told to end it
-volatile int gFastCharge;   // kern.fastcharge: 0 off, 1 on, 2 only from Xiaomi's chargers, 3 any by PPS alone; 11 to 13 the same, but the
+volatile int gFastCharge;   // kern.fastcharge: 0 off, 1 on (the default), 2 only from Xiaomi's chargers, 3 any by PPS alone; 11 to 13 the same, but the
                             // battery counts as 10 degrees warmer: to see on the tablet that heat ends a fast charge
 enum {WarmerMode = 10, WarmerHundredths = 1000};
 bool chargeModeValid(int mode) {return (mode >= 0 && mode <= 3) || (mode > WarmerMode && mode <= WarmerMode + 3);}
@@ -634,9 +634,10 @@ class ShengBattery : public IOPMPowerSource {
 public:
     bool startBattery() {
         sheng_battmgr_init(&bm);
-        // Off until a test on the tablet has shown that it charges as it should. The boot argument charge-auth is kern.fastcharge's first
-        // value; the switch itself holds until the next restart.
-        uint32_t authentication = 0;
+        // On from the start (the owner's choice, once the switch, heat and a closed lid had ended a fast charge on the tablet). The boot
+        // argument charge-auth is kern.fastcharge's first value, 0 for a tablet that is not to charge fast; the switch itself holds until
+        // the next restart.
+        uint32_t authentication = 1;
         PE_parse_boot_argn("charge-auth", &authentication, sizeof authentication);
         chargeMode = chargeModeValid((int)authentication) ? (int)authentication : 0;
         __atomic_store_n(&gFastCharge, chargeMode, __ATOMIC_RELEASE);

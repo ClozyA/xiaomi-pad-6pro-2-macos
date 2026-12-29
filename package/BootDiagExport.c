@@ -825,7 +825,7 @@ static int unixnu_fast_charge SYSCTL_HANDLER_ARGS {
   if (auth) return auth;
   return sheng_battery_fast_charge(1, value) < 0 ? EINVAL : 0;
 }
-static const char d_fast_charge[] BDE_DC = "Fast charging until the next restart (0=off, 1=on, 2=Xiaomi's chargers only, 3=PPS without Xiaomi's handshake; 11 to 13 the same with the battery counted 10 degrees warmer)";
+static const char d_fast_charge[] BDE_DC = "Fast charging, until the next restart (0=off, 1=on as at the start, 2=Xiaomi's chargers only, 3=PPS without Xiaomi's handshake; 11 to 13 the same with the battery counted 10 degrees warmer)";
 SYSCTL_PROC(_kern, OID_AUTO, fastcharge, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, NULL, 0, unixnu_fast_charge, "I",
             d_fast_charge);
 

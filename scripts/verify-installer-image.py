@@ -109,6 +109,8 @@ def check_args(line):
     require(len(minimum) == 1, "board.toml: expected one gpu-dcvs-min")
     require(isinstance(line, str), "invalid kernel_args")
     args = line.split()
+    for arg in args:
+        require(arg.partition("=")[0] != "usb-dp", f"kernel_args: forbidden {arg}")
     for token in ("touch-fw=0", "usb=4", "exec-log=1"):
         require(token not in args, f"kernel_args: forbidden {token}")
     for arg in args:

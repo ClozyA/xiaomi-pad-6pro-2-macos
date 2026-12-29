@@ -187,7 +187,16 @@ boot() {
   [ -f "$SEED" ] || die "run the step account first"
   [ ! -e "$OUT/boot-$name.img" ] || die "first-start/boot-$name.img exists already; take another name"
   umask 077; [ -s "$CHIP" ] || openssl rand -hex 6 > "$CHIP"   # the tablet's own number, made once and then kept
-  package "$SEED" "$(tr -d '\n' < "$CHIP")" usb=4 exec-log=1 "$@"
+  # UniXNU only replaces board defaults. Sending two explicit USB modes
+  # would keep the debug port and prevent the dock from taking the cable.
+  local arg debug_usb=usb=4 debug_log=exec-log=1
+  for arg in "$@"; do
+    case "$arg" in
+      usb|usb=*)           debug_usb= ;;
+      exec-log|exec-log=*) debug_log= ;;
+    esac
+  done
+  package "$SEED" "$(tr -d '\n' < "$CHIP")" ${debug_usb:+"$debug_usb"} ${debug_log:+"$debug_log"} "$@"
   mkdir -p "$OUT"; chmod 700 "$OUT"; cp "$WORK/boot/boot.img" "$OUT/boot-$name.img"
   echo "ready: $OUT/boot-$name.img"; echo "sha256: $(shasum -a 256 "$OUT/boot-$name.img" | cut -c1-64)"
 }

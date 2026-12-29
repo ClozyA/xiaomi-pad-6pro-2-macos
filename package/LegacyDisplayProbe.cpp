@@ -288,7 +288,9 @@ void native_legacy_copy_timing_observed(uint64_t ticks,uint64_t bytes) {
     }
 }
 __attribute__((noinline)) void native_legacy_transfer_observed(IOReturn status,const void *request,uint64_t bytes) {
-    native_legacy_transfer_calls=native_legacy_transfer_calls+1;
+    // A GPU handoff can retire before the copy. Publish the existing
+    // transfer callback count as a refresh hint to the optional mirror.
+    __atomic_add_fetch(&native_legacy_transfer_calls,1u,__ATOMIC_RELEASE);
     if(status==kIOReturnSuccess)native_legacy_swap_stage(2);
     native_legacy_transfer_status=status;native_legacy_transfer_request=(uintptr_t)request;native_legacy_transfer_bytes=bytes;
     if(status!=kIOReturnSuccess && boot_progress_stage) {
@@ -770,7 +772,8 @@ void native_legacy_display_late_probe(void) {
                     if(native_legacy_probe_match)attached=display->attach(nub);
                     if(attached){native_legacy_stage=5;started=display->start(nub);native_legacy_start_result=started;}
                     if(started && phase==4) {
-                        activeLegacyDisplay=display;activeGOPNub=nub;native_legacy_stage=10;
+                        activeLegacyDisplay=display;activeGOPNub=nub;
+                        __atomic_store_n(&native_legacy_stage,10u,__ATOMIC_RELEASE);
                         {
                             unsigned gpu=0;PE_parse_boot_argn("fb-gpu",&gpu,sizeof gpu);
                             if(gpu==1) {

@@ -72,7 +72,13 @@ class LiuqinStatus : public IOService {
         last = now;
         if (&native_usb_stats) {
             const uint32_t dp = native_usb_stats[54], us = native_usb_stats[41];
-            number("usb-role", native_usb_stats[44] & 255);
+            const uint32_t role = native_usb_stats[44];
+            number("usb-role", role & 255);
+            number("usb-requested-role", (role >> 8) & 255);
+            number("usb-role-failures", role >> 24);
+            number("usb-host-inferred", (dp >> 20) & 1);
+            number("usb-devices", (role & 255) == 2 ? native_usb_stats[52] : 0);
+            number("usb-vid-pid", (role & 255) == 2 ? native_usb_stats[53] : 0);
             number("usb-orientation", native_usb_stats[34]);
             number("usb-connected", (us >> 19) & 1);
             number("usb-partner", us >> 29);

@@ -223,6 +223,14 @@ Select-String -Path ../hz120.log -Pattern 'liuqin-display:'
 <a id="usb-dock"></a>
 ## Part 3 · USB-C 扩展坞和 DP1
 
+### 接坞时的角色保持
+
+[同机型 Linux 设备树](https://github.com/yzddmr6/linux-sm8450-liuqin/blob/ed0dad5d20d01abae222372e5c9981069311f22f/arch/arm64/boot/dts/qcom/sm8475-xiaomi-liuqin.dts#L1938-L1954)记录了 ADSP 在接坞时漏报 USB 标志或对端类型的现象。这里保留同一连接已经确定的 Host 角色，避免插入 PD 充电器时拆掉 xHCI。新连接、拔线、明确的 DFP 或音频、调试、纯线缆类型都会清除旧证据。
+
+- 冷插时，明确的 UFP 或带 UFP 有源线还可结合本机供电或 Alt Mode 标志识别。类型未知时，需要本机供电且有 USB 或 Alt Mode 标志，或确认已激活的 DP 对端支持接收视频。仅凭 VBUS 或 PD 受电不会开启 Host。沿用 UTMI / NXP 中继器的 USB 2.0 通路，不写电源角色。
+- 撞到 BUSY、错误码或长度错误的状态时，完成命令确认再试，最多重读两次。仍不成功时撤销连接器 1 的旧角色。运行中命令超时也会撤销角色，等下一次通知读取当前状态，不重发角色交换。主机运行 `python3.13 -B scripts/check-usb-dock.py` 可复现。尚无板端供电或外设实测。
+- 在平板运行 `ioreg -r -c LiuqinStatus -l`。比较 `usb-requested-role` 与 `usb-role`，检查 `usb-role-failures`。当 `usb-host-inferred=1` 时用到了补充判断。`usb-devices` 只统计此控制器下当前枚举的 USB 设备，可能包括 Hub 本身。`usb-vid-pid` 是其中一个设备的 VID 和 PID 各占 16 位。拔掉坞后两项应清零。完整拓扑用 `ioreg -p IOUSB -l` 确认。
+
 ### 下一轮平板测试
 
 正式包继承 `board.toml` 的 `usb=1`。临时镜像的 `boot` 默认带 `usb=4`，制作扩展坞测试镜像时在调用参数末尾显式覆盖为 `usb=1`，核对最终参数。模式 4 独占数据口输出日志，不能同时运行 Apple USB 栈。不要设置 `usb-host` 或 `usb-back`。每次启动都需机主单独批准，先用非破坏性的 `fastboot boot`，在 `reports/ram-starts.md` 记录结果。无需写分区、切槽或清数据。

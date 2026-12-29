@@ -122,7 +122,7 @@ class ShengBattery : public IOPMPowerSource {
     // Diagnosis (boot argument ucsi-delay, seconds): the first UCSI command (PPM_RESET) waits this long after the channel came up, so the
     // charger rows before it show what the port was doing without the reset.
     uint32_t ucsiDelayMs = 0;
-    bool ucsiPending = false;
+    bool ucsiPending = false, ucsiTickArmed = false;
 
     bool observeCable() {
         uint32_t generation = 0, status = 0;
@@ -143,11 +143,18 @@ class ShengBattery : public IOPMPowerSource {
     void ucsiSend(uint32_t n) {
         if (n && sheng_adsp_send(channel, ucsiOut, n))
             native_battery_stats[15] = native_battery_stats[15] + 1;
-        if (qcom_ucsi_polling && qcom_ucsi_polling()) ucsiTimer->setTimeoutMS(20);
-        else ucsiTimer->cancelTimeout();
+        // A burst of unsolicited IND packets must not keep pushing the
+        // outstanding request's watchdog further into the future.
+        if (qcom_ucsi_polling && qcom_ucsi_polling()) {
+            if (!ucsiTickArmed) ucsiTickArmed = ucsiTimer->setTimeoutMS(20) == kIOReturnSuccess;
+        } else if (ucsiTickArmed) {
+            ucsiTimer->cancelTimeout();
+            ucsiTickArmed = false;
+        }
     }
     static void ucsiTick(OSObject *owner, IOTimerEventSource *) {
         ShengBattery *self = OSDynamicCast(ShengBattery, owner);
+        if (self) self->ucsiTickArmed = false;
         if (self && self->wasUp && self->ucsiPending) {
             self->ucsiPending = false;
             if (qcom_ucsi_start) self->ucsiSend(qcom_ucsi_start(self->ucsiOut));
@@ -408,6 +415,7 @@ class ShengBattery : public IOPMPowerSource {
             // A down/up pair may coalesce into one event. Remember the loss so the latest cover state is always replayed.
             if (__atomic_exchange_n(&self->channelLost, 0u, __ATOMIC_ACQ_REL)) {
                 self->ucsiTimer->cancelTimeout();
+                self->ucsiTickArmed = false;
                 self->ucsiPending = false;
                 if (qcom_ucsi_stop) qcom_ucsi_stop();
                 IOSimpleLockLock(self->ringLock);

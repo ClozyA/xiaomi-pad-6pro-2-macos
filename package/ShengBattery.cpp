@@ -68,8 +68,8 @@ extern "C" {volatile int32_t native_charger_stats[16];}
 // [14..31] are read; [32] the permission the firmware holds (1 given, 0 not, -1 not known), [33] what stands against it (ChargeNoSupply...), [34] connector temperature, tenths,
 // [35] result of its last reading (ConnectorTemp.h, -1 none), [36] how many the firmware took, [37] tries at the adapter, [38] battery
 // temperature, hundredths, [39] permissions given, [40] the end of a running fast charge (ChargeStopNone...), [41] how often the input was
-// suspended for it
-extern "C" {volatile int32_t native_charger_auth_stats[42];}
+// suspended for it, [42] how often one that stayed at its lowest current was begun once more
+extern "C" {volatile int32_t native_charger_auth_stats[43];}
 
 namespace {
 // The keyboard thread only writes atomics. This service and its event source live for the platform lifetime.
@@ -129,7 +129,7 @@ class ShengBattery : public IOPMPowerSource {
     ShengChargeAuth auth;
     int chargeMode = 0;                            // gFastCharge as it was taken over
     int32_t toldPermission = 0, toldAdapter = 0;
-    uint32_t toldStops = 0;
+    uint32_t toldStops = 0, toldRestarts = 0;
     IOTimerEventSource *connectorTimer = nullptr;
     ct_adc connector = {};
     int connectorResult = -1, connectorOpen = 0;   // connectorOpen: 1 usable, -1 not
@@ -473,9 +473,12 @@ class ShengBattery : public IOPMPowerSource {
         for (unsigned i = 0; i < 8; ++i) native_charger_auth_stats[32+i] = guard[i];
         __atomic_store_n(&gPermitted, wasUp && sheng_charge_auth_active(&auth) ? 1 : 0, __ATOMIC_RELEASE);
         native_charger_auth_stats[40] = auth.stop; native_charger_auth_stats[41] = (int32_t)auth.stops;
+        native_charger_auth_stats[42] = (int32_t)auth.restarts;
         if (auth.stops > toldStops) IOLog("liuqin battery: fast charging stopped, against it %x, battery %d, connector %d, tries %u\n",
                                            auth.blocked, auth.battery_hundredths, auth.connector_tenths, auth.stop_tries + 1u);
-        toldStops = auth.stops;
+        if (auth.restarts > toldRestarts) IOLog("liuqin battery: fast charging stays at %d + %d mA, begun once more\n",
+                                                auth.diagnostic[ChargePump1Current], auth.diagnostic[ChargePump2Current]);
+        toldStops = auth.stops; toldRestarts = auth.restarts;
         const int32_t permission = auth.written == 1, adapter = native_charger_auth_stats[5];
         if (permission != toldPermission || adapter != toldAdapter)
             IOLog("liuqin battery: fast charging %s, charger %s, gauges %x, against it %x, battery %d, connector %d\n",

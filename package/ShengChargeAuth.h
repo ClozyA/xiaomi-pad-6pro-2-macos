@@ -14,6 +14,10 @@
  * a second ("input suspend", as Xiaomi's kernel has it), after which the firmware begins anew and finds no permission. The charge pumps'
  * current tells whether that worked. If it did not after three times, the input stays suspended until the reason has gone.
  *
+ * A fast charge can also begin and stay at its lowest current (seen on the tablet: 1.25 A into the pumps for four minutes, until the port
+ * had connected anew, then 2.85 A). One that does so for 45 s, with a battery neither nearly full nor cold or hot, is begun once more in the
+ * same way; after two tries in vain it is left alone until the next charger.
+ *
  * Chargers of other makers: one with a programmable contract (USB PD's PPS) gets the permission too when it does not answer Xiaomi's
  * challenge, for as long as that contract stands. Xiaomi's system does not go that far; the Linux port of this tablet does. The firmware
  * asks only for what the charger offers. A charger with fixed voltages alone is left to the firmware, which takes 9 V and 2 A.
@@ -72,6 +76,9 @@ typedef struct {
     uint8_t running, stop, stop_tries;   /* a fast charge may run; ChargeStopNone and so on; how often it was stopped in vain */
     uint32_t stops;
     uint64_t stop_due_ms;
+    uint32_t restarts;            /* how often a fast charge was begun once more */
+    uint8_t restarts_here;        /* of these in vain with this charger */
+    uint64_t low_ms, restart_ms;  /* since when it stays at the lowest current, 0 it does not; the last time it was begun once more */
     uint8_t leaving;              /* switched off: only the end of the permission is still to be written */
 } ShengChargeAuth;
 

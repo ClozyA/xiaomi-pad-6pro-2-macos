@@ -16,7 +16,9 @@ enum {
     BatteryHot = 4500, BatteryCool = 4200,               /* hundredths of a degree */
     ConnectorHot = 650, ConnectorCool = 500,             /* tenths */
     StopHoldMs = 1000, StopCheckMs = 3000, StopAttempts = 3,
-    PumpRuns = 200                                       /* mA; 39 is read while it stands still, 450 and more while it runs */
+    PumpRuns = 200,                                      /* mA; 39 is read while it stands still, 450 and more while it runs */
+    PumpsLow = 1500, LowMs = 45000, Restarts = 2,        /* both pumps: 1000 to 1350 mA at the lowest current, 2800 as it should be */
+    LowBatteryMv = 4200, LowBatteryCold = 1500, LowBatteryHot = 4200, RestartOverMs = 20000
 };
 /* What ends a fast charge that runs. Without a contract the firmware ends it by itself. */
 enum {StopReasons = ChargeConnectorUnknown | ChargeBatteryUnknown | ChargeBatteryHot | ChargeConnectorHot | ChargeAsleep | ChargeSwitchedOff};
@@ -154,6 +156,7 @@ void sheng_charge_auth_reconnect(ShengChargeAuth *a, uint64_t now) {
     a->connector_tenths = old.connector_tenths; a->connector_hot = old.connector_hot; a->asleep = old.asleep;
     a->leaving = old.leaving; a->connector_ms = old.connector_ms;
     a->running = old.running; a->stop = old.stop; a->stop_tries = old.stop_tries; a->stop_due_ms = old.stop_due_ms; a->stops = old.stops;
+    a->restarts = old.restarts; a->restarts_here = old.restarts_here; a->restart_ms = old.restart_ms;
     if (old.pending) {
         a->pending = a->cancelled = 1;
         a->opcode = old.opcode; a->property = old.property; a->pending_bytes = old.pending_bytes;
@@ -172,6 +175,7 @@ void sheng_charge_auth_observe(ShengChargeAuth *a, int online, uint64_t now) {
         if (a->stop == ChargeStopSuspend) {a->stop = ChargeStopResume; a->stop_due_ms = now;}
         if (a->stop && a->stop != ChargeStopCheck) return;
         a->running = a->stop = a->stop_tries = 0;
+        if (now - a->restart_ms > RestartOverMs) a->restarts_here = 0;      /* a pulled cable, not the suspended input */
         if (a->online) sheng_charge_auth_reconnect(a, now);
         return;
     }
@@ -217,6 +221,18 @@ static uint32_t reasons(const ShengChargeAuth *a, uint32_t why) {
 }
 /* Stopped in vain: the input stays suspended for as long as the reason stands. */
 static int holding(const ShengChargeAuth *a, uint32_t why) {return a->stop == ChargeStopHeld && a->stop_tries >= StopAttempts && reasons(a, why);}
+/* After each round of readings: whether the fast charge stays at its lowest current though nothing explains it. */
+static void look(ShengChargeAuth *a, uint64_t now) {
+    const uint32_t needed = 1u << ChargeRealType | 1u << ChargeFastMode | 1u << ChargePump1Current | 1u << ChargePump2Current | 1u << ChargePumpBatteryVoltage;
+    if (a->written != 1 || a->stop || (a->diagnostic_valid & needed) != needed || a->diagnostic[ChargeRealType] != TypePps ||
+        !a->diagnostic[ChargeFastMode] || a->diagnostic[ChargePumpBatteryVoltage] >= LowBatteryMv ||
+        a->battery_hundredths < LowBatteryCold || a->battery_hundredths > LowBatteryHot) {a->low_ms = 0; return;}
+    if (a->diagnostic[ChargePump1Current] + a->diagnostic[ChargePump2Current] >= PumpsLow) {a->low_ms = 0; a->restarts_here = 0; return;}
+    if (!a->low_ms) {a->low_ms = now; return;}
+    if (now - a->low_ms < LowMs || a->restarts_here >= Restarts) return;
+    a->low_ms = 0; a->restarts_here++; a->restarts++; a->restart_ms = now;
+    a->stop = ChargeStopSuspend; a->stop_due_ms = now;
+}
 static int stop_wanted(const ShengChargeAuth *a, uint32_t why) {return !a->stop && a->running && !a->written && a->online && reasons(a, why);}
 /* The end of a fast charge that runs without its permission; 0 nothing to send now. */
 static uint32_t stopping(ShengChargeAuth *a, uint64_t now, uint8_t *out) {
@@ -332,6 +348,7 @@ uint32_t sheng_charge_auth_next(ShengChargeAuth *a, uint64_t now, uint8_t out[SH
         if (a->diagnostic_cursor < ChargeDiagnosticCount)
             return scalar(a, out, Get, diagnostic_properties[a->diagnostic_cursor], 0);
         a->state = a->result ? ChargeFailed : ChargeDone;
+        look(a, now);
         return 0;
     default:
         return 0;

@@ -119,7 +119,7 @@ TABLES = {name: [bytes.fromhex(x) for x in re.findall(r'"([0-9a-f]+)"', body)]
           for name, body in re.findall(r'(\w+)\[\] = \{(.*?)\};', SOURCE, re.S) if '"' in body}
 GAUGE_KEY, SEEDS, ADAPTER_KEYS = TABLES['gauge_keys'][0], TABLES['session_seeds'], TABLES['adapter_keys']
 # Numbers of Xiaomi's kernel source for this tablet, written out here on their own.
-DIGEST, CONNECTOR, AUTHENTIC, REAL_TYPE, VDM, PORT, ADAPTER_ID, SVID, PERMIT, PDO2, VDM_STATE, PUMP, SUSPEND, SLAVE = 1, 2, 3, 6, 7, 16, 17, 18, 19, 20, 21, 24, 37, 139
+DIGEST, CONNECTOR, AUTHENTIC, REAL_TYPE, VDM, PORT, ADAPTER_ID, SVID, PERMIT, PDO2, VDM_STATE, PUMP, SUSPEND, FAST, SLAVE = 1, 2, 3, 6, 7, 16, 17, 18, 19, 20, 21, 24, 37, 38, 139
 MAY_WRITE = {DIGEST, CONNECTOR, AUTHENTIC, SLAVE, PERMIT, SUSPEND} | {VDM + i for i in range(1, 8)}
 
 
@@ -137,8 +137,9 @@ class Tablet:
         self.props, self.log, self.problems, self.challenge, self.permit = {AUTHENTIC: 0, SLAVE: 0}, [], [], None, None
         self.connector, self.battery, self.refuse, self.silent, self.host_asked, self.host_since = 300, 3000, {}, {}, 0, 0
         self.attached_ms = self.last_battery = 0
-        self.fast = False                                  # begins with the permission and a contract; only no input ends it
-        self.stubborn, self.dark = 0, False                # how many times suspending does not end it; whether "no supply" is read meanwhile
+        self.fast = self.low = False                       # begins with the permission and a contract; only no input ends it
+        self.lazy, self.weak, self.level = 0, False, 3900  # how many fast charges stay at the lowest current; a charger without more; mV
+        self.stubborn, self.dark, self.dark_until = 0, None, 0                # how many times suspending does not end it; whether "no supply" is read meanwhile, and how many ms after it
         lib.auth_init(*(crypto if enabled else (type(crypto[0])(), type(crypto[1])())), standard)
 
     def attach(self, on=True):
@@ -146,6 +147,9 @@ class Tablet:
         self.props[PERMIT] = 1 if self.permit else 0      # the firmware keeps what was written
         self.lib.auth_reconnect(self.now)                  # UCSI: another connection
         self.lib.auth_observe(int(on), self.now)
+
+    def seen(self):
+        return int(self.online and self.now >= self.dark_until)
 
     def switch(self, crypto, mode):
         self.lib.auth_switch(*crypto, mode, self.now)
@@ -180,8 +184,9 @@ class Tablet:
                         self.stubborn -= 1
                     elif value:
                         self.fast = False
-                    if self.dark:
-                        self.lib.auth_observe(int(self.online and not value), self.now)
+                    if self.dark is not None:
+                        self.dark_until = float('inf') if value else self.now + self.dark
+                        self.lib.auth_observe(self.seen(), self.now)
             if prop == DIGEST:
                 self.challenge = (frame[48], frame[16:48])
                 return frame
@@ -208,7 +213,8 @@ class Tablet:
             return frame[:12] + struct.pack('<I', prop) + words(digest[:16])
         there = self.online and self.now - self.attached_ms >= self.supply['contract_ms']
         live = {REAL_TYPE: self.supply['real'] if there else 0, PORT: self.supply['port'] if there else 25,
-                PDO2: self.supply['pdo2'] if there else 0, PUMP: 1400 if self.fast else 39, SVID: self.supply['svid'] if there else 0, ADAPTER_ID: 0xa661}
+                PDO2: self.supply['pdo2'] if there else 0, PUMP: (650 if self.low or self.weak else 1400) if self.fast else 39,
+                PUMP + 1: (560 if self.low or self.weak else 1350) if self.fast else 39, FAST: int(self.fast), 30: self.level, SVID: self.supply['svid'] if there else 0, ADAPTER_ID: 0xa661}
         return scalar(live[prop] if prop in live else self.props.get(prop, 0))
 
     def run(self, ms, observe=True):
@@ -217,6 +223,9 @@ class Tablet:
         while self.now < end:
             contract = self.online and self.now - self.attached_ms >= self.supply['contract_ms']
             if self.permit and contract and not self.props.get(SUSPEND) and self.supply['real'] == 8:
+                if not self.fast:
+                    self.low = self.lazy > 0
+                    self.lazy -= self.low
                 self.fast = True
             if self.now >= tick:
                 tick += 1000
@@ -227,7 +236,9 @@ class Tablet:
                     lib.auth_battery(self.battery, self.now)
                     lib.auth_readback(self.props.get(PERMIT, 0))
                     if observe:
-                        lib.auth_observe(int(self.online), self.now)
+                        lib.auth_observe(self.seen(), self.now)
+                if self.dark is not None:
+                    lib.auth_observe(self.seen(), self.now)
             n = lib.auth_guard(self.now, out)
             if not n:
                 if wants := lib.auth_host_wait():
@@ -401,6 +412,21 @@ def main():
         t.switch(crypto, 2); t.run(20000); check(t.permit == 1, 'on for Xiaomi\'s chargers')
         t.refuse = {PERMIT: 3}; t.switch(crypto, 0); t.run(1500); t.attach(False); t.run(300); t.attach(); t.run(12000)
         check(t.permit == 0 and not lib.auth_enabled(), 'switched off against refusals, the cable moved meanwhile')
+        # A fast charge that stays at its lowest current is begun once more, twice at most, and only where nothing explains it.
+        for dark in (None, 0, 5000):
+            t = tablet(); t.dark, t.lazy = dark, 1; t.attach(); t.run(45000); check(t.fast and t.low, 'the lowest current for 30 s')
+            t.run(40000); check(t.fast and not t.low and t.permit and t.writes(SUSPEND) == [1, 0], f'begun once more: {t.writes(SUSPEND)}')
+            t.run(300000); check(t.writes(SUSPEND) == [1, 0], 'and left alone afterwards')
+            t = tablet(); t.dark, t.weak = dark, True; t.attach(); t.run(900000)
+            check(t.fast and t.permit and t.writes(SUSPEND) == [1, 0] * 2, f'a weak charger: {t.writes(SUSPEND)}')
+            t.attach(False); t.run(30000); t.attach(); t.run(300000); check(t.writes(SUSPEND) == [1, 0] * 4, 'and at the next one anew')
+        for name, change in (('nearly full', dict(level=4300)), ('cold', dict(battery=1200)), ('warm', dict(battery=4300))):
+            t = tablet(); t.weak = True; vars(t).update(change); t.attach(); t.run(300000)
+            check(t.fast and not t.writes(SUSPEND), f'a small current explained: {name}')
+        t = tablet(svid=0); t.lazy = 1; t.attach(); t.run(90000); check(t.fast and not t.low, 'another maker\'s charger')
+        t = tablet(); t.weak = True; t.attach(); t.run(20000); t.switch(crypto, 0); t.run(100000)
+        check(t.writes(SUSPEND) == [1, 0] and not lib.auth_enabled(), 'switched off before that')
+
         # A fast charge that suspending does not end at once: tried three times, then held for as long as it is hot.
         t = tablet(); t.attach(); t.run(20000); t.stubborn = 2; t.battery = 4500; t.run(25000)
         check(not t.fast and t.writes(SUSPEND) == [1, 0] * 3, f'the third time ends it: {t.writes(SUSPEND)}')
@@ -414,7 +440,7 @@ def main():
         t = tablet(); t.attach(); t.run(20000); t.stubborn = 99; t.switch(crypto, 0); t.run(60000); t.attach(False); t.run(3000)
         check(not lib.auth_enabled() and not t.permit, 'or the end of the supply')
         # Suspended, the firmware may read "no supply"; the cable may be pulled at every step of it; a refusal and a lost answer.
-        t = tablet(); t.dark = True; t.attach(); t.run(20000); t.battery = 4500; t.run(20000)
+        t = tablet(); t.dark = 0; t.attach(); t.run(20000); t.battery = 4500; t.run(20000)
         check(not t.fast and t.props[SUSPEND] == 0 and t.permit == 0, 'no supply while suspended')
         t.battery = 4000; t.run(40000); check(t.permit == 1 and t.fast, 'and it goes on afterwards')
         for ms in range(0, 6000, 170):

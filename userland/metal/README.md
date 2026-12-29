@@ -33,7 +33,7 @@ The display driver hands frames out with `patches/gopframebuffer/0002`; what the
 
 On a Mac; `scripts/build-turnip-metal.py --help` lists the tools. Mesa and LLVM are fetched the first time, pinned in `build/sources.json`.
 
-The target is arm64e macOS 26 even with the macOS 27 SDK. Both encoder families continue to refuse tensor copies and the compute pipeline reports automatic forward progress. Texture views use a minimum LOD of zero. A build with SDK 27 on macOS 27 or later refuses a descriptor that requests another value.
+The target is arm64e macOS 26 even with the macOS 27 SDK. Both encoder families continue to refuse tensor copies and the compute pipeline reports automatic forward progress. Texture views use a minimum LOD of zero. A build with SDK 27 on macOS 27 or later refuses a descriptor that requests another value. The driver reports bfloat emulation, as its compiler converts bfloat values through single precision. The arm64e bundle built with SDK 27.2 passed the method, type and import checks of `tests/driver_contract.py` against macOS 27.2.1 (26B131).
 
 ```bash
 python3 scripts/build-turnip-metal.py WORK

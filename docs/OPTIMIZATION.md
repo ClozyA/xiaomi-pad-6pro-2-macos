@@ -1,6 +1,6 @@
 # TM512 全局扫描与优化计划
 
-2026-12-29 · `fix/power-sched-wave0-1` · `fd5aeb5` · 对比本地 `main` 的 `cd07ff9`
+2026-12-29 · `dev` · 对比本地 `main`（`cd07ff9`）与 `upstream/main`（`dd51f6f`）
 
 本文汇总两轮独立全仓扫描与交叉源码复核的结果（覆盖安装器、驱动、调度、电源、显示/GPU、构建与 CI）。优先处理安装恢复中的数据保护与分支隔离，再收口波次 0–1 功耗/调度修复中的遗留缝隙，随后补齐回归 CI、构建缓存与移植记录，并基于真机基线数据推进中长期平台省电与显示管线优化。已实施的 13 项功耗与调度改动见 [功耗与调度修复记录](POWER-SCHED-FIXES.md)。
 
@@ -95,23 +95,23 @@
 
 | 优先级 | 证据 | 建议与验收 |
 | --- | --- | --- |
-| P1 | [移植记录工作流](../.github/workflows/porting-record.yml) 按基线检查变更。单独校验 13 个区域通过，对比 `main`（`cd07ff9`）失败 | 在 [porting.toml](../porting.toml) 补充下表 5 个区域的源码发现与主机证据，按实际 PR 基线复测，保留真机待验证标记 |
+| P1 | **已补齐，三项基线校验全部通过，真机待验证标记已保留**。[porting.toml](../porting.toml) 已补充全部变更区域的源码发现与主机证据 | 单独校验、`--base cd07ff9`（`main`）与 `--base dd51f6f`（`upstream/main`）均通过 13 个区域检查，未声称 `device-verified` |
 | P1 | **已实现，远端 CI 尚未触发**。41 个 `scripts/check-*.py` 中，32 个只需本仓源码，其中 20 个支持 Windows MinGW | [宿主回归工作流](../.github/workflows/host-checks.yml) 在 PR、指定分支 push 和手动触发时，通过[统一入口](../scripts/run-host-checks.py)运行 Ubuntu 宿主检查。新增脚本未分类、重复分类或清单失效都会报错 |
 | P1 | **已实现，本地合成镜像通过，未运行远端 CI 或真机**。[构建工作流](../.github/workflows/build-tm512-installer.yml) 在上传前调用[独立校验器](../scripts/verify-installer-image.py)解包最终 `dist/installer.img` | 核对外部摘要与版本、两份 DTB、启动菜单和环境层的天马固件、镜像内启动参数、文件哈希与安装器源码。用解包出的 `disk.py` 检查内存中的分区边界。[主机自测](../scripts/check-installer-verify.py)覆盖 v4 和构建脚本沿用的 v2 布局及 19 个单项负例 |
 | P2 | [构建工作流](../.github/workflows/build-tm512-installer.yml) 已接入 `TurnipMetal.bundle`、`tools/` 和 Linux 安装器 `build/installer/inputs/` 缓存，远端 CI 尚未复跑 | `tools/` 按系统、架构和构建脚本哈希区分，命中后仍执行工具校验与补装。Linux 输入缓存按 `installer/inputs.toml` 哈希区分。[build-mac.sh](../scripts/build-mac.sh#L40) 的 `latest` 下载地址待在 macOS 上联网核验后再固定版本和 SHA-256 摘要。 |
 | P2 | [board.toml](../board.toml#L96) 仍保留 `debug=0x14e`，[patches/xnu-12377/series](../patches/xnu-12377/series) 保留多条 bring-up 诊断补丁（`latency-trace`、`exit-latency`、`unnest-trace`、`main-thread-profile`、`process-exit-log` 等） | 逐项核查这些补丁在 `diag != 1` 时是否零/近零热路径开销，确认正式包是否可精简调试参数 |
 
-### 移植记录缺口
+### 移植记录补齐状态
 
-标准检查在首个错误处退出；额外在内存中收集全部诊断后得到以下五个区域（对比共同祖先 `dd51f6f` 同样在 `display` 失败，对比 `HEAD^1` 通过）：
+原扫描记录的五个缺口区域（以及连带涉及的 `configuration` / `storage` / `gpu` / `packaging`）均已补充源码发现与主机测试证据，保留真机待验证标记。`porting-record.py check` 单独校验、对比 `main`（`cd07ff9`）及对比 `upstream/main`（`dd51f6f`）现均全部通过：
 
-| 区域 | 代表文件 | 待补证据 |
+| 区域 | 代表文件 | 已补主机证据 |
 | --- | --- | --- |
-| `display` | [GpuLevelPolicy.h](../drivers/LiuqinAdreno/GpuLevelPolicy.h) | GPU 档位策略、低带宽 ACV 与反馈测试 |
-| `diagnostics` | [AppleARMBacklight.cpp](../package/AppleARMBacklight.cpp) | 背光状态判据、BootLog 稳态周期及诊断影响 |
-| `input` | [ButtonProbe.cpp](../package/ButtonProbe.cpp) | 熄屏轮询与输入回退 |
-| `cpu` | [CpuFreqProbe.cpp](../package/CpuFreqProbe.cpp) | 调频、SM8475 拓扑与 L3 动态调频模拟 |
-| `power` | [HeatLimit.h](../package/HeatLimit.h) | 热限制、低电量模式联动与睡眠降频 |
+| `display` | [GpuLevelPolicy.h](../drivers/LiuqinAdreno/GpuLevelPolicy.h) / [AppleARMBacklight.cpp](../package/AppleARMBacklight.cpp) | `check-gpu-levels.py`、`check-l3-sleep-power.py`、`check-screen-off-policy.py` |
+| `diagnostics` | [BootLog.c](../package/BootLog.c) / [LiuqinStatus.cpp](../package/LiuqinStatus.cpp) | `check-bootlog-period.py`、`check-telemetry-sync.py` |
+| `input` | [ButtonProbe.cpp](../package/ButtonProbe.cpp) | `check-screen-off-policy.py` |
+| `cpu` | [CpuFreqProbe.cpp](../package/CpuFreqProbe.cpp) / SM8475 调度补丁 | `check-sched-topology.py`、`check-l3-sleep-power.py`、`check-screen-off-policy.py`、`check-telemetry-sync.py`、`check-input-boost.py` |
+| `power` | [HeatLimit.h](../package/HeatLimit.h) / [ThermalProbe.cpp](../package/ThermalProbe.cpp) / [LiuqinSleep.cpp](../package/LiuqinSleep.cpp) | `check-heat-limit.py`、`check-power-mode.py`、`check-status.py`、`check-l3-sleep-power.py` |
 
 ---
 
@@ -160,7 +160,7 @@ Linux 使用同一入口。工作流在 `ubuntu-latest` 上安装 GCC、G++、Cl
 
 ```powershell
 & $python -B ../UniXNU/scripts/porting-record.py check --device .
+& $python -B ../UniXNU/scripts/porting-record.py check --device . --base cd07ff9
+& $python -B ../UniXNU/scripts/porting-record.py check --device . --base dd51f6f
 git diff --check
 ```
-
-第四批第一项的基线对比仍可用 `& $python -B ../UniXNU/scripts/porting-record.py check --device . --base cd07ff9` 单独复测。

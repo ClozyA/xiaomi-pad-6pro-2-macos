@@ -477,6 +477,7 @@ uint32_t GpuDevice::rewind(bool blame,uint32_t *replayed)
     GpuJob *marked;
     {
         GpuHeld held(lock_);
+        recent_={};
         GpuScheduler::Replay replay;
         const GpuJob *culprit=scheduler_.rewind(blame,replay);
         *replayed=replay.others;
@@ -503,6 +504,7 @@ void GpuDevice::lose()
     if(!started_)return;
     config_.services.log("DEVICE LOST: no recovery brought the GPU back; every program's waits end");
     GpuHeld held(lock_);
+    recent_={};
     for(GpuConnection *c=connections_;c;c=c->next) {
         __atomic_store_n(&c->slots.page->lost,1u,__ATOMIC_RELEASE);
         c->slots.wake();

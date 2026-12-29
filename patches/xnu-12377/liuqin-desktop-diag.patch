@@ -1,6 +1,6 @@
 --- a/bsd/kern/bsd_init.c
 +++ b/bsd/kern/bsd_init.c
-@@ -1026,6 +1026,13 @@
+@@ -1026,6 +1026,17 @@
  	 */
  	bsd_init_kprintf("calling net_init_run\n");
  	net_init_run();
@@ -13,6 +13,10 @@
 +#endif
  #endif /* NETWORKING */
  
++	/* Immutable before the first user process runs. */
++	extern int lq_exec_log, lq_diag;
++	PE_parse_boot_argn("exec-log", &lq_exec_log, sizeof(lq_exec_log));
++	PE_parse_boot_argn("lqdiag", &lq_diag, sizeof(lq_diag));
  	bsd_init_kprintf("calling inittodr\n");
 --- a/bsd/kern/kern_exit.c
 +++ b/bsd/kern/kern_exit.c
@@ -20,8 +24,8 @@
  void
  exit(proc_t p, struct exit_args *uap, int *retval)
  {
-+	int diag = 0;
-+	if (!strcmp(p->p_comm, "digest-service") && PE_parse_boot_argn("lqdiag", &diag, sizeof(diag)) && diag) {
++	extern int lq_diag;
++	if (lq_diag && !strcmp(p->p_comm, "digest-service")) {
 +		uintptr_t bt[20];
 +		struct backtrace_user_info info = BTUINFO_INIT;
 +		unsigned count = backtrace_user(bt, 20, NULL, &info);
@@ -41,13 +45,13 @@
  	/* exit-trace (BootUiTraceProbe.c, the board's): the user frames of a listed process's exit(), with the cache slide. */
  	extern void native_exit_trace(int pid, const char *name, int status) __attribute__((weak_import));
  	if (native_exit_trace) {
-@@ -2384,7 +2402,8 @@
+@@ -2384,7 +2402,7 @@
  	/* exec-log=1 (bring-up, default off): also report every exit with its wait status and exit reason. */
  	{
- 		int exec_log = 0;
+-		int exec_log = 0;
 -		if (PE_parse_boot_argn("exec-log", &exec_log, sizeof(exec_log)) && exec_log) {
-+		if (PE_parse_boot_argn("exec-log", &exec_log, sizeof(exec_log)) && exec_log &&
-+		    (exec_log != 2 || (strcmp(p->p_comm, "digest-service") && strcmp(p->p_comm, "xpcproxy") && exitval))) {
++		extern int lq_exec_log;
++		if (lq_exec_log && (lq_exec_log != 2 || (strcmp(p->p_comm, "digest-service") && strcmp(p->p_comm, "xpcproxy") && exitval))) {
  			os_reason_t reason = p->p_exit_reason;
  			if (reason != OS_REASON_NULL) {
  				char *desc = exit_reason_get_string_desc(reason);
@@ -68,35 +72,28 @@
  	}
 --- a/bsd/vm/vm_unix.c
 +++ b/bsd/vm/vm_unix.c
-@@ -57,6 +57,7 @@
- 
- #include <sys/file_internal.h>
- #include <sys/param.h>
-+#include <pexpert/pexpert.h>
- #include <sys/systm.h>
- #include <sys/dir.h>
- #include <sys/namei.h>
-@@ -827,7 +828,10 @@
+@@ -827,7 +827,10 @@
  {
  	struct timeval  tv;
  
 -	if (shared_region_unnest_logging == 0) {
-+	int mode = 0;
++	extern int lq_exec_log;
 +	if (shared_region_unnest_logging == 0 ||
-+	    ((!strcmp(current_proc()->p_comm, "digest-service") || !strcmp(current_proc()->p_comm, "xpcproxy")) &&
-+	    PE_parse_boot_argn("exec-log", &mode, sizeof(mode)) && mode == 2)) {
++	    (lq_exec_log == 2 && (!strcmp(current_proc()->p_comm, "digest-service") ||
++	    !strcmp(current_proc()->p_comm, "xpcproxy")))) {
  		return;
  	}
  
 --- a/osfmk/kern/task.c
 +++ b/osfmk/kern/task.c
-@@ -870,6 +870,14 @@
+@@ -870,6 +870,15 @@
  	task_t task)
  {
  	return task->donates_own_pages;
 +}
 +
 +unsigned lq_ws_execs;
++int lq_exec_log, lq_diag;
 +uintptr_t liuqin_main_address(void);
 +uintptr_t
 +liuqin_main_address(void)

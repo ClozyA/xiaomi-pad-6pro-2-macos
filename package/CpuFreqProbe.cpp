@@ -15,7 +15,8 @@
 // A cluster whose cores are all off reads enable 0 and state 0 (int-143 read at 7 s, before the secondary cores ran), so the
 // probe maps the windows once and sheng_cpufreq_poll(), called every log round, votes each domain the first time it reads
 // enabled and refreshes the row. Nothing here is validated on the device until a boot has shown it.
-// Mode 4 runs every 16 ms (128 ms screen-off). CPU busy share is 1 - idle time over the window (sheng_cpu_idle_mach, a kernel helper
+// Mode 4 waits up to 16 ms (128 ms screen-off). cpufreq-input-wake=0 disables early input wake.
+// CPU busy share is 1 - idle time over the window (sheng_cpu_idle_mach, a kernel helper
 // over recount), a domain's the share of its busiest CPU. The domain gets the lowest LUT level at or above 1.25 x busy x its current
 // frequency (schedutil's margin), the highest allowed level once a CPU is 90 % busy (a hispeed jump). Upshifts are immediate.
 // Downshifts wait 4 consecutive windows unless the screen is off or the vote exceeds the thermal cap.
@@ -87,6 +88,13 @@ void sheng_wifi_awdl_panel_power(int on) __attribute__((weak_import));   // Wifi
 }
 static_assert(sizeof(native_cpufreq_rec) == 32, "cpufreq record");
 enum {kCpuFreqRing = 32768};   // BootDiagExport.c CpuFreqRing
+
+#include "InputWake.h"
+
+static InputWake gInputWake;
+extern "C" void sheng_cpufreq_input_wake(void) {
+    gInputWake.notify();
+}
 
 static uint32_t gPanelWake;
 
@@ -290,7 +298,8 @@ void updateL3(const bool ready[3], bool screenOff, bool sleeping, bool &l3Ready,
 
 // Touches on the screen and input from the keyboard cover.
 uint32_t userInputs() {
-    return (&native_hid_input_events ? native_hid_input_events[6] : 0) + (&native_keyboard_input_count ? native_keyboard_input_count : 0);
+    return (&native_hid_input_events ? __atomic_load_n(&native_hid_input_events[6], __ATOMIC_RELAXED) : 0)
+         + (&native_keyboard_input_count ? __atomic_load_n(&native_keyboard_input_count, __ATOMIC_RELAXED) : 0);
 }
 
 void syncPanelPower(bool screenOff, bool &wasOff) {
@@ -333,7 +342,10 @@ void governorThread(void *, wait_result_t) {
     bool ready[3] = {};
     uint64_t boostAbs = 0, boostEnd = 0;
     nanoseconds_to_absolutetime((uint64_t)gBoostMs * 1000000, &boostAbs);
+    unsigned inputWake = 1;
+    PE_parse_boot_argn("cpufreq-input-wake", &inputWake, sizeof(inputWake));
     uint32_t touches = userInputs();
+    gInputWake.configure(inputWake, boostAbs);
     uint64_t frameAbs = 0, frameEnd = 0;
     nanoseconds_to_absolutetime((uint64_t)gFrameMs * 1000000, &frameAbs);
     uint32_t submits = gpuSubmits(), recent = 0;
@@ -350,11 +362,12 @@ void governorThread(void *, wait_result_t) {
                                   __atomic_load_n(&sheng_system_sleeping, __ATOMIC_ACQUIRE);
         if (sleepPending) IOSleep(250);
         else if (offBeforeWait) waitForPanelWake();
-        else IOSleep(16);
+        else gInputWake.wait(boostEnd);
         const bool screenOff = samplePanel(wasOff, seen);
         const uint64_t t = mach_absolute_time(), dt = t - lastT;
         lastT = t;
         if (!dt) continue;
+        gInputWake.acknowledge();
         uint64_t busy[3] = {};   // per mille of the busiest CPU
         for (unsigned c = 0; c < kCpus; ++c) {
             const uint64_t idle = sheng_cpu_idle_mach((int)c), di = idle - lastIdle[c];

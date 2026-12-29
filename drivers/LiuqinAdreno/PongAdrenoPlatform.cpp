@@ -9,6 +9,7 @@
 #include <kern/clock.h>
 #include <mach/mach_time.h>
 #include <kern/thread.h>
+#include <kern/sched_prim.h>
 #include <kern/task.h>
 #include <libkern/c++/OSSharedPtr.h>
 #include <pexpert/pexpert.h>
@@ -35,6 +36,13 @@ extern volatile uint32_t native_hid_input_events[8] __attribute__((weak_import))
 extern volatile uint32_t native_keyboard_input_count __attribute__((weak_import)); // LiuqinKeyboard.cpp
 extern volatile uint32_t native_heat_limit_pm[4] __attribute__((weak_import)); // ThermalProbe.cpp
 extern volatile int32_t native_backlight_stats[16] __attribute__((weak_import));
+}
+
+#include "../../package/InputWake.h"
+
+static InputWake gInputWake;
+extern "C" void sheng_gpu_dcvs_input_wake(void) {
+    gInputWake.notify();
 }
 
 namespace {
@@ -663,8 +671,8 @@ static uint64_t gmu_busy_ticks()
 // Touches on the screen and input from the keyboard cover.
 static uint32_t user_inputs()
 {
-    return ((&native_hid_input_events != nullptr) ? native_hid_input_events[6] : 0) +
-           ((&native_keyboard_input_count != nullptr) ? native_keyboard_input_count : 0);
+    return ((&native_hid_input_events != nullptr) ? __atomic_load_n(&native_hid_input_events[6], __ATOMIC_RELAXED) : 0) +
+           ((&native_keyboard_input_count != nullptr) ? __atomic_load_n(&native_keyboard_input_count, __ATOMIC_RELAXED) : 0);
 }
 
 static void gpu_dcvs_loop(void *, wait_result_t)
@@ -703,12 +711,16 @@ static void gpu_dcvs_loop(void *, wait_result_t)
     uint64_t last_t = mach_absolute_time();
     uint64_t idle_since = last_t, touch_end = 0, wake_end = 0;
     uint64_t win_busy = 0, win_ns = 0, win_mhz = 0;
+    unsigned inputWake = 1;
+    PE_parse_boot_argn("gpu-dcvs-input-wake", &inputWake, sizeof(inputWake));
     uint32_t touches = user_inputs();
+    gInputWake.configure(inputWake, boost_abs);
     bool idle = false;
     bool was_screen_off = false, was_sleeping = false;
 
     for (;;) {
-        IOSleep(was_sleeping ? 250 : (was_screen_off ? 128 : 16));
+        if (was_sleeping || was_screen_off) IOSleep(was_sleeping ? 250 : 128);
+        else gInputWake.wait(touch_end);
         const uint64_t busy = gmu_busy_ticks();
         const uint64_t t = mach_absolute_time();
         uint64_t ns = 0;
@@ -718,6 +730,7 @@ static void gpu_dcvs_loop(void *, wait_result_t)
         last_busy = busy;
         last_t = t;
         if (!ns) continue;
+        gInputWake.acknowledge();
 
         win_busy += busy_ns;
         win_ns += ns;

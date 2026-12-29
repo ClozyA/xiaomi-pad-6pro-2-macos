@@ -170,6 +170,35 @@ IOReturn GpuDevice::setBoState(GpuConnection *c,const GpuBoState &request,uint32
 
 /* ---- surfaces */
 
+GpuSurface *GpuDevice::lookupLocked(void *surface,IOMemoryDescriptor *frame)
+{
+    auto &slots=frame?recent_.frames:recent_.objects;
+    auto matches=[&](GpuSurface *s) {
+        return frame ? s->memory.descriptor()==frame && !s->memory.first() && !s->into : s->surface==surface;
+    };
+    unsigned i=0;
+    GpuSurface *s=nullptr;
+    for(auto *entry:slots) {
+        if(entry && matches(entry)) {s=entry;break;}
+        ++i;
+    }
+    if(!s) {
+        --i;
+        s=surfaces_;
+        while(s && !matches(s))s=s->next;
+    }
+    if(!s || s->pages==GpuSurfacePages::Leaving)return s;
+    while(i) {slots[i]=slots[i-1];--i;}
+    slots[0]=s;
+    return s;
+}
+
+void GpuDevice::forgetLocked(GpuSurface *s)
+{
+    for(auto &entry:recent_.objects)if(entry==s)entry=nullptr;
+    for(auto &entry:recent_.frames)if(entry==s)entry=nullptr;
+}
+
 IOReturn GpuDevice::importSurface(GpuConnection *c,void *task,uint32_t id,GpuBoCreated *out)
 {
     const GpuServices &services=config_.services;
@@ -183,14 +212,18 @@ IOReturn GpuDevice::importSurface(GpuConnection *c,void *task,uint32_t id,GpuBoC
     IOReturn status=kIOReturnSuccess;
     {
         GpuHeld held(lock_);
-        GpuSurface *s=surfaces_;
-        while(s && s->surface!=surface)s=s->next;
+        GpuSurface *s=lookupLocked(surface,nullptr);
         if(!s && !(s=new GpuSurface))status=kIOReturnNoMemory;
         if(!status && !s->surface) {
             status=s->memory.import(memory,offset-into,pageUp(into+bytes,GpuPageSize),config_.output_bits);
             if(!status)status=config_.space->reserve(&s->range,s->memory.bytes(),c->render_server?0:RenderAddresses);
             if(status) {s->memory.release();delete s;}
-            else {s->surface=surface;s->watch=watch;s->into=into;s->bytes=bytes;surface=nullptr;s->next=surfaces_;surfaces_=s;}
+            else {
+                s->surface=surface;s->watch=watch;s->into=into;s->bytes=bytes;surface=nullptr;s->next=surfaces_;surfaces_=s;
+                // A new list head can shadow a different surface with the same descriptor.
+                if(!s->memory.first() && !into)for(auto &entry:recent_.frames)
+                    if(entry && entry->memory.descriptor()==memory)entry=nullptr;
+            }
         }
         if(!status)status=handOutLocked(c,s,out);
     }
@@ -217,8 +250,7 @@ IOReturn GpuDevice::importFrame(GpuConnection *c,uint64_t sequence,GpuBoCreated 
     IOReturn status=kIOReturnNotFound;
     {
         GpuHeld held(lock_);
-        for(GpuSurface *s=surfaces_;s;s=s->next)
-            if(s->memory.descriptor()==memory && !s->memory.first() && !s->into) {status=handOutLocked(c,s,out);break;}
+        if(GpuSurface *s=lookupLocked(nullptr,memory))status=handOutLocked(c,s,out);
     }
     memory->release();
     if(status)a830CallEnter(sweeper_);
@@ -369,6 +401,7 @@ bool GpuDevice::giveBack()
             if(!s->handles) {gone=s;*at=s->next;break;}
             if(s->pages==GpuSurfacePages::Wired && ticks_-s->idle_since>=IdleTicks) {cold=s;s->pages=GpuSurfacePages::Leaving;s->jobs=1;break;}
         }
+        if(gone || cold)forgetLocked(gone?gone:cold);
     }
     if(b) {
         if(b->closed)destroy(b);

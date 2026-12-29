@@ -73,7 +73,7 @@
 
 | 任务 | 源码位置 | 当前策略与具体问题 | 优化方向与观察重点 |
 | --- | --- | --- | --- |
-| CPU 调频 | [CpuFreqProbe.cpp](../package/CpuFreqProbe.cpp#L316) | 亮屏 16 ms，熄屏 128 ms | 亮屏长静置时尝试渐进退避，输入或 GPU 活动即时恢复 |
+| CPU 调频 | [CpuFreqProbe.cpp](../package/CpuFreqProbe.cpp#L316) | 亮屏最长等待 16 ms，输入可提前唤醒，熄屏 128 ms | 评估长时间静置时的退避和 GPU 活动唤醒 |
 | GPU 看门狗 | [LiuqinGpuStart.cpp](../drivers/LiuqinGpu/LiuqinGpuStart.cpp#L45-L88) / [LiuqinGpuHang.h](../drivers/LiuqinGpu/LiuqinGpuHang.h#L11) | 有未完成作业或硬件忙时每 **250 ms** 轮询。完全空闲时亮屏 **1 s**、熄屏 **2 s**。仅 `diag=1` 每 60 s 打印最多 8 KiB 诊断日志 | 硬件上报挂死或环满可立即唤醒，故障或恢复后下一拍为 250 ms。按单调时间在距上次回收 ≥ 1 s 的首次唤醒时执行 `tick()`。已通过主机检查，未真机验证 |
 | 温控保护 | [ThermalProbe.cpp](../package/ThermalProbe.cpp#L217-L262) / [HeatLimit.h](../package/HeatLimit.h) | 仅熄屏、未触发热限频且四组读数均有效并低于 65 °C 时，`heatThread` 才从 **250 ms** 退避至 **1000 ms** | 亮屏立即唤醒。采样发现任一组 ≥ 65 °C、读数缺失或快照失败，下一拍恢复 250 ms。已通过主机检查，未真机验证 |
 | 睡眠日志线程 | [LiuqinSleep.cpp](../package/LiuqinSleep.cpp#L127) | 已移除 1000 ms 轮询，注册完成后线程退出 | HasPoweredOn、WillNotSleep 和 WillSleep 按计数去重，暗唤醒在下次通知时补记最近一次等待。已做主机检查，未真机验证 |
@@ -121,7 +121,7 @@
 2. **CPU 深度空闲（`armcpu-psci-idle`）**：[sheng-psci-idle.patch](../patches/xnu-12377/sheng-psci-idle.patch) 与 [BootDiagExport.c](../package/BootDiagExport.c#L598-L609) 的 `kern.unixnu_psci_idle` 已接入但默认 `0`（仅 WFI）。上机后建议通过 sysctl 从 `1 (panel_off)` 与 `3 (canary)` 开始灰度验证待机收益与唤醒稳定性。
 3. **SM8475 / Adreno 730 的 GPU IFPC 与 LLCC**：[GpuIfpc.h](../package/GpuIfpc.h) 与 [GpuLlcc.h](../package/GpuLlcc.h) 目前仅面向 SM8550/A740，未接入 `drivers/LiuqinAdreno/`，导致 A730 GX 域常开（[LiuqinGpuStart.cpp](../drivers/LiuqinGpu/LiuqinGpuStart.cpp#L97)）。适配 A730 IFPC 与 SM8475 GPU/GPUHTW LLCC slice 可同时降低帧间待机功耗与渲染期 DDR 带宽压力。
 4. **显示送显与 GPU 调度管线**：
-   - **短期**：[userland/metal/backend/screen.cc](../userland/metal/backend/screen.cc#L42-L67) 当前每帧执行 `importFrame` → Compute 旋转 90° → 同步 `wait(..., UINT64_MAX)` → `free(pixels)`；可先对最近 2–3 个合成器 surface 做 import 缓存，减少每帧 SMMU 映射/TLB 刷新开销。
+   - **送显**已实现[输入唤醒与送显](#输入唤醒与送显)中的查找缓存和旋转命令复用。每帧仍按序列号导入，未跨帧保留源图像。
    - **中长期**：推进硬件鼠标指针、DPU 硬件扫描输出（当前 `dpu-scanout=0`）/ 120 Hz 或静止降刷（当前固定 `vsync=60`），以及将 [GpuScheduler.cpp](../drivers/LiuqinGpu/core/GpuScheduler.cpp) 拆分为桌面合成器 + 应用双硬件队列，缓解重 GPU 负载下掉帧并实现单进程挂死隔离。
 5. **后续维护（P2 / P3）**：集中维护机型、面板、GPT 边界与默认空间配置并保留写盘前独立校验；文档明确区分 [0.1.7 重打包](TM512.md) 与 [0.1.8 系列源码构建](../.github/workflows/build-tm512-installer.yml)；按模块拆分过长驱动函数并统一 LF 换行符、测试入口与编译器配置（重构前保持行为测试覆盖）。
 
@@ -129,7 +129,7 @@
 
 ## 本地复测
 
-在仓库根目录使用 PowerShell 7、uv 和 Python 3.13。Windows MinGW GCC/G++ 与 zstd 可运行 22 项（含 Wi-Fi 扫描和 Metal 主机测试），其中 Metal 跳过 POSIX 子进程测试和 sanitizer。另跳过 11 项需要 Linux 工具链的检查和 9 项外部依赖检查。`--list` 仅校验清单并显示当前平台的选择及跳过原因。
+在仓库根目录使用 PowerShell 7、uv 和 Python 3.13。Windows MinGW GCC/G++ 与 zstd 可运行 23 项（含 Wi-Fi 扫描和 Metal 主机测试），其中 Metal 跳过 POSIX 子进程测试和 sanitizer。另跳过 11 项需要 Linux 工具链的检查和 9 项外部依赖检查。`--list` 仅校验清单并显示当前平台的选择及跳过原因。
 
 ```powershell
 $env:PYTHONUTF8 = '1'
@@ -164,3 +164,13 @@ Linux 使用同一入口。工作流在 `ubuntu-latest` 上安装 GCC、G++、Cl
 & $python -B ../UniXNU/scripts/porting-record.py check --device . --base dd51f6f
 git diff --check
 ```
+
+## 输入唤醒与送显
+
+亮屏时，触摸或键盘保护套的首个输入可以结束 CPU 和 GPU 调频线程的 16 ms 等待。两个线程独立合并通知，提频期间继续按周期采样输入并续期。默认提频时长仍为 300 ms，GPU 亮屏空闲下限仍为 285 MHz。熄屏、休眠和温控限制保持不变。
+
+单独加 `cpufreq-input-wake=0` 或 `gpu-dcvs-input-wake=0` 可关闭对应线程的提前唤醒。两项都设为 0 可对比原轮询策略。对应的 `cpufreq-boost-ms=0` 或 `gpu-dcvs-boost-ms=0` 会同时关闭提频和提前唤醒。
+
+LiuqinGpu 对表面对象和帧描述符分别保留最近三次不同的查找结果。TurnipMetal 复用旋转命令，逐帧更新 `ScreenRows`，提交后仍同步等待，随后释放源帧。XNU 在 BSD 初始化时读取退出诊断开关，AppSync 缓存启动参数判断。
+
+主机模拟覆盖输入等待竞态、缓存查找、连续送显和故障后重新录制。尚未在平板上测量应用启动、帧时间或功耗。

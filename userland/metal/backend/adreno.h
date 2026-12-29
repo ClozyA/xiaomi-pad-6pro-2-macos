@@ -80,7 +80,7 @@ ShaderLink link(ShaderCode *);
 
 // A command buffer with the heap bound, ready for vkCmd calls. When the GPU has no memory for it, what is recorded goes nowhere and
 // vkEndCommandBuffer fails; it is null only when the process has none either. It is submitted once.
-VkCommandBuffer begin(Device *, VkCommandBufferLevel, const VkCommandBufferInheritanceInfo *);
+VkCommandBuffer begin(Device *, VkCommandBufferLevel, const VkCommandBufferInheritanceInfo *, bool reusable = false);
 void recycle(Device *, VkCommandBuffer);               // once its submission is done or abandoned
 
 struct Dispatch {

@@ -52,8 +52,8 @@ def check_sources():
     check("CPU", cpu, "__atomic_exchange_n(&gPanelWake, 0u, __ATOMIC_ACQUIRE);",
           "const bool offBeforeWait = samplePanel(wasOff, seen);",
           "const bool sleepPending = " + sleeping, "if (sleepPending) IOSleep(250);",
-          "else if (offBeforeWait) waitForPanelWake();", "else IOSleep(16);",
-          "const bool screenOff = samplePanel(wasOff, seen);", "if (!dt) continue;",
+          "else if (offBeforeWait) waitForPanelWake();", "else gInputWake.wait(boostEnd);",
+          "const bool screenOff = samplePanel(wasOff, seen);", "if (!dt) continue;", "gInputWake.acknowledge();",
           "IOLockLock(gLock);", "const bool sleeping = " + sleeping,
           "if (!screenOff && !sleeping && boostAbs", "if (!screenOff && !sleeping && frameAbs",
           "const bool framing = !screenOff && !sleeping &&", "const bool boost = !screenOff && !sleeping &&",
@@ -61,7 +61,8 @@ def check_sources():
           "if (sleeping) { want = 0;",
           "if (prevCur > top || ((screenOff || sleeping) && prevCur > want)) down[d] = 4;", "IOLockUnlock(gLock);")
     check("GPU", gpu, "bool was_screen_off = false, was_sleeping = false;",
-          "for (;;) { IOSleep(was_sleeping ? 250 : (was_screen_off ? 128 : 16));",
+          "for (;;) { if (was_sleeping || was_screen_off) IOSleep(was_sleeping ? 250 : 128);",
+          "else gInputWake.wait(touch_end);", "if (!ns) continue;", "gInputWake.acknowledge();",
           "const bool screen_off = (&native_backlight_stats != nullptr) && "
           "(native_backlight_stats[0] >= 3) && (native_backlight_stats[2] == 0);",
           "was_screen_off = screen_off;", "IOLockLock(g_dcvs_lock);", "const bool sleeping = " + sleeping,
@@ -151,7 +152,7 @@ void thread_wakeup(event_t event) {
     if (waiting == event) waiting = nullptr;
 }
 void assert_wait_timeout(event_t event, int, unsigned ms, int scale) {
-    assert(!waiting && ms == (event == &gHeatPanelWake ? 1000u : 128u) && scale == NSEC_PER_MSEC);
+    assert(!waiting && (ms == 16 || ms == (event == &gHeatPanelWake ? 1000u : 128u)) && scale == NSEC_PER_MSEC);
     timeoutMs = ms;
     if (early) early();
     waiting = event;
@@ -177,6 +178,9 @@ uint32_t userInputs() { return inputs; }
 uint32_t gpuSubmits() { return submitsCount; }
 std::vector<int> notifications;
 void (*sheng_wifi_awdl_panel_power)(int) = [](int on) { notifications.push_back(on); };
+uint64_t mach_absolute_time();
+#include "InputWake.h"
+static InputWake gInputWake;
 // HELPERS
 auto wakeHook = &sheng_cpufreq_panel_wake;
 auto heatWakeHook = &sheng_thermal_panel_wake;
@@ -205,6 +209,67 @@ void cycle(void (*action)(), bool before = false) {
     } while (false);
 }
 
+void report() {
+    ++inputs;
+    gInputWake.notify();
+}
+
+void testInputWake() {
+    for (unsigned enabled : {0u, 1u}) {
+        gInputWake.configure(enabled, 300);
+        const unsigned start = wakes;
+        cycle(report);
+        assert(elapsed == (enabled ? 1u : 16u));
+        assert(wakes == start + enabled && cur[1] == 11 && cur[2] == 11);
+        assert(native_cpufreq_boosts == 2 + enabled);
+    }
+    const unsigned start = wakes;
+    cycle(report, true); // input arrives inside registration, before the wait is visible
+    assert(elapsed == 0 && wakes == start + 2);
+    early = during = nullptr;
+    // A zero-length sample must leave the report pending for the retry.
+    assert(gInputWake.pending == 1);
+    gInputWake.wait(0);
+    assert(elapsed == 0);
+    gInputWake.acknowledge();
+    report(); report(); report();
+    assert(wakes == start + 4);
+    elapsed = 0;
+    gInputWake.wait(0); // already pending before registration
+    assert(elapsed == 0);
+    gInputWake.acknowledge();
+    during = report;
+    gInputWake.wait(300);
+    assert(elapsed == 16 && !gInputWake.pending);
+    during = nullptr;
+    elapsed = 300;
+    report();
+    assert(gInputWake.pending == 1); // exact expiry
+    gInputWake.acknowledge();
+    stats[2] = 0;
+    report();
+    stats[2] = 1;
+    sheng_system_sleeping = 1;
+    report();
+    sheng_system_sleeping = 0;
+    gInputWake.configure(1, 0);
+    report();
+    assert(!gInputWake.pending);
+
+    // Independent governors must not consume one another's notifications.
+    InputWake gpu{};
+    gpu.configure(1, 300);
+    gInputWake.configure(1, 300);
+    gpu.notify();
+    gInputWake.notify();
+    gInputWake.acknowledge();
+    assert(gpu.pending == 1);
+    elapsed = 0;
+    gpu.wait(0);
+    assert(elapsed == 0);
+    gpu.acknowledge();
+}
+
 int main() {
     cycle(dark);
     assert(elapsed == 16 && cur[0] == 6 && cur[1] == 4 && cur[2] == 4);
@@ -227,6 +292,8 @@ int main() {
     cycle(dark);
     cycle(nullptr);
     assert(elapsed == 128 && notifications.size() == 9 && notifications.back() == 0);
+    light();
+    testInputWake();
     for (unsigned timing : {0u, 1u, 2u}) {
         dark();
         __atomic_exchange_n(&gHeatPanelWake, 0u, __ATOMIC_ACQUIRE);

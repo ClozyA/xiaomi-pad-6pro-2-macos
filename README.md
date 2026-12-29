@@ -3,6 +3,8 @@
 >
 > 开发与维护请看 [全局扫描与优化计划](docs/OPTIMIZATION.md) 和 [功耗与调度修复记录](docs/POWER-SCHED-FIXES.md)。
 >
+> 触摸和键盘输入默认可提前唤醒 CPU 与 GPU 调频线程。[启动参数和送显改动](docs/OPTIMIZATION.md#输入唤醒与送显)已做主机测试，启动耗时和掉帧改善待实机测量。
+>
 > 请先阅读 [天马版构建与验证说明](docs/TM512.md)。下文为上游华星版资料。上游 Release、在线更新和默认分区大小不适用于本分支。
 
 <div align="center">

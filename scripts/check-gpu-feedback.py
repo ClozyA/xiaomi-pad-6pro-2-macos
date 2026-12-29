@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Compile the Liuqin submit case and CPUFreq sampling code without IOKit."""
+"""Exercise submission feedback, residency lookup and screen rotation without IOKit or Vulkan."""
 import os
 from pathlib import Path
 import re
@@ -10,6 +10,16 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 CORE = ROOT / 'drivers/LiuqinGpu/core'
 cpu = (ROOT / 'package/CpuFreqProbe.cpp').read_text(encoding='utf-8')
+residency = (CORE / 'GpuResidency.cpp').read_text(encoding='utf-8')
+device = (CORE / 'GpuDevice.h').read_text(encoding='utf-8')
+backend = ROOT / 'userland/metal/backend'
+screen = (backend / 'screen.cc').read_text(encoding='utf-8')
+frame_import = residency[residency.index('IOReturn GpuDevice::importFrame('):residency.index('IOReturn GpuDevice::importScreen(')]
+assert frame_import.index('services.frame(sequence)') < frame_import.index('if(!memory)return') < frame_import.index('lookupLocked(nullptr,memory)')
+assert 'if(gone || cold)forgetLocked(gone?gone:cold);' in residency
+recovery = (CORE / 'GpuDevice.cpp').read_text(encoding='utf-8')
+assert recovery.index('GpuDevice::rewind(') < recovery.index('recent_={};') < recovery.index('scheduler_.rewind(')
+assert 'recent_={};' in recovery[recovery.index('void GpuDevice::lose()'):]
 client = (CORE / 'GpuUserClient.cpp').read_text(encoding='utf-8')
 
 for path in ('package/CpuFreqProbe.cpp', 'package/BootDiagExport.c', 'package/BootLog.c',
@@ -90,7 +100,109 @@ void windows(volatile uint32_t &counter) {
     assert(!sample(15));
 }
 #undef native_liuqin_gpu_submits
+// Compile the lookup and rotation path with stand-ins for IOKit and Vulkan.
+struct IOMemoryDescriptor {};
+enum class GpuSurfacePages { Wired, Leaving };
+struct GpuSurface {
+    void *surface;
+    struct Memory {
+        IOMemoryDescriptor *key;
+        unsigned offset;
+        auto descriptor() { return key; }
+        unsigned first() { return offset; }
+    } memory;
+    unsigned into;
+    GpuSurface *next;
+    GpuSurfacePages pages = GpuSurfacePages::Wired;
+};
+struct GpuDevice {
+    GpuSurface *surfaces_;
+""" + section(device, '    struct SurfaceLookup', '    GpuSurface *asked_') + r"""
+};
+""" + section(residency, 'GpuSurface *GpuDevice::lookupLocked', 'IOReturn GpuDevice::importSurface') + r"""
+void lookup() {
+    GpuDevice d{};
+    IOMemoryDescriptor keys[4];
+    GpuSurface nodes[4]{};
+    for (int i = 0; i < 4; ++i) {
+        nodes[i] = {&nodes[i], {&keys[i], 0}, 0, d.surfaces_};
+        d.surfaces_ = &nodes[i];
+        assert(d.lookupLocked(&nodes[i], nullptr) == &nodes[i]);
+        assert(d.lookupLocked(nullptr, &keys[i]) == &nodes[i]);
+    }
+    assert(d.recent_.frames[2] == &nodes[1]);
+    assert(d.lookupLocked(nullptr, &keys[1]) == &nodes[1] && d.recent_.frames[0] == &nodes[1]);
+    d.forgetLocked(&nodes[1]);
+    nodes[1].pages = GpuSurfacePages::Leaving;
+    assert(d.lookupLocked(nullptr, &keys[1]) == &nodes[1]);
+    for (auto *s : d.recent_.frames) assert(s != &nodes[1]);
+    for (auto *s : d.recent_.objects) assert(s != &nodes[1]);
+    nodes[1].into = 4;
+    assert(!d.lookupLocked(nullptr, &keys[1]));
+    nodes[1].into = 0;
+    nodes[1].memory.offset = 1;
+    assert(!d.lookupLocked(nullptr, &keys[1]));
+    nodes[2].next = &nodes[0];
+    assert(!d.lookupLocked(&nodes[1], nullptr));
+}
+
+#include <span>
+#include "screen_rows.h"
+namespace adreno {
+using VkCommandBuffer = int;
+constexpr int VK_NULL_HANDLE = 0, VK_COMMAND_BUFFER_LEVEL_PRIMARY = 1, VK_SUCCESS = 0, KERN_SUCCESS = 0;
+enum class Conversion { Turn };
+struct Queue {};
+struct Allocation { uint64_t address, bytes, memory; void *contents; };
+struct SurfaceUse { uint64_t memory; bool written; };
+unsigned recordings, releases, waits, imports, recycled;
+bool pending, fault;
+ScreenRows rows;
+int begin(Device *, int, void *, bool reusable) { assert(reusable); return ++recordings; }
+void convert(Device *, int, Conversion, uint64_t record, unsigned x, unsigned y) {
+    assert(record == 42 && x == 450 && y == 720);
+}
+int vkEndCommandBuffer(int) { return VK_SUCCESS; }
+void recycle(Device *, int) { assert(!pending); ++recycled; }
+int importFrame(Device *, uint64_t seq, Allocation *p) {
+    assert(!pending);
+    ++imports;
+    *p = {seq, 64000000, seq, nullptr};
+    return seq ? 0 : -1;
+}
+uint64_t submit(Device *, Queue *, std::span<const int> cmds, std::span<const SurfaceUse> uses, int, int) {
+    assert(!pending && cmds.size() == 1 && uses.size() == 1 && uses[0].memory == rows.frame);
+    pending = true;
+    return 1;
+}
+bool wait(Device *, Queue *, uint64_t, uint64_t deadline) {
+    assert(pending && deadline == UINT64_MAX);
+    pending = false;
+    ++waits;
+    return true;
+}
+uint64_t newestFault(Queue *) { return fault; }
+void free(Device *, Allocation) { assert(!pending); ++releases; }
+""" + section(screen, 'struct Screen {', 'bool makeScreen') + section(screen, 'bool fits(', '}  // namespace') + r"""
+void present() {
+    Screen s{};
+    s.shape = {1800, 2880, 7200, 0};
+    s.record = {42, sizeof(rows), 0, &rows};
+    assert(show(s, {1, 2880, 1800, 11520, GpuFrameBgra}) && rows.frame == 1 && !rows.half);
+    assert(!show(s, {0, 2880, 1800, 11520, GpuFrameBgra}));
+    assert(show(s, {2, 2880, 1800, 23040, GpuFrameHalfLinear}) && rows.frame == 2 && rows.linear);
+    assert(recordings == 1 && imports == 3 && waits == 2 && releases == 2 && !recycled);
+    fault = true;
+    assert(!show(s, {3, 2880, 1800, 11520, GpuFrameBgra}) && recycled == 1 && !s.turn);
+    fault = false;
+    assert(show(s, {4, 2880, 1800, 11520, GpuFrameBgra}) && recordings == 2);
+    assert(waits == 4 && releases == 4);
+}
+}
+
 int main() {
+    lookup();
+    adreno::present();
     assert(send(1, false) == 0 && native_liuqin_gpu_submits == 1 && notes == 1);
     assert(send(1, true) == 0 && native_liuqin_gpu_submits == 2 && notes == 1);
     assert(send(0, false) == 0 && native_liuqin_gpu_submits == 2 && notes == 1);
@@ -118,7 +230,7 @@ if os.name == 'nt':
     env['PATH'] = str(Path(compiler).parent) + os.pathsep + env['PATH']
 with tempfile.TemporaryDirectory(prefix='liuqin-feedback-') as directory:
     program = Path(directory) / 'feedback.exe'
-    subprocess.run([compiler, '-std=c++20', '-Wall', '-Wextra', '-Werror', '-I', str(CORE),
+    subprocess.run([compiler, '-std=c++20', '-Wall', '-Wextra', '-Werror', '-I', str(CORE), '-I', str(backend),
                     '-x', 'c++', '-', '-o', str(program)], input=test, text=True, check=True, env=env)
     subprocess.run([program], check=True, env=env, timeout=30)
-print('GPU feedback: declarations, submit filtering and frame floor passed')
+print('GPU feedback: declarations, submit filtering, frame floor, residency and rotation passed')

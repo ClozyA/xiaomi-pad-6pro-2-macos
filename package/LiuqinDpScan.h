@@ -195,10 +195,14 @@ struct Scan {
 };
 
 template<class Bus, class Desktop>
-void run(Bus &io, Link<Bus> &link, Scan<Bus> &scan, Desktop &desktop, Mode selection) {
+void run(Bus &io, Link<Bus> &link, Scan<Bus> &scan, Desktop &desktop, Mode selection, bool &sawHigh) {
     if (selection <= Mode::Detect || !link.begin()) return;
-    while (!io.cancelled() && !(sample(Event) & kHpd)) io.pause(500);
-    if (io.cancelled() || !link.discover()) return;
+    // A dock with its display off must not hold the PHY on indefinitely.
+    // If HPD rises after the budget, the worker starts a fresh session.
+    for (unsigned i = 0; i < 20 && !io.cancelled() && !(sample(Event) & kHpd); ++i) io.pause(500);
+    if (io.cancelled() || !(sample(Event) & kHpd)) return;
+    sawHigh = true;
+    if (!link.discover()) return;
     if (selection == Mode::Aux) {
         stage(Phase::Probed);
         return;
@@ -233,19 +237,19 @@ void run(Bus &io, Link<Bus> &link, Scan<Bus> &scan, Desktop &desktop, Mode selec
     stage(Phase::Timing);
     if (!link.video()) return;
     if (copy && !scan.latch()) {stage(Phase::Scan); return;}
+    unsigned seen = io.irq(), idle = 0;
     if (!link.healthy()) {stage(Phase::Training); return;}
     publish(Width, t.width);
     publish(Height, t.height);
     publish(Frames, 1);
     stage(copy ? Phase::Mirror : Phase::Pattern);
-    unsigned seen = io.irq(), idle = 0;
     while (!io.cancelled()) {
         io.pause(copy ? (t.height == 720 ? 16 : 33) : 500);
         if (io.cancelled()) break;
         const unsigned irq = io.irq();
         if (seen != irq) {
             seen = irq;
-            if (!link.healthy()) {stage(Phase::Training); return;}
+            if (!link.settle()) {stage(Phase::Training); return;}
         }
         if (!copy) continue;
         // Sample static desktops occasionally even if a compositor bypasses

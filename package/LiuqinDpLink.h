@@ -316,7 +316,18 @@ struct Link {
     static bool equalized(const uint8_t *s) {return (s[0] & 0x77) == 0x77 && (s[2] & 1);}
     bool healthy() {
         uint8_t s[6];
-        return status(s) && equalized(s) && (r(Tx, 0x440) & 1);
+        if (!status(s) || !equalized(s) || s[0] == 0xff) return false;
+        const unsigned ready = r(Tx, 0x440);
+        return ready != ~0u && (ready & 1);
+    }
+    // A bridge may pulse HPD while changing downstream modes. Allow a
+    // bounded recovery on the existing link, without a second PLL reset.
+    bool settle() {
+        for (unsigned i = 0; i <= 30 && !io.cancelled(); ++i) {
+            if (healthy()) return true;
+            if (i != 30 && !io.cancelled()) io.delay(50000);
+        }
+        return false;
     }
     bool trainPattern(unsigned pattern, unsigned &v, unsigned &p) {
         dp(0x404, 0);

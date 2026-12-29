@@ -57,6 +57,13 @@ static void policy() {
         in[20] = uint8_t(64 | pin);
         assert(bool(signal(0xff010016, in + 12)) == (pin >= 3 && pin <= 6));
     }
+    const unsigned plug = 0x41, up = plug | kHpd, pulse = up | kIrq;
+    assert(change(0, plug).restart && change(up, 0).restart);
+    assert(!change(plug, up).restart && change(plug, up).wake);
+    assert(change(up, plug).restart && change(up, up + 1).restart);
+    assert(change(up, pulse).irq && !change(up, pulse).restart);
+    assert(change(pulse, pulse).irq && change(pulse, pulse).wake && !change(pulse, pulse).restart);
+    assert(!change(up, up).wake && !change(plug, plug | kIrq).irq);
     uint8_t mux[6] = {0x91, 0, 0, 0, 0x98, 0x18};
     unsigned writes = 0, failAt = 0;
     auto get = [&](unsigned reg, uint8_t &value) {value = mux[reg]; return true;};
@@ -167,8 +174,10 @@ struct Device {
     unsigned sent = 0, cursor = 0, offset = 0, transfers = 0, pauses = 0, irqs = 0;
     unsigned mdpWrites = 0, traffic = 0, attempts = 0, frameUs = 0, since = 0;
     unsigned timeout = 0, defer = 0, unplugAt = 0, clockFault = 0;
+    unsigned settleWaits = 0, badReads = 0, settleReads = 0;
     bool cancel = false, ids = true, badIndex = false, failHbr = false;
     bool frozen = false, lockFail = false, loseIrq = false, delayHpd = false;
+    bool noMonitor = false, unplugOnPulse = false;
     bool invalidWrite = false;
     Device() {
         for (unsigned i = 0; i < Count; ++i) stats[i] = 0;
@@ -238,6 +247,10 @@ struct Device {
                 std::memset(reply, 0, 6);
                 const unsigned pattern = dpcd[0x102] & 3;
                 assert(n == 6 && dpcd[0x101] == 0x82 && dpcd[0x108] == 1);
+                if (!pattern && irqs && ++settleReads <= badReads) {
+                    isr = 1 << 9;
+                    return;
+                }
                 if (pattern == 1 && dpcd[0x103] == 0) reply[4] = 0x11;
                 else if (!(failHbr && dpcd[0x100] == 10) && !(loseIrq && irqs)) {
                     reply[0] = pattern == 1 ? 0x11 : 0x77;
@@ -287,6 +300,7 @@ struct Device {
     bool cancelled() const {return cancel;}
     void delay(unsigned us) {
         since += us;
+        if (us == 50000 && ++settleWaits == 1 && unplugOnPulse) cancel = true;
         if (!frozen && reg(Mdp, 0x34000)) {
             frameUs += us;
             if (frameUs >= 16667) {
@@ -298,6 +312,7 @@ struct Device {
     }
     void pause(unsigned ms) {
         delay(ms * 1000);
+        if (noMonitor) {assert(ms == 500 && ++pauses <= 20); return;}
         if (delayHpd && !pauses) publish(Event, 0x41 | kHpd);
         if (++pauses == 2) ++irqs;
         if (pauses == 5) cancel = true;
@@ -324,7 +339,8 @@ struct Fixture {
     Link<Device> link{bus, false};
     Scan<Device> scan{bus};
     Screen desk;
-    void test(Mode m) {run(bus, link, scan, desk, m);}
+    bool sawHigh = false;
+    void test(Mode m) {run(bus, link, scan, desk, m, sawHigh);}
     void end() {
         assert(scan.stop());
         assert(link.end());
@@ -349,8 +365,22 @@ static void cases() {
         f.bus.delayHpd = true;
         publish(Event, 0x41);
         f.test(Mode::Aux);
-        assert(sample(Stage) == unsigned(Phase::Probed) && sample(EdidModes) == 3);
+        assert(f.sawHigh && sample(Stage) == unsigned(Phase::Probed) && sample(EdidModes) == 3);
         assert(!f.bus.mdpWrites && !f.bus.attempts && !f.bus.reg(Tx, 0x400));
+        f.end();
+    }
+    {
+        Fixture f;
+        f.bus.noMonitor = true;
+        publish(Event, 0x41);
+        f.test(Mode::Mirror);
+        assert(!f.sawHigh && f.bus.pauses == 20 && !f.bus.transfers && !f.bus.mdpWrites);
+        f.end(); // AUX gates released. The same dock can signal HPD later.
+        f.bus.noMonitor = false;
+        f.bus.pauses = 0;
+        publish(Event, 0x41 | kHpd);
+        f.test(Mode::Mirror);
+        assert(f.sawHigh && sample(Stage) == unsigned(Phase::Mirror));
         f.end();
     }
     {
@@ -416,6 +446,18 @@ static void cases() {
         f.bus.loseIrq = true;
         f.test(Mode::Mirror);
         assert(sample(Stage) == unsigned(Phase::Training) && f.bus.attempts == 1);
+        assert(f.bus.settleWaits == 30 && f.bus.settleReads == 31);
+        f.end();
+    }
+    for (bool unplug : {false, true}) {
+        Fixture f;
+        f.bus.badReads = 3;
+        f.bus.unplugOnPulse = unplug;
+        f.test(Mode::Mirror);
+        assert(f.bus.attempts == 1);
+        if (unplug) assert(f.bus.settleWaits == 1 && f.bus.settleReads == 1);
+        else assert(f.bus.settleWaits == 3 && f.bus.settleReads == 4 &&
+                    sample(Stage) == unsigned(Phase::Mirror) && sample(Frames) == 5);
         f.end();
     }
     {

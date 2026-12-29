@@ -95,6 +95,16 @@ inline Mode mode(const char *args) {
 
 constexpr uint32_t kOwner = 32780, kWrite = 0x15, kNotify = 0x16, kEnable = 0x10, kAck = 0x11;
 constexpr uint32_t kHpd = 1 << 8, kIrq = 1 << 9;
+// Each PAN packet carries a pulse, not a sampled IRQ level. Docks do not
+// necessarily send a deassert message between two pulses. A rising HPD is
+// allowed to complete a session that has already powered AUX for this plug.
+struct Change {bool restart, irq, wake;};
+inline Change change(unsigned old, unsigned event) {
+    const bool route = (old ^ event) & ~(kHpd | kIrq);
+    const bool down = (old & kHpd) && !(event & kHpd);
+    const bool irq = (event & (kHpd | kIrq)) == (kHpd | kIrq);
+    return {route || down, irq, old != event || irq};
+}
 inline uint32_t read32(const uint8_t *p) {
     return p[0] | uint32_t(p[1]) << 8 | uint32_t(p[2]) << 16 | uint32_t(p[3]) << 24;
 }

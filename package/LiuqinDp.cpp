@@ -161,7 +161,7 @@ struct Desktop {
 // pinned here and disallows reuse, even after another plug notification.
 Desktop desktop;
 
-bool session(unsigned generation, unsigned event) {
+bool session(unsigned generation, unsigned event, bool &sawHigh) {
     Bus io{generation, {}};
     Link<Bus> link{io, (event & 3) == 2};
     Scan<Bus> scan{io};
@@ -172,7 +172,7 @@ bool session(unsigned generation, unsigned event) {
     bool safe = true;
     if (io.open(selection == Mode::Mirror) && link.available() && !io.cancelled()) {
         stage(Phase::Mux);
-        if (liuqin_dp_usb_route(event & 3, (event >> 4) & 15)) run(io, link, scan, desktop, selection);
+        if (liuqin_dp_usb_route(event & 3, (event >> 4) & 15)) run(io, link, scan, desktop, selection, sawHigh);
         safe = scan.stop();
         if (safe) {
             desktop.release();
@@ -203,7 +203,8 @@ void worker(void *, wait_result_t) {
         publish(EdidModes, 0);
         publish(AuxStatus, 0);
         publish(LinkStatus, 0);
-        const bool safe = session(generation, event);
+        bool sawHigh = event & kHpd;
+        const bool safe = session(generation, event, sawHigh);
         IOLockLock(lock);
         blocked = !safe;
         active = false;
@@ -215,7 +216,7 @@ void worker(void *, wait_result_t) {
         // A failed session waits for a real cable/HPD edge. IRQ toggles
         // never cause an endless plug/reset cycle.
         while (!blocked && generation == __atomic_load_n(&epoch, __ATOMIC_ACQUIRE) &&
-               (sample(Event) & kHpd) == (event & kHpd) && !dark())
+               bool(sample(Event) & kHpd) == sawHigh && !dark())
             IOLockSleep(lock, &epoch, THREAD_UNINT);
     }
 }
@@ -229,12 +230,11 @@ void notify(uint32_t event) {
         return;
     }
     IOLockLock(l);
-    const unsigned old = sample(Event);
+    const auto action = change(sample(Event), event);
     publish(Event, event);
-    if (((old ^ event) & ~(kHpd | kIrq)) || ((old & kHpd) && !(event & kHpd)))
-        __atomic_add_fetch(&epoch, 1u, __ATOMIC_RELEASE);
-    if ((event & kIrq) && !(old & kIrq)) __atomic_add_fetch(&interrupts, 1u, __ATOMIC_RELEASE);
-    if (old != event) IOLockWakeup(l, &epoch, false);
+    if (action.restart) __atomic_add_fetch(&epoch, 1u, __ATOMIC_RELEASE);
+    if (action.irq) __atomic_add_fetch(&interrupts, 1u, __ATOMIC_RELEASE);
+    if (action.wake) IOLockWakeup(l, &epoch, false);
     IOLockUnlock(l);
 }
 

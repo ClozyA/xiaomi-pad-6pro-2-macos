@@ -36,6 +36,7 @@
 #include "ThermalProbe.h"
 
 extern "C" {
+extern volatile int32_t native_backlight_stats[8] __attribute__((weak_import));
 // [0] stage (0 off, 1 mapped, 2 sampled; 0x10 + n: window n did not map, n = controller for TM, 3 + controller for SROT),
 // [1] samples, [2] thermal | thermal-ms << 8, [3..5] SROT hardware version per controller, [6..8] SROT control word.
 volatile uint32_t native_thermal_info[9];
@@ -245,7 +246,9 @@ void heatFailSafe() {
 
 void samplerThread(void *, wait_result_t) {
     for (;;) {
-        IOSleep(gPeriodMs);
+        const bool screenOff = &native_backlight_stats != nullptr &&
+                               native_backlight_stats[0] >= 3 && native_backlight_stats[2] == 0;
+        IOSleep(screenOff && gPeriodMs < 1000 ? 1000 : gPeriodMs);
         sheng_thermal_sample();
     }
 }

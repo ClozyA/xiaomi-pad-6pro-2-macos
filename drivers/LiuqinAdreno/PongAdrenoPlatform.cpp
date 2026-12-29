@@ -694,9 +694,10 @@ static void gpu_dcvs_loop(void *, wait_result_t)
     uint32_t touches = user_inputs();
     bool idle = false;
     bool vote_dirty = false;
+    bool was_screen_off = false;
 
     for (;;) {
-        IOSleep(16);
+        IOSleep(was_screen_off ? 128 : 16);
         const uint64_t busy = gmu_busy_ticks();
         const uint64_t t = mach_absolute_time();
         uint64_t ns = 0;
@@ -714,6 +715,7 @@ static void gpu_dcvs_loop(void *, wait_result_t)
         const bool screen_off = (&native_backlight_stats != nullptr) &&
                                 (native_backlight_stats[0] >= 3) &&
                                 (native_backlight_stats[2] == 0);
+        was_screen_off = screen_off;
         const bool active = (busy_ns * 100ull >= ns) ||
                             (rd(windows[PongGpuCore], 0x2018u) != rd(windows[PongGpuCore], 0x201cu));
 

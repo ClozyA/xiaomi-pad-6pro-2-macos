@@ -134,3 +134,12 @@ Windows Python 3.13 + MinGW 下，`scripts/check-telemetry-sync.py` 读取温度
 ### 主机验证
 
 `scripts/check-power-mode.py` 在 Windows MinGW 下通过，覆盖模式切换、热控与故障保护、采样停滞与恢复、默认掩码读回。合并生成的弱定义使用临时 XNU 占位头编译通过。尚未上机验证。
+
+## 10 · 熄屏轮询退避、小核熄屏限频与背光判据统一
+
+- CPU、GPU、温度采样和按键统一以背光阶段 ≥ 3 且亮度为 0 判定熄屏。CPU 和 GPU 亮屏时每 16 ms 轮询，熄屏后改为 128 ms。GPU 首次检测到熄屏就请求第 1 档（220 MHz）。
+- 熄屏时，小核最高档位索引为 `count / 2`，大核为 `count / 3`（不超过 3 档时取 0）。需要降频时当轮生效，亮屏常规降频仍等 4 个窗口。
+- 熄屏时诊断采样间隔至少 1000 ms，热保护线程仍每 250 ms 运行。按键空闲轮询延长至 200 ms，按键处理和霍尔防抖期间保持 50 ms，IRQ 仍可即时唤醒。
+- 背光唤醒检查保持 20 ms，暗屏前 600 ms 内的稳定检查保持 50 ms，之后每 200 ms 检查一次。
+
+`scripts/check-screen-off-policy.py` 在 Windows MinGW 下通过源码检查和 C++17 调频模拟。尚未上机验证。

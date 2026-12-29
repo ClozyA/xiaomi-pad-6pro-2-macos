@@ -21,6 +21,7 @@
 #include <libkern/c++/OSMetaClass.h>
 #include <libkern/OSAtomic.h>
 #include <libkern/OSKextLib.h>
+#include <pexpert/device_tree.h>
 #include <pexpert/pexpert.h>
 #include <IOKit/IODeviceTreeSupport.h>
 #include <kern/clock.h>
@@ -33,6 +34,8 @@
 #include <IOKit/IOBufferMemoryDescriptor.h>
 #include "WifiAwdl.h"
 #include "WifiAwdlIoucRing.h"
+#include "FairPlayIdentity.h"
+#include "WifiAddress.h"
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wdeprecated-anon-enum-enum-conversion"   // the family's headers mix anonymous enums
 #define __PRIVATE_SPI__   // the shipped family uses IONetworkController's reserved slots 2-5 (outputStart ... networkInterfaceNotification)
@@ -132,12 +135,19 @@ static_assert(sizeof(sheng_apple80211req_wire) == 40 &&
 
 namespace {
 
-// liuqin: one fixed, locally administered address. It is the address en0 has had since the first start of macOS on this tablet:
-// configd keeps the name en0 and its settings by address, so a new one would become en1. The radio takes the same address
-// (LiuqinWifiPlatform.cpp), because frames leave with the interface's.
+// liuqin: the tablet's own address (WifiAddress.h). The radio takes the same one (LiuqinWifiPlatform.cpp), because frames leave with the
+// interface's. configd knows an interface by its address. Whether the built-in en0 keeps its name and its networks with a new one has not been
+// tried on a tablet yet.
 bool radioAddress(uint8_t m[6]) {
-    static const uint8_t address[6] = {0x02, 0x4c, 0x51, 0x10, 0x00, 0x01};
-    memcpy(m, address, sizeof address);
+    uint64_t chip = 0;
+    unsigned shared = 0;
+    DTEntry chosen = nullptr;
+    const void *value = nullptr;
+    unsigned size = 0;
+    if (SecureDTLookupEntry(nullptr, "/chosen", &chosen) == kSuccess &&
+        SecureDTGetProperty(chosen, "unique-chip-id", &value, &size) == kSuccess && value && size >= sizeof chip) memcpy(&chip, value, sizeof chip);
+    PE_parse_boot_argn("wifi-address", &shared, sizeof shared);
+    liuqin_wifi_address(chip, sheng_fp_chip_is_own(chip) && shared != 1, m);
     return true;
 }
 

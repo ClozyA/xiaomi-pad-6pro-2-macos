@@ -10,7 +10,8 @@
 //   heat-cpu<i>, power-mode          effective ceiling in per mille and macOS power mode (1 = Low Power Mode)
 //   cpu-temp-mc, gpu-temp-mc         the hottest sensor of the processor and of the GPU, in thousandths of a degree (ThermalProbe.cpp)
 //   cpu-limit-pct                    lowest effective CPU ceiling in percent
-//   gpu-mhz, gpu-max-mhz             the GPU's clock, the mean of the last two seconds, and its highest (PongAdrenoPlatform.cpp)
+//   gpu-mhz, gpu-max-mhz             two-second mean GPU clock (current if unavailable) and maximum clock in MHz
+//   gpu-busy-pct                     GPU busy share over the last two seconds while DCVS is active
 //   refresh-hz                       the panel's refresh rate (boot argument vsync)
 //   pending-next                     "fastboot" or "update" while the next restart goes there
 // Settable by root and by the user at the screen:
@@ -46,7 +47,8 @@ bool sheng_thermal_snapshot(int32_t out[THERMAL_GROUPS]);
 extern volatile uint32_t native_thermal_info[9];
 extern volatile uint32_t native_heat_limit_pm[4];
 void sheng_thermal_sample(void);
-// PongAdrenoPlatform.cpp: [4] the GPU's level in MHz; [5] its mean over two seconds, [6] the highest level
+// PongAdrenoPlatform.cpp: native_liuqin_gpu_stats[4] is the current GPU clock in MHz.
+// native_gpu_dcvs: [0] active, [4] two-second busy share (%), [5] two-second mean MHz, [6] maximum MHz.
 extern volatile uint32_t native_liuqin_gpu_stats[8], native_gpu_dcvs[15];
 void sheng_battery_watch(void);   // ShengBattery.cpp: someone looks at the power figures
 int boot_reset_next(int where, char *text, unsigned cap);   // BootReset.c
@@ -102,6 +104,7 @@ class LiuqinStatus : public IOService {
         const uint32_t gpu = native_gpu_dcvs[5] ? native_gpu_dcvs[5] : native_liuqin_gpu_stats[4];
         if (gpu) number("gpu-mhz", gpu);
         if (native_gpu_dcvs[6]) number("gpu-max-mhz", native_gpu_dcvs[6]);
+        if (native_gpu_dcvs[0]) number("gpu-busy-pct", native_gpu_dcvs[4]);
         IOLockUnlock(lock);
         sheng_battery_watch();
     }

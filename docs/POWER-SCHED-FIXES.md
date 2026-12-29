@@ -143,3 +143,9 @@ Windows Python 3.13 + MinGW 下，`scripts/check-telemetry-sync.py` 读取温度
 - 背光唤醒检查保持 20 ms，暗屏前 600 ms 内的稳定检查保持 50 ms，之后每 200 ms 检查一次。
 
 `scripts/check-screen-off-policy.py` 在 Windows MinGW 下通过源码检查和 C++17 调频模拟。尚未上机验证。
+
+## 11 · 降低 MiPadTools 状态栏 GPU 负载轮询开销
+
+MiPadTools 直接从 LiuqinStatus 读取 `gpu-busy-pct`，省去每次轮询时导出并解析 `kern.unixnu_disp_diag` 的开销。DCVS 启用时，`native_gpu_dcvs[4]` 表示最近两秒的 GPU 忙碌时间占比，空闲时也发布 0%。DCVS 未启用时不发布该属性。
+
+`scripts/check-status.py` 在 Windows MinGW UCRT64 下通过 143 项检查。尚未上机测量开销变化。

@@ -36,6 +36,7 @@
 #include "ThermalProbe.h"
 #include "ShengPowerPolicy.h"
 #include "HeatLimit.h"
+#include "LiuqinDp.h"
 
 extern "C" volatile uint32_t native_usb_stats[56] __attribute__((weak_import));
 extern kmod_info_t g_kernel_kmod_info;
@@ -86,6 +87,21 @@ class LiuqinStatus : public IOService {
             number("dp-hpd", (dp >> 17) & 3);
             number("dp-irq", (dp >> 19) & 1);
         }
+        // PAN and DPTX0 have their own evidence. The UCSI dp-* fields
+        // above continue to describe the partner, even with output off.
+        number("dp-output-state", liuqin_dp::sample(liuqin_dp::Stage));
+        number("dp-output-event", liuqin_dp::sample(liuqin_dp::Event));
+        number("dp-link-khz", liuqin_dp::sample(liuqin_dp::LinkRate));
+        number("dp-link-lanes", liuqin_dp::sample(liuqin_dp::Lanes));
+        number("dp-width", liuqin_dp::sample(liuqin_dp::Width));
+        number("dp-height", liuqin_dp::sample(liuqin_dp::Height));
+        number("dp-frames", liuqin_dp::sample(liuqin_dp::Frames));
+        number("dp-attempts", liuqin_dp::sample(liuqin_dp::Attempts));
+        number("dp-pan-rx", liuqin_dp::sample(liuqin_dp::PanCount));
+        number("dp-pan-errors", liuqin_dp::sample(liuqin_dp::PanErrors));
+        number("dp-aux-status", liuqin_dp::sample(liuqin_dp::AuxStatus));
+        number("dp-link-status", liuqin_dp::sample(liuqin_dp::LinkStatus));
+        number("dp-edid-modes", liuqin_dp::sample(liuqin_dp::EdidModes));
         uint32_t limit = HEAT_FULL;
         const uint64_t ns = __atomic_load_n(&native_cpufreq_sum_ns, __ATOMIC_ACQUIRE);
         for (unsigned d = 0; d < 3; ++d) {

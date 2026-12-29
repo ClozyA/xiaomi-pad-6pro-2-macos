@@ -31,6 +31,7 @@ extern "C" {
 #include "LiuqinStatus.h"
 }
 #include "BatteryReserve.h"
+#include "LiuqinDp.h"
 
 extern "C" void qcom_dwc3_vbus(int) __attribute__((weak_import));
 extern "C" void liuqin_touch_charger_changed(int) __attribute__((weak_import));
@@ -114,6 +115,24 @@ class ShengBattery : public IOPMPowerSource {
     bool chargeAuthEnabled = true;
     bool cableKnown = false, usbDisconnected = false;
     uint32_t cableGeneration = 0;
+    // DP notifications use a separate GLINK owner, independent command
+    // replies and their own timeout on the serialized battery work loop.
+    liuqin_dp::Pan pan{};
+    IOTimerEventSource *panTimer = nullptr;
+    uint8_t panOut[24];
+    void panSend(unsigned n) {
+        if (n) {
+            if (sheng_adsp_send(channel, panOut, n)) ++pan.errors;
+            panTimer->setTimeoutMS(1200);
+        } else if (!pan.sent && (pan.enabled || pan.attempts >= 3)) panTimer->cancelTimeout();
+        liuqin_dp::publish(liuqin_dp::PanCount, pan.notifications);
+        liuqin_dp::publish(liuqin_dp::PanErrors, pan.errors);
+    }
+    static void panTick(OSObject *owner, IOTimerEventSource *) {
+        auto *self = OSDynamicCast(ShengBattery, owner);
+        if (!self || !self->wasUp) return;
+        self->panSend(self->pan.sent ? self->pan.expire(self->panOut) : self->pan.send(self->panOut));
+    }
     IOTimerEventSource *authTimer = nullptr;
     uint32_t sdpLimit = 0;
     ShengAdspChannel *channel = nullptr;
@@ -129,6 +148,7 @@ class ShengBattery : public IOPMPowerSource {
         if (!qcom_ucsi_connection || !qcom_ucsi_connection(&generation, &status)) return false;
         const uint64_t now = chargeNowMs();
         if (!cableKnown || generation != cableGeneration) {
+            if (panTimer && !(status & (1u << 19))) liuqin_dp::notify(0);
             cableKnown = true; cableGeneration = generation; usbDisconnected = false;
             sheng_charge_auth_reconnect(&auth, now);
             authTimer->cancelTimeout();
@@ -407,6 +427,11 @@ class ShengBattery : public IOPMPowerSource {
             const bool up = __atomic_load_n(&self->channelUp, __ATOMIC_ACQUIRE) != 0;
             // A down/up pair may coalesce into one event. Remember the loss so the latest cover state is always replayed.
             if (__atomic_exchange_n(&self->channelLost, 0u, __ATOMIC_ACQ_REL)) {
+                if (self->panTimer) {
+                    self->panTimer->cancelTimeout();
+                    self->pan = {};
+                    liuqin_dp::notify(0);
+                }
                 self->ucsiTimer->cancelTimeout();
                 self->ucsiPending = false;
                 if (qcom_ucsi_stop) qcom_ucsi_stop();
@@ -429,6 +454,7 @@ class ShengBattery : public IOPMPowerSource {
                 native_battery_stats[0] = self->published ? 4 : 3;
                 uint8_t enable[SHENG_BATTMGR_ENABLE_BYTES];
                 sheng_adsp_send(self->channel, enable, sheng_battmgr_enable_request(enable));
+                if (self->panTimer) self->panTimer->setTimeoutMS(self->ucsiDelayMs + 750);
                 if (qcom_ucsi_start && self->ucsiDelayMs) {self->ucsiPending = true; self->ucsiTimer->setTimeoutMS(self->ucsiDelayMs);}
                 else if (qcom_ucsi_start) self->ucsiSend(qcom_ucsi_start(self->ucsiOut));
                 sheng_battmgr_refresh(&self->bm, 1);
@@ -465,6 +491,13 @@ class ShengBattery : public IOPMPowerSource {
             }
             IOSimpleLockUnlock(self->ringLock);
             if (!length) break;
+            if (self->panTimer && length >= 4 && liuqin_dp::read32(data) == liuqin_dp::kOwner) {
+                if (!self->wasUp) continue;
+                const auto previous = self->pan.notifications;
+                self->panSend(self->pan.receive(data, length, self->panOut));
+                if (previous != self->pan.notifications) liuqin_dp::notify(self->pan.event);
+                continue;
+            }
             if (qcom_ucsi_receive && length >= 4 && (data[0] | data[1] << 8 | data[2] << 16 | (uint32_t)data[3] << 24) == 32779u) {
                 if (!self->wasUp || self->ucsiPending) continue;
                 self->ucsiSend(qcom_ucsi_receive(data, length, self->ucsiOut));
@@ -540,9 +573,15 @@ public:
             loop->addEventSource(ucsiTimer) != kIOReturnSuccess || loop->addEventSource(authTimer) != kIOReturnSuccess)
             return false;
         native_battery_stats[0] = 1;
+        const auto dpMode = liuqin_dp::mode(PE_boot_args());
+        if (dpMode != liuqin_dp::Mode::Off) {
+            panTimer = IOTimerEventSource::timerEventSource(this, &ShengBattery::panTick);
+            if (panTimer && loop->addEventSource(panTimer) != kIOReturnSuccess) OSSafeReleaseNULL(panTimer);
+        }
         const ShengAdspClient client = {&ShengBattery::dspState, &ShengBattery::dspReceive};
         channel = sheng_adsp_channel ? sheng_adsp_channel("PMIC_RTR_ADSP_APPS", 1024, 4, 0, &client, this) : nullptr;
         if (!channel) return false;
+        if (panTimer) liuqin_dp::start(dpMode);
         native_battery_stats[0] = 2;
         __atomic_store_n(&gKeyboardInbox, inbox, __ATOMIC_RELEASE);
         inbox->interruptOccurred(nullptr, nullptr, 0);  // replay a cover state received before this service started

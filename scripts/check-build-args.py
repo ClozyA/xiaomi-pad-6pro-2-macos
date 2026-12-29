@@ -8,6 +8,9 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 def check_release(source, args):
+    tokens = args.split() if isinstance(args, str) else args
+    if any(a.partition("=")[0] == "usb-dp" for a in tokens):
+        raise SystemExit(f"{source}: unexpected DisplayPort experiment")
     for flag in ("usb=4", "exec-log=1"):
         if flag in args:
             raise SystemExit(f"{source}: unexpected debug default {flag}")

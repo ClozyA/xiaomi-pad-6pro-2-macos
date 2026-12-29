@@ -22,6 +22,7 @@ extern "C" {
 #include "TouchBoard.h"
 }
 #include "LiuqinSleep.h"
+#include "LiuqinDp.h"
 
 // ArmCpuSleep.h's layouts: the board does not build against the driver's headers.
 struct armcpu_sleep_board {
@@ -146,6 +147,7 @@ IOReturn sleepWake(void *, void *, UInt32 message, IOService *, void *, vm_size_
         gEntries = armcpu_sleep_stats.entries;
         count(6);
         IOLog("liuqin sleep: going to sleep, lid %s\n", lidClosed() ? "closed" : "open");
+        liuqin_dp::sleepChanged();
         sheng_wifi_awdl_sleep_quiesce();
         sheng_wifi_sleep_radio(1);
         if (sheng_cpufreq_sleep_quiesce) sheng_cpufreq_sleep_quiesce();
@@ -154,6 +156,7 @@ IOReturn sleepWake(void *, void *, UInt32 message, IOService *, void *, vm_size_
     case kIOMessageSystemWillNotSleep:
         logSleepWait();
         __atomic_store_n(&sheng_system_sleeping, 0u, __ATOMIC_RELEASE);
+        liuqin_dp::sleepChanged();
         sheng_wifi_sleep_radio(0);
         break;
     case kIOMessageSystemWillPowerOn:
@@ -162,6 +165,7 @@ IOReturn sleepWake(void *, void *, UInt32 message, IOService *, void *, vm_size_
     case kIOMessageSystemHasPoweredOn: {
         logSleepWait();
         __atomic_store_n(&sheng_system_sleeping, 0u, __ATOMIC_RELEASE);
+        liuqin_dp::sleepChanged();
         sheng_wifi_sleep_radio(0);
         count(7);
         const volatile struct armcpu_sleep_stats &st = armcpu_sleep_stats;

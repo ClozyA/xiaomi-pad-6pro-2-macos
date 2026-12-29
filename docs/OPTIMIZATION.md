@@ -238,9 +238,12 @@ Select-String -Path ../hz120.log -Pattern 'liuqin-display:'
 - `usb-orientation`（cc）为 0 未知、1 正向、2 反向。需要 UCSI 2.0 及足够长的状态。固件声明 Alt Mode 详情且对端标志有效时，读 SOP 前 16 个模式，查找 SVID `0xFF01`。`dp-capability` 和 `dp-active` 分别表示支持与激活，0 未知、1 否、2 是。仅在单个当前 CAM 能映射到本地 DP SVID 时确认激活。没有 SET_NEW_CAM。
 - `dp-pins` 为对端支持掩码，`dp-pin` 为 GET_CAM_CS 返回的实际选择。C/D/E 分别为 0x04/0x08/0x10，C/E 对应 4 通道，D 对应 2 通道。`dp-lanes=0` 表示未知。模式能力无法证明已选通道或链路训练成功。`dp-hpd` 为 0 未知、1 低、2 高，`dp-irq` 为最近一次有效状态的 IRQ 位。仅解释匹配 CAM 的状态或 DP Attention。缺少固件支持、查询失败或数据不完整时保留未知，拔出清空。
 
+### Part 4 · TM512 视频输出实验
+
+按 [DP Alt Mode 外屏镜像](USB-DP.md) 依次检查通知、AUX、测试图和桌面镜像。未传 `usb-dp` 时保留 DP1 只读行为。主机已模拟 SM8475 的两通道训练、1080p 到 720p 回退和断线，尚无平板实测。
+
 ### 后续阶段
 
 - USB 3.x 仍关闭。先核实 SM8475 组合 PHY 的寄存器范围、供电、时钟与复位、板级方向开关和重定时器，再分方向测试，保留 UTMI 回退。禁止套用 SM8550 表。
-- DP2 验证 QMP DP PHY、引脚复用、AUX、EDID、链路训练和热拔恢复。
-- DP3 接入 DPU 8.1 外部显示管线，验证独立时序、带宽和内屏共存。
-- DP4 接入 UniXNU 多显示器和 WindowServer，验证镜像、扩展、睡眠和重连。
+- 在实机验证 QMP DP PHY、AUX、链路训练和热拔恢复，确认 DPU 8.1 外部显示时序、带宽、内屏共存、合盖与唤醒。
+- 桌面镜像稳定后，再接入 UniXNU 多显示器和 WindowServer 的独立扩展桌面。

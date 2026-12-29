@@ -116,6 +116,8 @@ def main():
         check("initrd_env: expected Tianma", firmware=TM + CSOT)
         check("forbidden touch-fw=0", args=ARGS.replace("touch-fw=1", "touch-fw=0"))
         check("forbidden usb=4", args=ARGS + " usb=4")
+        for arg in ("usb-dp", "usb-dp=detect", "usb-dp=aux", "usb-dp=pattern", "usb-dp=mirror"):
+            check("forbidden " + arg, args=ARGS + " " + arg)
         check("forbidden exec-log=1", args=ARGS + " exec-log=1")
         check("expected exactly one gpu-turnip=1", args=ARGS.replace("gpu-turnip=1", "gpu-turnip=10"))
         check(f"expected exactly one {MINIMUM}", args=ARGS + " gpu-dcvs-min=99")

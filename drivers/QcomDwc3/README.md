@@ -24,6 +24,18 @@ UCSI reports the cable partner: a host selects device mode and a peripheral sele
 
 In host mode the device stack asks for no power. The xHCI subclass keeps the controller on while its ports are idle.
 
+## Optional liuqin DP Alt Mode
+
+With `usb=1`, `dpu-scanout=0` and explicit `usb-dp=aux|pattern|mirror`,
+the board worker checks for a free QMP, serializes the FSA4480 and NXP
+transfers on i2c5, and uses the separate DP PHY. The USB stack stays on
+UTMI. PAN notifications and the physical output state are independent
+of the read-only UCSI fields. See [board tests and limitations](../../docs/USB-DP.md).
+
+仅在显式启用外屏实验、使用自动 USB 角色且关闭直出时，外屏线程才会检查
+QMP 占用并切换 FSA4480。开关和中继器共用 i2c5 锁，USB 数据仍走 UTMI。
+PAN 通知、链路和外屏状态独立于 UCSI 的能力读数。实机待测。
+
 ## Interfaces
 
 - `qcom_dwc3_bring_up()`, `qcom_dwc3_publish()`: called by the board's USB probe.

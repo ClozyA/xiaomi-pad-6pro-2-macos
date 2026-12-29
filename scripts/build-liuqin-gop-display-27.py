@@ -620,7 +620,7 @@ board_dir.mkdir(exist_ok=True)
 KITS = ROOT / 'kits/sheng'
 board_objects = []
 for stem in ('CpuFreqProbe', 'ThermalProbe', 'BacklightProbe', 'DisplayTimingProbe', 'BoardClock', 'AdspProbe', 'BatteryProbe', 'AudioProbe',
-             'LiuqinKeyboard') + (('LiuqinSleep',) if MACOS else ()):
+             'LiuqinKeyboard', 'LiuqinDp') + (('LiuqinSleep',) if MACOS else ()):
     compile_cpp(KITS / (stem + '.cpp'), board_dir / (stem + '.o'))
     board_objects.append(board_dir / (stem + '.o'))
 BLUETOOTH = Path(os.environ.get('QCA_BLUETOOTH_DIR') or
@@ -1025,6 +1025,8 @@ sources = [
     KITS / 'CrashReportText.h',
     KITS / 'BatteryProbe.cpp',
     KITS / 'ShengBattery.cpp',
+    KITS / 'LiuqinDp.cpp', KITS / 'LiuqinDp.h', KITS / 'LiuqinDpLink.h',
+    KITS / 'LiuqinDpScan.h', KITS / 'LiuqinQmpDpTables.h',
     KITS / 'LiuqinStatus.cpp',
     KITS / 'LiuqinStatus.h',
     KITS / 'SoftwareAesProbe.cpp',

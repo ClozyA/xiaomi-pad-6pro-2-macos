@@ -63,4 +63,44 @@ static inline bool lid_backlight_wake_ready(bool counted, uint32_t frames_at_wak
     return (uint32_t)(frames_now - frames_at_wake) >= LID_BACKLIGHT_WAKE_FRAMES || ms_since_wake >= LID_BACKLIGHT_WAKE_TIMEOUT_MS;
 }
 
+// And it stays dark until the lock screen is there, so that nobody sees the desktop without the password. macOS mostly locks before it sleeps;
+// on 0.1.19 (2026-12-29) it was late once, and the desktop was to be seen for a second after the wake. The kernel is told when the session is
+// locked (IOConsoleUsers, CGSSessionScreenIsLocked): the panel waits for that and for new frames after it. Somebody who wants no password after
+// a sleep is not kept waiting for one that never comes: a time awake without it (LOCK_AWAKE_MS or longer) says so, until the screen locks again.
+#define LID_BACKLIGHT_LOCK_TIMEOUT_MS 3000u   // from the wake, whatever is missing
+#define LID_BACKLIGHT_LOCK_SETTLED_MS 400u    // from the lock, when nothing new is drawn after it
+#define LID_BACKLIGHT_LOCK_AWAKE_MS 10000u
+struct lid_backlight_lock {
+    bool signed_in, locked;       // as macOS says it now
+    bool wanted;                  // a password after a sleep, as far as seen
+    bool woke, seen;              // since the last sleep: there was a wake; the screen was locked at some time
+    uint32_t frames;              // the display's count when the screen was locked
+    uint64_t at_ms, wake_ms;      // when that was, and the last wake
+};
+#define LID_BACKLIGHT_LOCK_INIT {false, false, true, false, false, 0, 0, 0}
+
+// What macOS says about the session, whenever it says it.
+static inline void lid_backlight_session(struct lid_backlight_lock *s, bool signed_in, bool locked, uint32_t frames, uint64_t now_ms)
+{
+    if (signed_in && locked && !s->locked) {s->frames = frames; s->at_ms = now_ms; s->seen = s->wanted = true;}
+    s->signed_in = signed_in;
+    s->locked = signed_in && locked;
+}
+static inline void lid_backlight_slept(struct lid_backlight_lock *s, uint64_t now_ms)
+{
+    if (s->signed_in && s->woke && !s->seen && now_ms - s->wake_ms >= LID_BACKLIGHT_LOCK_AWAKE_MS) s->wanted = false;
+    s->woke = false;
+    s->seen = s->locked;
+}
+static inline void lid_backlight_woke(struct lid_backlight_lock *s, uint64_t now_ms) {s->woke = true; s->wake_ms = now_ms;}
+
+// Whether the lock allows the light, once lid_backlight_wake_ready does. Locked before the wake, the frames after the wake show it.
+static inline bool lid_backlight_lock_ready(const struct lid_backlight_lock *s, bool counted, uint32_t frames_now, uint64_t now_ms)
+{
+    if (!s->signed_in || now_ms - s->wake_ms >= LID_BACKLIGHT_LOCK_TIMEOUT_MS) return true;
+    if (!s->locked) return !s->wanted;
+    if (s->at_ms <= s->wake_ms || now_ms - s->at_ms >= LID_BACKLIGHT_LOCK_SETTLED_MS) return true;
+    return counted && (uint32_t)(frames_now - s->frames) >= LID_BACKLIGHT_WAKE_FRAMES;
+}
+
 #endif

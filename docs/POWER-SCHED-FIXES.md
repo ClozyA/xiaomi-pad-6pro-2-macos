@@ -60,3 +60,11 @@ Windows 上使用 Python 3.13 运行 `python scripts/check-build-args.py` 通过
 ### 真机待确认
 
 尚未构建正式包或上机。待核对成品内核参数，验证正式安装后的 USB 枚举、空闲唤醒和功耗，以及临时启动的线缆日志与参数覆盖。
+
+## 04 · 温控邻组失联防误解限与全零传感器读数拦截
+
+Gold 和 Prime 都有读数时取较高温度。任一组失联时，两组保持现有限制并清零降温计数，除非剩余读数达到 85°C，此时两组仍同步降频，达到 105°C 时立即降至最低档。TSENS 无 VALID 标志时，只有连续两个非零状态字的温度字段一致才采信。带 VALID 的 0°C 仍有效。
+
+启用 `thermal=1` 且 `heat-limit` 开启（默认）时，若 TM/SROT 映射或温控线程启动失败，沿用 `heat_limit_saver(i)` 的固定上限。小核保留 100%，Gold、Prime、GPU 分别限制为 65%、60%、45%。`thermal=0` 或 `heat-limit=0` 时不改写上限。
+
+Windows Python 3.13 + MinGW 下，`python scripts/check-heat-limit.py` 的 C11 和 C++17 各通过 456 项检查。96°C 与 70°C 邻组降到 400‰ 后，热组失联 100 轮仍保持 400‰，两组恢复到 70°C 后用 48 轮回到 1000‰。另用临时桩模拟初始化，54 种组合通过。尚未上机验证。

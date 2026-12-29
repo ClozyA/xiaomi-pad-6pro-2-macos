@@ -216,6 +216,12 @@ void heatThread(void *, wait_result_t) {
     }
 }
 
+// Without the heat thread, keep the small cores available and cap Gold, Prime and GPU as in Low Power Mode.
+void heatFailSafe() {
+    for (unsigned i = 0; i < 4; ++i) native_heat_limit_pm[i] = heat_limit_saver(i);
+    IOLog("liuqin heat: thermal control unavailable, applying Low Power Mode limits\n");
+}
+
 void samplerThread(void *, wait_result_t) {
     for (;;) {
         IOSleep(gPeriodMs);
@@ -239,10 +245,16 @@ extern "C" void sheng_thermal_probe(void) {
     PE_parse_boot_argn("thermal", &mode, sizeof(mode));
     PE_parse_boot_argn("thermal-ms", &periodMs, sizeof(periodMs));
     if (!mode || gReady || native_thermal_info[0]) return;
+    unsigned limit = 1;
+    PE_parse_boot_argn("heat-limit", &limit, sizeof(limit));
     native_thermal_info[2] = (mode & 0xff) | periodMs << 8;
     for (unsigned c = 0; c < THERMAL_CONTROLLERS; ++c) {
-        if (!mapWindow(gTm[c], thermal_tm_base[c])) {native_thermal_info[0] = 0x10 + c; return;}
-        if (!mapWindow(gSrot[c], thermal_srot_base[c])) {native_thermal_info[0] = 0x13 + c; return;}
+        if (!mapWindow(gTm[c], thermal_tm_base[c])) native_thermal_info[0] = 0x10 + c;
+        else if (!mapWindow(gSrot[c], thermal_srot_base[c])) native_thermal_info[0] = 0x13 + c;
+        if (native_thermal_info[0]) {
+            if (limit) heatFailSafe();
+            return;
+        }
         native_thermal_info[3 + c] = rd(gSrot[c], THERMAL_SROT_VERSION);
         gCtrl[c] = rd(gSrot[c], THERMAL_SROT_CTRL);
         native_thermal_info[6 + c] = gCtrl[c];
@@ -258,11 +270,10 @@ extern "C" void sheng_thermal_probe(void) {
     native_thermal_info[0] = 1;
     gReady = true;
     sheng_thermal_sample();
-    unsigned limit = 1;
-    PE_parse_boot_argn("heat-limit", &limit, sizeof(limit));
     if (limit) {
         thread_t thread = nullptr;
         if (kernel_thread_start(heatThread, nullptr, &thread) == KERN_SUCCESS) thread_deallocate(thread);
+        else heatFailSafe();
     }
     if (periodMs) {
         gPeriodMs = periodMs < 10 ? 10 : periodMs;   // a sample is about seventy register reads; faster than this measures the probe

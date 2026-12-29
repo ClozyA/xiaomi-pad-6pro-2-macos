@@ -264,27 +264,12 @@ jobs:
           (cd dist && sha256sum installer.img > installer.img.sha256 && cat installer.img.sha256)
           cat dist/installer.json
 
-      - name: Verify installer metadata and TM512 kernel arguments
+      - name: Verify final TM512 installer image
         env:
           VERSION: ${{ inputs.version }}
         run: |
-          python3 - <<'PY'
-          import json, os
-          from pathlib import Path
-
-          version = os.environ["VERSION"]
-          meta = json.loads(Path("dist/installer.json").read_text())
-          pack = json.loads((Path("_stage/pack") / version / "pack.json").read_text())
-          args = pack["kernel_args"].split()
-
-          assert meta["version"] == version, f"version mismatch: {meta['version']} != {version}"
-          assert "touch-fw=1" in args, f"missing touch-fw=1 in {args}"
-          assert "gpu-turnip=1" in args, f"missing gpu-turnip=1 in {args}"
-          assert "usb=1" in args, f"missing usb=1 in {args}"
-          for forbidden in ("usb=4", "exec-log=1"):
-              assert forbidden not in args, f"unexpected debug flag {forbidden} in {args}"
-          print(f"VERIFIED: version={version}, kernel_args={pack['kernel_args']}")
-          PY
+          python3 scripts/verify-installer-image.py dist/installer.img --json dist/installer.json --version "$VERSION"
+          python3 scripts/check-installer-verify.py
           python3 scripts/check-build-args.py
           python3 scripts/check-tm512.py
 

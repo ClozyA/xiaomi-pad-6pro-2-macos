@@ -25,7 +25,7 @@ jobs:
       - name: Install host compilers and sanitizer runtimes
         run: |
           sudo apt-get update
-          sudo apt-get install -y gcc g++ clang
+          sudo apt-get install -y gcc g++ clang zstd
           printf 'int main(void){return 0;}\n' | clang -x c -fsanitize=address,undefined - -o /tmp/asan-smoke
           /tmp/asan-smoke
           rm -f /tmp/asan-smoke

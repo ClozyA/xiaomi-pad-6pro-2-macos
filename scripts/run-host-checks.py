@@ -15,7 +15,7 @@ SCRIPTS = ROOT / "scripts"
 # Each name belongs to exactly one group. Linux-only harnesses hard-code
 # sanitizer flags or Clang, which the Windows MinGW toolchain cannot supply.
 PORTABLE = {
-    "Python": ("bootlog-period", "build-args", "input-boost", "installer-recovery", "low-memory", "tm512"),
+    "Python": ("bootlog-period", "build-args", "input-boost", "installer-recovery", "installer-verify", "low-memory", "tm512"),
     "CC": ("gpu-hfi", "gpu-levels", "sched-topology", "status"),
     "CXX": ("backlight-curve", "gpu-feedback", "gpu-watchdog", "screen-off-policy", "telemetry-sync", "wifi-sleep"),
     "CC + CXX": ("heat-limit", "l3-sleep-power", "power-mode"),

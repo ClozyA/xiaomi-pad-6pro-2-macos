@@ -32,7 +32,7 @@ CROSS = 'aarch64-linux-gnu-'
 LINE = ('console=tty0 quiet loglevel=3 vt.global_cursor_default=0 consoleblank=0 retain_initrd panic=20 clk_ignore_unused '
         'qcom_q6v5_pas.slpi_auto_boot=0 mem_sleep_default=s2idle initcall_blacklist=simplefb_driver_init drm_client_lib.active=fbdev')
 # updates/ is where the kernel looks first; it has the radio's files with this tablet's calibration.
-FIRMWARE = ('updates/ath11k', 'ath11k/WCN6855/hw2.0/board.bin', 'ath11k/WCN6855/hw2.1/board.bin', 'novatek', 'regulatory.db', 'regulatory.db.p7s', 'qcom/sm8475/liuqin/adsp')
+FIRMWARE = ('updates/ath11k', 'ath11k/WCN6855/hw2.0/board.bin', 'ath11k/WCN6855/hw2.1/board.bin', 'regulatory.db', 'regulatory.db.p7s', 'qcom/sm8475/liuqin/adsp')
 EDK2 = ['TianoCompress/TianoCompress.c', *('Common/' + name + '.c' for name in (
     'EfiCompress Decompress EfiUtilityMsgs ParseInf CommonLib MemoryFile OsPath StringFuncs MyAlloc BinderFuncs SimpleFileParsing Crc32').split())]
 # Parts of Python and of the packages that nothing here uses.
@@ -146,6 +146,10 @@ def root(work, files, edk2, ubuntu_ramdisk):
     (top / 'usr/lib/ssl/cert.pem').write_bytes(b'\n'.join(p.read_bytes().strip() for p in certificates) + b'\n')
     shutil.rmtree(top / 'usr/share/ca-certificates')
     unpack_cpio(ubuntu_ramdisk, top / 'usr', lambda name: name.startswith(tuple('lib/firmware/' + part for part in FIRMWARE)))
+    # Ship only the Tianma panel firmware selected by both TM512 device trees.
+    touch = top / 'usr/lib/firmware/novatek/liuqin'
+    touch.mkdir(parents=True, exist_ok=True)
+    shutil.copy(REPO / 'firmware/novatek/novatek_nt36532_m81_fw_tm.bin', touch)
     radio = top / 'usr/lib/firmware/updates/ath11k/WCN6855'      # the same files for both revisions of the chip
     for path in sorted((radio / 'hw2.1').iterdir()):
         if path.read_bytes() == (radio / 'hw2.0' / path.name).read_bytes():

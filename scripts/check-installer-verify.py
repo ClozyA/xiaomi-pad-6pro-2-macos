@@ -1,0 +1,127 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: BSD-2-Clause-Patent
+"""Exercise the installer verifier CLI on synthetic boot images with real firmware."""
+
+import gzip
+import hashlib
+import json
+import struct
+import subprocess
+import sys
+import tempfile
+import tomllib
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+VERSION = "1.2.3-test"
+TM = (ROOT / "firmware/novatek/novatek_nt36532_m81_fw_tm.bin").read_bytes()
+CSOT = (ROOT / "firmware/novatek/novatek_nt36532_m81_fw_csot.bin").read_bytes()
+BOARD = tomllib.loads((ROOT / "board.toml").read_text(encoding="utf-8"))
+MINIMUM = next(arg for arg in BOARD["payload"]["kernel_args"] if arg.startswith("gpu-dcvs-min="))
+ARGS = f"touch-fw=1 gpu-turnip=1 usb=1 {MINIMUM}"
+
+
+def sha(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+def pad(data, alignment):
+    return data + bytes(-len(data) % alignment)
+
+
+def packed(files):
+    out = bytearray()
+    for ino, (name, data) in enumerate([*files.items(), ("TRAILER!!!", b"")], 1):
+        path = name.encode() + b"\0"
+        mode = 0 if name == "TRAILER!!!" else 0o100644
+        fields = (ino, mode, 0, 0, 1, 0, len(data), 0, 0, 0, 0, len(path), 0)
+        out.extend(pad(b"070701" + b"".join(b"%08X" % n for n in fields) + path, 4))
+        out.extend(pad(data, 4))
+    return subprocess.run(["zstd", "-qc"], input=out, stdout=subprocess.PIPE, check=True).stdout
+
+
+def dtb(panel):
+    value = f"novatek/liuqin/novatek_nt36532_m81_fw_{panel}.bin".encode() + b"\0"
+    nodes = struct.pack(">5I", 1, 0, 3, len(value), 0) + pad(value, 4) + struct.pack(">II", 2, 9)
+    strings = b"firmware-name\0"
+    offset = 56 + len(nodes)
+    return struct.pack(">10I", 0xd00dfeed, offset + len(strings), 56, offset, 40, 17, 16, 0,
+                       len(strings), len(nodes)) + bytes(16) + nodes + strings
+
+
+def image(*, boot=4, tree="tm", panel="tm", stage=TM, firmware=TM, args=ARGS,
+          disk=None, corrupt=False, environment=None, omit=None, board=None):
+    env = {"usr/lib/firmware/novatek/liuqin/novatek_nt36532_m81_fw_tm.bin": firmware}
+    for name in ("disk.py", "setup.py", "system.py"):
+        source = (ROOT / "installer/tablet" / name).read_bytes().replace(b"\r\n", b"\n")
+        if name == "disk.py" and disk:
+            source = source.replace(b"124212218", disk)
+        env["opt/installer/installer/tablet/" + name] = source
+    first = packed(env)
+    files = {"installer.dtb": dtb(panel), "start.bin": b"menu" + stage, "linux.gz": gzip.compress(b"linux")}
+    info = dict(version=VERSION, board=board or BOARD["board"]["description"], kernel_args=args,
+                environment=dict(initrd=len(first), initrd_sha256=sha(first)),
+                files={name: sha(data) for name, data in files.items()})
+    if environment:
+        info["environment"].update(environment)
+    if omit:
+        del info["files"][omit]
+    if corrupt:
+        files["linux.gz"] += b"!"
+    files["pack.json"] = json.dumps(info).encode()
+    both = first + packed({"pack/" + name: data for name, data in files.items()})
+    kernel, tail = b"kernel", dtb(tree)
+    head = bytearray(4096)
+    struct.pack_into("<8sI", head, 0, b"ANDROID!", len(kernel))
+    struct.pack_into("<I", head, 40, boot)
+    if boot == 4:
+        struct.pack_into("<III", head, 12, len(both), 0, 1584)
+    else:
+        struct.pack_into("<I", head, 16, len(both))
+        struct.pack_into("<I", head, 36, 4096)
+        struct.pack_into("<II", head, 1644, 1660, len(tail))
+    return b"".join(pad(part, 4096) for part in (head, kernel, both, tail))
+
+
+def main():
+    with tempfile.TemporaryDirectory() as folder:
+        img = Path(folder) / "installer.img"
+        desc = img.with_suffix(".json")
+
+        def check(error=None, *, metadata=None, version=VERSION, **changes):
+            raw = image(**changes)
+            img.write_bytes(raw)
+            meta = dict(size=len(raw), sha256=sha(raw), version=VERSION)
+            desc.write_text(json.dumps(meta | (metadata or {})), encoding="utf-8")
+            result = subprocess.run([sys.executable, "-B", ROOT / "scripts/verify-installer-image.py",
+                                     img, "--json", desc, "--version", version], capture_output=True, text=True)
+            if error is None:
+                result.check_returncode()
+            elif result.returncode == 0 or error not in result.stderr:
+                raise AssertionError(f"expected rejection for {error}, got {result.stdout} {result.stderr}")
+            print("PASS", error or f"boot v{changes.get('boot', 4)}")
+
+        check()
+        check(boot=2)
+        check("boot DTB", tree="csot")
+        check("pack/installer.dtb: expected Tianma", panel="csot")
+        check("pack/start.bin: expected Tianma", stage=CSOT)
+        check("initrd_env: expected Tianma", firmware=TM + CSOT)
+        check("forbidden touch-fw=0", args=ARGS.replace("touch-fw=1", "touch-fw=0"))
+        check("forbidden usb=4", args=ARGS + " usb=4")
+        check("forbidden exec-log=1", args=ARGS + " exec-log=1")
+        check("expected exactly one gpu-turnip=1", args=ARGS.replace("gpu-turnip=1", "gpu-turnip=10"))
+        check(f"expected exactly one {MINIMUM}", args=ARGS + " gpu-dcvs-min=99")
+        check("invalid pack.json board", board="liuqin 12GB/256GB")
+        check("pack/linux.gz sha256 mismatch", corrupt=True)
+        check("files missing start.bin", omit="start.bin")
+        check("environment.initrd size mismatch", environment={"initrd": 1})
+        check("environment.initrd_sha256 mismatch", environment={"initrd_sha256": "0" * 64})
+        check("disk.py: missing or differs", disk=b"61734906")
+        for key, value in (("sha256", "0" * 64), ("size", 1), ("version", "wrong")):
+            check(f"installer.json {key} mismatch", metadata={key: value})
+        check("pack.json version mismatch", version="wrong")
+
+
+if __name__ == "__main__":
+    main()

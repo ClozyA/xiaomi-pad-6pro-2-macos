@@ -659,6 +659,14 @@ TextureShape shapeOf(MTLTextureDescriptor *descriptor) {
 }
 
 - (id<MTLTexture>)newTextureViewWithDescriptor:(MTLTextureViewDescriptor *)descriptor {
+#if __MAC_OS_X_VERSION_MAX_ALLOWED >= 270000
+    if (@available(macOS 27.0, *)) {
+        if (descriptor.minLOD != 0) {
+            logRefusal(@"a texture view with a nonzero minimum LOD");
+            return nil;
+        }
+    }
+#endif
     return [self newTextureViewWithPixelFormat:descriptor.pixelFormat
                                    textureType:descriptor.textureType
                                         levels:descriptor.levelRange
@@ -702,6 +710,7 @@ TextureShape shapeOf(MTLTextureDescriptor *descriptor) {
 - (NSUInteger)height { return _shape.height; }
 - (NSUInteger)depth { return _shape.depth; }
 - (NSUInteger)mipmapLevelCount { return _shape.levels; }
+- (float)minLOD { return 0; }
 - (NSUInteger)sampleCount { return _shape.samples; }
 - (NSUInteger)arrayLength { return _shape.layers; }
 - (NSUInteger)numFaces { return _shape.faces(); }

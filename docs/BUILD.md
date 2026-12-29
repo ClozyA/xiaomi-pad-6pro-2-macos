@@ -25,6 +25,8 @@ cd source
 | `scripts/build-mac.sh account` | 只有从 Mac 启动才要：平板的账户，默认 `admin` / `admin`，想自己定就用 `account custom` |
 | `scripts/build-mac.sh boot 名字` | 只有从 Mac 启动才要：启动镜像 `first-start/boot-名字.img` |
 
+单独编译 [TurnipMetal](../userland/metal/README.md#build-and-pack) 时，macOS 27 SDK 的 Metal 声明用新版枚举，部署目标仍是 macOS 26。驱动仅支持默认的纹理视图 `minLOD = 0`，在 27 SDK 构建并运行于 27 或更高版本时会拒绝其他值。张量复制仍不支持。
+
 `pack`（第一次）和 `account` 会问**这台 Mac** 的管理员密码，请在“终端”里自己运行。
 
 `first-start/`、`seed-backup/` 和 `pack/base/` 含有 Apple 的文件和账户，不要发给别人，也不要上传。

@@ -120,6 +120,8 @@ MTLDeviceLimits limitsFor(const adreno::Device *gpu) {
 - (BOOL)isASTCPixelFormatsSupported { return YES; }
 - (BOOL)supportsASTCTextureCompression { return YES; }
 - (BOOL)supportsNativeHardwareFP16 { return YES; }
+// bfloat values travel as integers and are converted in the shader (compiler/builtins.cpp).
+- (BOOL)requiresBFloat16Emulation { return YES; }
 - (BOOL)supportsShaderBarycentricCoordinates { return YES; }
 - (BOOL)supportsUnalignedVertexFetch { return YES; }
 // Displays flip only the compositor's eight bit frames, so it must not choose these formats; it draws the layers of others that do, and

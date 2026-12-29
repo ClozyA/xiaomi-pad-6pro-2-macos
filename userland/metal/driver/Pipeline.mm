@@ -441,7 +441,11 @@ REFUSED_OBJECT(newFragmentShaderDebugInfo)
 - (NSUInteger)staticThreadgroupMemoryLength { return _threadgroupBytes; }
 - (MTLComputePipelineReflection *)reflection { return _reflection; }
 - (MTLSize)requiredThreadsPerThreadgroup { return _requiredThreads; }
+#if __MAC_OS_X_VERSION_MAX_ALLOWED >= 270000
+- (MTLForwardProgressUsage)forwardProgressUsage API_AVAILABLE(macos(27.0)) { return MTLForwardProgressUsageAutomatic; }
+#else
 - (NSInteger)forwardProgressUsage { return 0; }
+#endif
 
 - (AdrenoComputePipeline *)pipelineForCodedTextures:(uint64_t)codedTextures in:(Recording &)recording {
     if (codedTextures == _kernel.arguments.codedTextures) return self;

@@ -32,8 +32,32 @@ struct InputWake {
             thread_wakeup(event_t(&pending));
     }
 
+    // Separate from input eligibility. A single atomic word orders reporting
+    // against arming the long wait, even on weakly ordered CPUs.
+    enum : uint32_t { Disabled, Monitoring, Armed, Reported };
+    uint32_t activity;
+
+    void enableActivity() {
+        __atomic_store_n(&activity, Monitoring, __ATOMIC_RELEASE);
+    }
+
+    void notifyActivity() {
+        if (__atomic_load_n(&activity, __ATOMIC_ACQUIRE) == Disabled) return;
+        if (__atomic_exchange_n(&activity, Reported, __ATOMIC_ACQ_REL) == Armed)
+            thread_wakeup(event_t(&pending));
+    }
+
+    bool takeActivity() {
+        uint32_t expected = Reported;
+        return __atomic_compare_exchange_n(&activity, &expected, Monitoring, false,
+                                           __ATOMIC_ACQUIRE, __ATOMIC_RELAXED);
+    }
+
     void notify() {
-        if (!awake()) return;
+        if (!awake()) {
+            notifyActivity();
+            return;
+        }
         const uint64_t now = mach_absolute_time();
         if (horizon) __atomic_store_n(&eligibleUntil, now + horizon, __ATOMIC_RELEASE);
         if (now >= __atomic_load_n(&boostedUntil, __ATOMIC_ACQUIRE)) signal();
@@ -76,15 +100,27 @@ struct InputWake {
     }
 
     void wait(uint64_t until, unsigned ms = 16) {
-        if (!__atomic_load_n(&enabled, __ATOMIC_ACQUIRE)) {
+        const bool longWait = ms > 16 && __atomic_load_n(&activity, __ATOMIC_ACQUIRE) != Disabled;
+        if (!longWait && !__atomic_load_n(&enabled, __ATOMIC_ACQUIRE)) {
             IOSleep(ms);
             return;
         }
         __atomic_store_n(&boostedUntil, until, __ATOMIC_RELEASE);
         assert_wait_timeout(event_t(&pending), THREAD_UNINT, ms, NSEC_PER_MSEC);
         // Cover reports before registration, including while processing the last sample.
-        if (__atomic_load_n(&pending, __ATOMIC_ACQUIRE)) thread_wakeup(event_t(&pending));
+        // Register first. Earlier reports abort the wait here, later reports
+        // see Armed and wake this event directly. Only the first one wakes.
+        uint32_t expected = Monitoring;
+        if ((longWait && !__atomic_compare_exchange_n(&activity, &expected, Armed, false,
+                                                      __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) ||
+            __atomic_load_n(&pending, __ATOMIC_ACQUIRE))
+            thread_wakeup(event_t(&pending));
         thread_block(THREAD_CONTINUE_NULL);
+        if (longWait) {
+            expected = Armed;
+            __atomic_compare_exchange_n(&activity, &expected, Monitoring, false,
+                                        __ATOMIC_RELAXED, __ATOMIC_RELAXED);
+        }
     }
 
     void acknowledge() {

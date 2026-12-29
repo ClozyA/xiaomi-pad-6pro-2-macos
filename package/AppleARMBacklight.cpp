@@ -41,6 +41,7 @@
 // the attach result), [13] transfer timeouts, [14] attach tries, [15] transfers done
 extern "C" {extern volatile int32_t native_backlight_stats[16];}
 extern "C" {uint32_t native_backlight_edges;}
+extern "C" void sheng_cpufreq_activity_wake(void) __attribute__((weak_import));
 extern "C" void sheng_cpufreq_panel_wake(void) __attribute__((weak_import));
 extern "C" void sheng_thermal_panel_wake(void) __attribute__((weak_import));
 // The last brightness asked for: [0] level, [1] fade in milliseconds; [2] request timer runs, [3] fades begun from a request; [4] interrupts
@@ -151,6 +152,8 @@ void publishBrightness(int32_t level) {
     if (level != 0) {
         if (sheng_cpufreq_panel_wake) sheng_cpufreq_panel_wake();
         if (sheng_thermal_panel_wake) sheng_thermal_panel_wake();
+    } else if (sheng_cpufreq_activity_wake) {
+        sheng_cpufreq_activity_wake();
     }
 }
 

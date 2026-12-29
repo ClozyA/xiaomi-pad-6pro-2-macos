@@ -46,13 +46,13 @@ def check_sources():
           "__atomic_load_n(&native_backlight_stats[2], __ATOMIC_ACQUIRE) == 0;",
           "syncPanelPower(screenOff, wasOff);", "return screenOff;")
     check("wait", function(PACKAGE / "CpuFreqProbe.cpp", "waitForPanelWake"),
-          "assert_wait_timeout(event_t(&gPanelWake), THREAD_UNINT, 128, NSEC_PER_MSEC);",
+          "assert_wait_timeout(event_t(&gPanelWake), THREAD_UNINT, ms, NSEC_PER_MSEC);",
           "if (__atomic_load_n(&gPanelWake, __ATOMIC_ACQUIRE)) thread_wakeup(event_t(&gPanelWake));",
           "thread_block(THREAD_CONTINUE_NULL);")
     check("CPU", cpu, "__atomic_exchange_n(&gPanelWake, 0u, __ATOMIC_ACQUIRE);",
           "const bool offBeforeWait = samplePanel(wasOff, seen);",
-          "const bool sleepPending = " + sleeping, "if (sleepPending) IOSleep(250);",
-          "else if (offBeforeWait) waitForPanelWake();", "else gInputWake.wait(boostEnd, refresh.pollMs(recent != 0 || lastT < boostEnd));",
+          "const bool sleepPending = " + sleeping, "if (sleepPending) IOSleep(ms);",
+          "else if (offBeforeWait) waitForPanelWake(ms);", "else gInputWake.wait(boostEnd, refresh.pollMs(recent != 0 || lastT < boostEnd));",
           "const bool screenOff = samplePanel(wasOff, seen);", "if (!dt) continue;", "gInputWake.acknowledge();",
           "IOLockLock(gLock);", "const bool sleeping = " + sleeping,
           "if (!screenOff && !sleeping && boostAbs", "if (!screenOff && !sleeping && frameAbs",
@@ -180,10 +180,13 @@ std::vector<int> notifications;
 void (*sheng_wifi_awdl_panel_power)(int) = [](int on) { notifications.push_back(on); };
 uint64_t mach_absolute_time();
 #include "InputWake.h"
-#include "RefreshPolicy.h"
+#include "CpuFreqIdle.h"
+liuqin::CpuFreqIdle idlePolicy{false};
 liuqin::Refresh refresh{60, false};
 static InputWake gInputWake;
 // HELPERS
+auto activityHook = &sheng_cpufreq_activity_wake;
+#define sheng_cpufreq_activity_wake activityHook
 auto wakeHook = &sheng_cpufreq_panel_wake;
 auto heatWakeHook = &sheng_thermal_panel_wake;
 #define sheng_thermal_panel_wake heatWakeHook
@@ -203,6 +206,7 @@ void cycle(void (*action)(), bool before = false) {
     elapsed = 0;
     do {
         // WAIT
+        (void)activity;
         const bool sleeping = false;
         // FEEDBACK
         Levels l = {12, {}};

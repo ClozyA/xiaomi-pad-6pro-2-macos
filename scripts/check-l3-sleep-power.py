@@ -119,6 +119,7 @@ uint64_t mach_absolute_time() { return 1; }
 int32_t (*light)[16] = nullptr;
 #define native_backlight_stats (*light)
 #include "../../package/InputWake.h"
+#include "../../package/CpuFreqIdle.h"
 InputWake gInputWake{};
 uint32_t (*limits)[4] = nullptr;
 #define native_heat_limit_pm (*limits)
@@ -155,17 +156,23 @@ void cpuSleep() {
     const uint64_t boostAbs = 10, frameAbs = 10, ns = 16000000;
     uint32_t touches = 0, recent = 0, submits = 0;
     const bool screenOff = false;
+    liuqin::CpuFreqIdle idlePolicy{true};
+    const bool activity = false, offBeforeWait = false, sleepPending = false;
     for (unsigned va = 1; va <= 4; ++va) {
         unsigned rows[] = {30, 20, 40, 40};
         for (unsigned i = 0; i < 4; ++i) regs[va][kRegFreqLut / 4 + i] = (1u << 30) | rows[i];
     }
-    auto tick = [&] {
-        ++t; ++inputs; ++::submits;
-        uint64_t busy[3] = {1000, 1000, 1000};
+    auto tick = [&](bool idle = false) {
+        ++t;
+        if (!idle) { ++inputs; ++::submits; }
+        bool settling = false;
+        uint64_t busy[3] = {};
+        if (!idle) busy[0] = busy[1] = busy[2] = 1000;
         native_cpufreq_rec rec = {};
 """ + fragment(CPU[CPU.index("void governorThread("):], "        IOLockLock(gLock);",
                "        __atomic_store_n(&native_cpufreq_sum_ns") + r"""
         assert(!gLock->held);
+        if (idle) return;
         const unsigned expected = sheng_system_sleeping ? 0 : 2;
         for (unsigned d = 0; d < 3; ++d)
             assert(ready[d] && gCur[d] == expected && gDomain[d].voted == gLevels[d].index[expected]);
@@ -181,6 +188,19 @@ void cpuSleep() {
         tick(); tick();
         assert(boostEnd > t && frameEnd > t);
     }
+    // Release both floors, drain the CPU and L3 votes, then enter long waits.
+    const liuqin::Refresh refresh{60, false};
+    for (int i = 0; i < 40; ++i) {
+        tick(true);
+        assert(idlePolicy.pollMs(refresh, false, false) == 16);
+    }
+    assert(!gCur[0] && !gCur[1] && !gCur[2] && !gL3Cur && !l3Down);
+    for (int i = 0; i < 200; ++i) tick(true);
+    assert(idlePolicy.pollMs(refresh, false, false) == 32);
+    for (int i = 0; i < 450; ++i) tick(true);
+    assert(idlePolicy.pollMs(refresh, false, false) == 64);
+    tick();
+    assert(idlePolicy.pollMs(refresh, false, false) == 16);
 }
 
 IOLock gpuLock, *g_dcvs_lock = &gpuLock;

@@ -12,6 +12,7 @@
 
 extern "C" volatile uint32_t native_liuqin_gpu_submits = 0;
 extern "C" void sheng_sched_note_gpu_client_thread(void) __attribute__((weak_import));
+extern "C" void sheng_cpufreq_activity_wake(void) __attribute__((weak_import));
 extern "C" void liuqin_cpu_launch(void);
 extern "C" void liuqin_gpu_launch(void);
 
@@ -288,6 +289,7 @@ IOReturn LiuqinGpuUserClient::call(uint32_t method,const void *in,uint32_t in_by
         request(&header);  /* submit validated the header and all trailing arrays. */
         if(header.ibs>0) {
             __atomic_fetch_add(&native_liuqin_gpu_submits,1u,__ATOMIC_RELAXED);
+            if(sheng_cpufreq_activity_wake)sheng_cpufreq_activity_wake();
             if(!connection_->render_server) {
                 if(!__atomic_load_n(&first_work_,__ATOMIC_RELAXED) &&
                    !__atomic_exchange_n(&first_work_,1u,__ATOMIC_RELAXED))liuqin_gpu_launch();

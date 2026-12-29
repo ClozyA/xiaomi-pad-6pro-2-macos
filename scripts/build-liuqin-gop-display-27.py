@@ -1014,7 +1014,7 @@ sources = [
     ROOT / 'drivers/AppleKeyStoreState/NativeKeyStoreEvents.cpp',
     hid_abi_path,
     hid_probe,
-    KITS / 'CpuFreqProbe.cpp', KITS / 'InputWake.h', KITS / 'RefreshPolicy.h',
+    KITS / 'CpuFreqProbe.cpp', KITS / 'InputWake.h', KITS / 'CpuFreqIdle.h', KITS / 'RefreshPolicy.h',
     KITS / 'BacklightProbe.cpp',
     KITS / 'DisplayTimingProbe.cpp',
     KITS / 'BoardClock.cpp',

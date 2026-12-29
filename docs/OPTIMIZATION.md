@@ -73,7 +73,7 @@
 
 | 任务 | 源码位置 | 当前策略与具体问题 | 优化方向与观察重点 |
 | --- | --- | --- | --- |
-| CPU 调频 | [CpuFreqProbe.cpp](../package/CpuFreqProbe.cpp#L316) | 亮屏最长等待 16 ms，输入可提前唤醒，熄屏 128 ms | 评估长时间静置时的退避和 GPU 活动唤醒 |
+| CPU 调频 | [CpuFreqProbe.cpp](../package/CpuFreqProbe.cpp#L316) | 默认亮屏最长等待 16 ms，熄屏 128 ms | [亮屏空闲退避](#亮屏空闲退避)可选 32 / 64 ms，待实测唤醒延迟和功耗 |
 | GPU 看门狗 | [LiuqinGpuStart.cpp](../drivers/LiuqinGpu/LiuqinGpuStart.cpp#L45-L88) / [LiuqinGpuHang.h](../drivers/LiuqinGpu/LiuqinGpuHang.h#L11) | 有未完成作业或硬件忙时每 **250 ms** 轮询。完全空闲时亮屏 **1 s**、熄屏 **2 s**。仅 `diag=1` 每 60 s 打印最多 8 KiB 诊断日志 | 硬件上报挂死或环满可立即唤醒，故障或恢复后下一拍为 250 ms。按单调时间在距上次回收 ≥ 1 s 的首次唤醒时执行 `tick()`。已通过主机检查，未真机验证 |
 | 温控保护 | [ThermalProbe.cpp](../package/ThermalProbe.cpp#L217-L262) / [HeatLimit.h](../package/HeatLimit.h) | 仅熄屏、未触发热限频且四组读数均有效并低于 65 °C 时，`heatThread` 才从 **250 ms** 退避至 **1000 ms** | 亮屏立即唤醒。采样发现任一组 ≥ 65 °C、读数缺失或快照失败，下一拍恢复 250 ms。已通过主机检查，未真机验证 |
 | 睡眠日志线程 | [LiuqinSleep.cpp](../package/LiuqinSleep.cpp#L127) | 已移除 1000 ms 轮询，注册完成后线程退出 | HasPoweredOn、WillNotSleep 和 WillSleep 按计数去重，暗唤醒在下次通知时补记最近一次等待。已做主机检查，未真机验证 |
@@ -189,11 +189,21 @@ git diff --check
 
 亮屏时，触摸或键盘保护套的首个输入可以结束 CPU 和 GPU 调频线程的 16 ms 等待。两个线程独立合并通知，提频期间继续按周期采样输入并续期。默认提频时长仍为 300 ms，GPU 亮屏空闲下限仍为 285 MHz。熄屏、休眠和温控限制保持不变。
 
-单独加 `cpufreq-input-wake=0` 或 `gpu-dcvs-input-wake=0` 可关闭对应线程的提前唤醒。两项都设为 0 可对比原轮询策略。对应的 `cpufreq-boost-ms=0` 或 `gpu-dcvs-boost-ms=0` 会同时关闭提频和提前唤醒。
+默认关闭退避时，单独加 `cpufreq-input-wake=0` 或 `gpu-dcvs-input-wake=0` 可关闭对应线程的提前唤醒。两项都设为 0 可对比原轮询策略。对应的 `cpufreq-boost-ms=0` 或 `gpu-dcvs-boost-ms=0` 会同时关闭提频和提前唤醒。
 
 LiuqinGpu 对表面对象和帧描述符分别保留最近三次不同的查找结果。TurnipMetal 复用旋转命令，逐帧更新 `ScreenRows`，提交后仍同步等待，随后释放源帧。XNU 在 BSD 初始化时读取退出诊断开关，AppSync 缓存启动参数判断。
 
 主机模拟覆盖输入等待竞态、缓存查找、连续送显和故障后重新录制。尚未在平板上测量应用启动、帧时间或功耗。
+
+### 亮屏空闲退避
+
+仅 CPU 调频模式 4 支持。默认 `cpufreq-idle-backoff=0`，亮屏空闲等待 16 ms。设为 `1` 后，调频线程按单调时钟累计静置时间，满 3 秒改等 32 ms，满 10 秒改等 64 ms。熄屏仍等 128 ms，休眠仍等 250 ms，恢复亮屏后重新计时。启动日志中的 `CPUFREQ bright idle backoff enabled` 表示开关已启用。
+
+触摸、键盘、LiuqinGpu 成功提交非空任务和背光开关都可提前结束长等待。即使设置 `cpufreq-input-wake=0` 或 `cpufreq-boost-ms=0`，长等待仍会响应活动，普通输入提前唤醒和应用启动提频仍按原开关控制。近期 GPU 提交、输入或启动提频、帧频率下限生效期间，60、120、144 Hz 分别等 16、8、7 ms。
+
+任一核心忙碌占比达到 10%、CPU 变档或降频判断尚未完成时重新计时。性能核连续 12 个低负载窗口和 CPU、L3 连续 4 个降频窗口沿用原算法，判断期间不进入长等待。纯 CPU 负载和旧 GPU 计数器仍靠采样发现，可能等到下一次超时。
+
+对照测试用同一提交制作两个临时启动镜像，仅切换 `cpufreq-idle-backoff=0` 和 `cpufreq-idle-backoff=1`。每次启动都须单独获得授权，先用 `fastboot boot`。固定亮度、刷新率、网络、供电和温度，交替记录亮屏静置一分钟的平均功耗和调频采样次数。分别静置 2、5、15 秒后触摸、键入、启动应用或发起渲染，比较首帧延迟中位数、P95 和丢帧。另测熄屏再亮、休眠恢复和关闭输入唤醒时的首次提交。目前仅有主机模拟结果。
 
 ### 应用启动
 
@@ -215,7 +225,7 @@ WindowServer、失败提交和空提交不会触发新提频。低电量模式�
 | 120 Hz | 8,333,333 | 8 |
 | 144 Hz | 6,944,444 | 7 |
 
-CPU 在近期有 GPU 提交或输入加速时缩短等待，最近四个窗口中两个有提交就维持原有帧频率下限。GPU 按实际忙碌时间占比决定频率，空闲 80 ms 后恢复常规等待。两者亮屏空闲仍等 16 ms，熄屏 128 ms，休眠 250 ms。输入加速、温控和看门狗仍按实际时间工作。采样变快也会缩短按窗口计数的降频延迟，功耗和稳定性待测。
+CPU 在近期有 GPU 提交或输入加速时缩短等待，最近四个窗口中两个有提交就维持原有帧频率下限。GPU 按实际忙碌时间占比决定频率，空闲 80 ms 后恢复常规等待。两者默认亮屏空闲等 16 ms，熄屏 128 ms，休眠 250 ms。输入加速、温控和看门狗仍按实际时间工作。采样变快也会缩短按窗口计数的降频延迟，功耗和稳定性待测。
 
 ABL 留下 1800×2880 帧缓冲，GOP 继承画面。TurnipMetal 旋转并复制帧，不切换 DSI 模式。GopFramebuffer `46de7847` 的 `NativeLegacyDisplay` 在高刷时通过槽 301 发布固定的 IOMFB 刷新间隔，60 Hz 沿用原生属性。IOAV 报告本次启动的单一软件目标。两档高刷的像素时钟都超过 EDID 基础详细时序的 655.35 MHz 上限，因此基础 EDID 保留 60 Hz 兼容时序。没有新增“显示器”设置中的硬件模式列表。只有注册客户时才发软件 VSync 消息，WindowServer 可以自行计时，CADisplayLink 回调频率和实际交付帧率都要另测。
 

@@ -47,7 +47,8 @@ test = r"""
 using IOReturn = int;
 constexpr int kIOReturnSuccess = 0;
 """ + section(client, 'volatile uint32_t native_liuqin_gpu_submits =', '\n') + r"""
-unsigned notes = 0;
+unsigned notes = 0, activity = 0;
+void (*sheng_cpufreq_activity_wake)() = [] { assert(native_liuqin_gpu_submits == ++activity); };
 uint32_t first_info_, first_work_, opens, draws;
 void liuqin_cpu_launch() { ++opens; }
 void liuqin_gpu_launch() { ++draws; }
@@ -229,12 +230,16 @@ int main() {
     assert(send(1, true) == 0 && !draws && !first_work_);
     assert(send(0, false) == 0 && !draws && !first_work_);
     assert(send(1, false, 7) == 7 && !draws && !first_work_);
+    assert(activity == 1);
+    activity = 0;
     native_liuqin_gpu_submits = 0;
     assert(send(1, false) == 0 && native_liuqin_gpu_submits == 1 && notes == 1);
     assert(draws == 1);
     assert(send(1, true) == 0 && native_liuqin_gpu_submits == 2 && notes == 1);
     assert(send(0, false) == 0 && native_liuqin_gpu_submits == 2 && notes == 1);
     assert(send(1, false, 7) == 7 && native_liuqin_gpu_submits == 2 && notes == 1);
+    assert(activity == 2);
+    sheng_cpufreq_activity_wake = nullptr;
     sheng_sched_note_gpu_client_thread = nullptr;
     assert(send(1, false) == 0 && native_liuqin_gpu_submits == 3 && notes == 1);
     assert(draws == 1);

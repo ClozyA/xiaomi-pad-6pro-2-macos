@@ -42,6 +42,7 @@ test = r"""
 #include <string>
 #include <thread>
 #include "HeatLimit.h"
+#include "CpuFreqIdle.h"
 #include "ThermalProbe.h"
 #include "LiuqinStatus.h"
 constexpr unsigned reads = 1000000;
@@ -66,6 +67,8 @@ void windowTest(unsigned before, unsigned load, unsigned reg, unsigned cap,
     auto rd32 = [&](unsigned, unsigned) { return reg; };
     auto setLevel = [&](unsigned, unsigned) { reg = 99; };
     native_cpufreq_rec rec = {};
+    liuqin::CpuFreqIdle idlePolicy{true};
+    bool settling = false;
     caps[d] = cap;
     native_cpufreq_sum[d] = 0;
     native_cpufreq_state_sum[d] = 0;
@@ -73,6 +76,7 @@ void windowTest(unsigned before, unsigned load, unsigned reg, unsigned cap,
     do {
 """ + window + r"""
     } while (false);
+    if (before != after) assert(settling);
     assert(cur[d] == after && late[d] == expectedLate);
     assert(khzNs[d] == vote * ns && native_cpufreq_sum[d] == vote * ns);
     assert(native_cpufreq_state_sum[d] == (state ? state : vote) * ns);

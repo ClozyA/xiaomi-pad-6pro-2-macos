@@ -1,0 +1,291 @@
+name: Build TM512 Installer
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Installer version (e.g. 0.1.8-clozya)
+        type: string
+        required: true
+        default: "0.1.8-clozya"
+      changes:
+        description: Short release notes written into installer.json
+        type: string
+        required: false
+        default: "TM512 power/sched wave 0-1 verification build"
+      zstd_level:
+        description: zstd compression level for installer.img (19=smallest, 9=faster)
+        type: choice
+        options: ["19", "15", "9"]
+        default: "19"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tm512-installer-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  GITHUB_TOKEN: ${{ github.token }}
+
+jobs:
+  build-pack:
+    name: Build macOS pack (${{ inputs.version }})
+    runs-on: macos-26
+    timeout-minutes: 360
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Validate version string
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          if [[ ! "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z._-]+)?$ ]]; then
+            echo "error: invalid version '$VERSION' (expected X.Y.Z or X.Y.Z-suffix)" >&2
+            exit 1
+          fi
+          echo "Building TM512 installer version: $VERSION"
+
+      - name: Select Xcode 26 and reclaim runner disk space
+        run: |
+          df -h "$GITHUB_WORKSPACE"
+          XCODE_APP=""
+          if [ -d "/Applications/Xcode_26.6.app/Contents/Developer/Platforms/iPhoneOS.platform" ]; then
+            XCODE_APP="/Applications/Xcode_26.6.app"
+          else
+            for cand in $(ls -d /Applications/Xcode_26.*.app /Applications/Xcode.app 2>/dev/null | sort -V); do
+              if [ -d "$cand/Contents/Developer/Platforms/iPhoneOS.platform" ]; then
+                XCODE_APP="$cand"
+              fi
+            done
+          fi
+          [ -n "$XCODE_APP" ] || { echo "error: no full Xcode 26 installation found" >&2; exit 1; }
+          echo "DEVELOPER_DIR=$XCODE_APP/Contents/Developer" >> "$GITHUB_ENV"
+          echo "Selected Xcode: $XCODE_APP"
+          # Free unused Xcode bundles and large runtimes so IPSW + userdata + XNU build fit comfortably.
+          for other in /Applications/Xcode*.app; do
+            [ -e "$other" ] || continue
+            [ "$other" = "$XCODE_APP" ] && continue
+            sudo rm -rf "$other" || true
+          done
+          sudo rm -rf /Library/Developer/CoreSimulator /Users/runner/Library/Android /usr/local/share/dotnet /opt/homebrew/Caches || true
+          df -h "$GITHUB_WORKSPACE"
+
+      - name: Check out device repository
+        uses: actions/checkout@v4
+        with:
+          path: source
+          persist-credentials: false
+
+      - name: Install build tools (build-mac.sh tools)
+        run: |
+          bash source/scripts/build-mac.sh tools
+          rm -rf tools/downloads tools/mamba/pkgs
+          df -h "$GITHUB_WORKSPACE"
+
+      - name: Fetch UniXNU and uefi-sheng sources (build-mac.sh sources)
+        run: |
+          bash source/scripts/build-mac.sh sources
+          df -h "$GITHUB_WORKSPACE"
+
+      - name: Build TurnipMetal driver (build-mac.sh driver)
+        run: |
+          bash source/scripts/build-mac.sh driver
+          test -d turnip-metal/work/TurnipMetal.bundle
+          # Keep only TurnipMetal.bundle; prune LLVM/Mesa build trees before fetching IPSW.
+          rm -rf turnip-metal/venv \
+            turnip-metal/work/llvm \
+            turnip-metal/work/llvm-tools \
+            turnip-metal/work/llvm-build \
+            turnip-metal/work/mesa \
+            turnip-metal/work/mesa-store \
+            turnip-metal/work/compiler-objects \
+            turnip-metal/work/driver-objects \
+            turnip-metal/work/compiler \
+            turnip-metal/work/driver \
+            turnip-metal/work/frameworks
+          df -h "$GITHUB_WORKSPACE"
+
+      - name: Fetch and decrypt macOS 27.3 IPSW images (build-mac.sh images)
+        run: |
+          bash source/scripts/build-mac.sh images
+          df -h "$GITHUB_WORKSPACE"
+
+      - name: Prepare verified root hashes and SHNGROOT manifest
+        run: |
+          set -euo pipefail
+          PROJ="$GITHUB_WORKSPACE"
+          DEVICE="$PROJ/source"
+          T="$PROJ/tools"
+          WORK="$PROJ/UniXNU/out/liuqin/macos-27.3-26C5035r/liuqin_macos"
+          IMAGE="$PROJ/UniXNU/out/ipsw/26C5035r/141-22233-021.dmg"
+
+          export RUSTUP_HOME="$T/rustup" CARGO_HOME="$T/cargo" UNIXNU_UEFI="$PROJ/uefi-sheng" CLANG_BIN="$T/uefi-toolchain/"
+          export PATH="$T/bin:$T/env/bin:$T/cargo/bin:$T/mtools/bin:$T/platform-tools:/usr/bin:/bin:/usr/sbin:/sbin"
+          export PYTHONDONTWRITEBYTECODE=1 PIP_CACHE_DIR="$T/pip-cache" PIP_DISABLE_PIP_VERSION_CHECK=1 XDG_CACHE_HOME="$T/cache"
+          export UNIXNU_KERNELCACHE="$PROJ/UniXNU/out/ipsw/26C5035r/kernelcache.decompressed"
+          export UNIXNU_DEVICE="$DEVICE"
+
+          UUID=$(sed -n 's/^CONFIG_XNU_OWNER_DATA_VOLUME_UUID="\([0-9A-F-]*\)"$/\1/p' "$DEVICE/configs/liuqin_macos_defconfig")
+          [ ${#UUID} -eq 36 ] || { echo "error: missing Data volume UUID" >&2; exit 1; }
+
+          mkdir -p "$PROJ/pack"
+          sudo /usr/bin/env PYTHONDONTWRITEBYTECODE=1 "$T/env/bin/python3" \
+            "$PROJ/UniXNU/scripts/make-macos-data-seed.py" "$IMAGE" "$PROJ/pack/blank.dbr" \
+            --gib 200 --volume-uuid "$UUID" --skip-setup
+          sudo chown "$(id -u):$(id -g)" "$PROJ/pack/blank.dbr"
+
+          cd "$DEVICE"
+          UNIXNU_DATA_RAMDISK="$PROJ/pack/blank.dbr" python3 scripts/prepare-macos-install.py --page-size 16k
+          python3 scripts/build-userdata-macos.py --page-size 16k
+
+          # make-installer-pack.py only reads the first 4096-byte SHNGROOT manifest block of userdata-root.img
+          # and verifies its SHA-256 against userdata-root.json. Truncate to reclaim ~17 GiB before XNU build.
+          dd if="$WORK/userdata/userdata-root.img" of="$WORK/userdata/userdata-root.img.hdr" bs=4096 count=1 status=none
+          mv -f "$WORK/userdata/userdata-root.img.hdr" "$WORK/userdata/userdata-root.img"
+          df -h "$GITHUB_WORKSPACE"
+
+      - name: Build XNU, drivers, MiPadTools and installer pack (build-mac.sh pack)
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          bash source/scripts/build-mac.sh pack "$VERSION"
+          df -h "$GITHUB_WORKSPACE"
+
+      - name: Stage pack and minimal EDK2 headers for Linux installer job
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          STAGE="$GITHUB_WORKSPACE/stage"
+          rm -rf "$STAGE"
+          mkdir -p "$STAGE/pack" "$STAGE/edk2/BaseTools/Source" "$STAGE/edk2/MdePkg"
+          cp -R "$GITHUB_WORKSPACE/pack/$VERSION" "$STAGE/pack/$VERSION"
+
+          EDK2_DIR=$(ls -d "$GITHUB_WORKSPACE"/UniXNU/out/feeds/mu_basecore-* | head -n 1)
+          [ -d "$EDK2_DIR/BaseTools/Source/C" ] || { echo "error: mu_basecore not found under UniXNU/out/feeds" >&2; exit 1; }
+          cp -R "$EDK2_DIR/BaseTools/Source/C" "$STAGE/edk2/BaseTools/Source/C"
+          cp -R "$EDK2_DIR/MdePkg/Include" "$STAGE/edk2/MdePkg/Include"
+
+          echo "=== pack/$VERSION/pack.json ==="
+          cat "$STAGE/pack/$VERSION/pack.json"
+          du -sh "$STAGE/pack/$VERSION" "$STAGE/edk2"
+
+      - name: Upload pack artifact for Linux job
+        uses: actions/upload-artifact@v4
+        with:
+          name: tm512-pack-${{ inputs.version }}
+          path: stage/
+          retention-days: 3
+          if-no-files-found: error
+
+      - name: Stage build reports and logs
+        if: always()
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          mkdir -p reports
+          WORK="$GITHUB_WORKSPACE/UniXNU/out/liuqin/macos-27.3-26C5035r/liuqin_macos"
+          for f in boot/boot.json kernel/kernel.json payload/payload.json package.manifest.json userdata/userdata-root.json runtime/inputs.json; do
+            [ -f "$WORK/$f" ] && cp "$WORK/$f" "reports/$(echo "$f" | tr '/' '-')" || true
+          done
+          [ -f "$GITHUB_WORKSPACE/pack/$VERSION/pack.json" ] && cp "$GITHUB_WORKSPACE/pack/$VERSION/pack.json" reports/pack.json || true
+          [ -f "$GITHUB_WORKSPACE/status-app.log" ] && cp "$GITHUB_WORKSPACE/status-app.log" reports/status-app.log || true
+          [ -d "$WORK/logs" ] && tar -C "$WORK" -cf reports/build-logs.tar logs || true
+
+      - name: Upload build reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: tm512-reports-${{ inputs.version }}
+          path: reports/
+          retention-days: 7
+          if-no-files-found: warn
+
+      - name: Print failure log tails
+        if: failure()
+        run: |
+          for f in "$GITHUB_WORKSPACE/status-app.log" $(find "$GITHUB_WORKSPACE/UniXNU/out/liuqin" -name '*.log' -type f 2>/dev/null | sort); do
+            [ -f "$f" ] || continue
+            if grep -qE "Undefined symbols|error:|failed|regression" "$f" 2>/dev/null; then
+              echo "=== $f (tail) ==="
+              tail -n 40 "$f"
+            fi
+          done
+
+  build-installer:
+    name: Assemble installer.img (${{ inputs.version }})
+    needs: build-pack
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - name: Check out device repository
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Install Linux installer build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            gcc-aarch64-linux-gnu clang lld llvm device-tree-compiler zstd make python3-fonttools
+
+      - name: Download macOS pack artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: tm512-pack-${{ inputs.version }}
+          path: _stage
+
+      - name: Assemble TM512 installer.img
+        env:
+          VERSION: ${{ inputs.version }}
+          CHANGES: ${{ inputs.changes }}
+          ZSTD_LEVEL: ${{ inputs.zstd_level }}
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          python3 scripts/build-installer.py \
+            --pack "_stage/pack/$VERSION" \
+            --edk2 "_stage/edk2" \
+            --level "$ZSTD_LEVEL" \
+            --changes "$CHANGES" \
+            dist/installer.img
+          (cd dist && sha256sum installer.img > installer.img.sha256 && cat installer.img.sha256)
+          cat dist/installer.json
+
+      - name: Verify installer metadata and TM512 kernel arguments
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          python3 - <<'PY'
+          import json, os
+          from pathlib import Path
+
+          version = os.environ["VERSION"]
+          meta = json.loads(Path("dist/installer.json").read_text())
+          pack = json.loads((Path("_stage/pack") / version / "pack.json").read_text())
+          args = pack["kernel_args"].split()
+
+          assert meta["version"] == version, f"version mismatch: {meta['version']} != {version}"
+          assert "touch-fw=1" in args, f"missing touch-fw=1 in {args}"
+          assert "gpu-turnip=1" in args, f"missing gpu-turnip=1 in {args}"
+          assert "usb=1" in args, f"missing usb=1 in {args}"
+          for forbidden in ("usb=4", "exec-log=1"):
+              assert forbidden not in args, f"unexpected debug flag {forbidden} in {args}"
+          print(f"VERIFIED: version={version}, kernel_args={pack['kernel_args']}")
+          PY
+          python3 scripts/check-build-args.py
+          python3 scripts/check-tm512.py
+
+      - name: Upload installer.img artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: liuqin-tm512-installer-${{ inputs.version }}
+          path: |
+            dist/installer.img
+            dist/installer.json
+            dist/installer.img.sha256
+          retention-days: 14
+          if-no-files-found: error

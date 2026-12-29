@@ -193,7 +193,7 @@ boot() {
 
 pack() {   # with an account of nobody's (admin, admin) and a placeholder for the device number, which the installer replaces
   local version=${1:?a version, such as 0.1.0} P="$PROJ/pack" image="$PROJ/UniXNU/out/ipsw/26C5035r/141-22233-021.dmg"
-  [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || die "three numbers with dots between them: $version"
+  [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z._-]+)?$ ]] || die "expected X.Y.Z or X.Y.Z-suffix: $version"
   [ ! -e "$P/$version" ] || die "pack/$version exists already; take another version"
   [ -f "$image" ] || die "run the step images first"
   [ -f "$WORK/userdata/userdata-root.json" ] || die "run the step system first"

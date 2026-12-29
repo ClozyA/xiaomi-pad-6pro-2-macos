@@ -141,7 +141,7 @@ def wished():
 
 def number_of(version):
     """0.1.10 is newer than 0.1.9."""
-    return tuple(int(part) for part in version.split('.'))
+    return tuple(int(part) for part in version.split('-', 1)[0].split('.'))
 
 
 class Tablet:

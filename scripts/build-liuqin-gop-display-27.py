@@ -1006,6 +1006,7 @@ sources = [
     ROOT / 'drivers/GopFramebuffer/NativeGOPPresenter.cpp',
     ROOT / 'drivers/GopFramebuffer/NativeGOPWire.h',
     ROOT / 'drivers/GopFramebuffer/NativeHalfCodes.h',
+    KITS / 'LegacyDisplayTiming.h',
     source,
     ROOT / 'scripts' / ABI_PATH.name,
     keystore_source,

@@ -76,7 +76,7 @@
 | CPU 调频 | [CpuFreqProbe.cpp](../package/CpuFreqProbe.cpp#L316) | 亮屏 16 ms，熄屏 128 ms | 亮屏长静置时尝试渐进退避，输入或 GPU 活动即时恢复 |
 | GPU 看门狗 | [LiuqinGpuStart.cpp](../drivers/LiuqinGpu/LiuqinGpuStart.cpp#L48-L68) / [LiuqinGpuHang.h](../drivers/LiuqinGpu/LiuqinGpuHang.h#L11) | 每 **250 ms** 无条件唤醒读寄存器，每 60 s 打印 8 KiB `IOLog` | GPU 完全空闲（`fence == lastSubmitted` 且无排队）或熄屏时退避至 1–2 s 或事件唤醒，降低日志刷屏 |
 | 温控保护 | [ThermalProbe.cpp](../package/ThermalProbe.cpp#L204-L234) / [HeatLimit.h](../package/HeatLimit.h) | `heatThread` 恒定每 **250 ms** 扫全部 3 个 TSENS 控制器 | 保留亮屏/高温 250 ms 保护；熄屏且未限频、温度远低于阈值（如 < 65 °C）时可退避至 1000 ms，升温或亮屏立即恢复 |
-| 睡眠日志线程 | [LiuqinSleep.cpp](../package/LiuqinSleep.cpp#L175) | `sleepThread` 每 **1000 ms** 轮询 `armcpu_sleep_stats.entries` 仅用于打印唤醒统计 | 改为在 `kIOMessageSystemHasPoweredOn` 回调或事件唤醒时打印，去掉常驻 1 s 轮询线程 |
+| 睡眠日志线程 | [LiuqinSleep.cpp](../package/LiuqinSleep.cpp#L127) | 已移除 1000 ms 轮询，注册完成后线程退出 | HasPoweredOn、WillNotSleep 和 WillSleep 按计数去重，暗唤醒在下次通知时补记最近一次等待。已做主机检查，未真机验证 |
 | BootLog 稳态扫描 | [BootLog.c](../package/BootLog.c#L1072-L1086) / [BootLog.c](../package/BootLog.c#L3023) | 稳态刷盘已放宽到 15 s，但每次 `compose()` 仍运行 `boot_stuck_scan()`（全进程 `proc_iterate` + `kernel_task` 扫最多 2000 线程并关中断抢 `sched_lock`）和 `boot_kcpu_scan()`，另带 5 s `round_watch` | 在非诊断模式（`diag != 1`）下跳过全进程/内核线程扫描；评估正式版支持纯 panic flush 模式 |
 | 触控 | [TouchProbe.cpp](../package/TouchProbe.cpp#L934) | 正常使用 IRQ，挂接失败回退 8 ms，强制轮询 4 ms | 实机记录 IRQ 挂接成功率与回退时长 |
 | 电池 | [ShengBattery.cpp](../package/ShengBattery.cpp#L67) | 常规刷新 60 s；健康数据写 NVRAM 约每 3 s 重试（见 [onepluspad-gap.md](../reports/onepluspad-gap.md)） | 区分常规刷新与连接器协商，排查并消除 NVRAM 周期性无效重试 |

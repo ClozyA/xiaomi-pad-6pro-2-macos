@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Exercise liuqin power tables and EPSS votes without device hardware."""
 import os
+import re
 from pathlib import Path
 import shutil
 import subprocess
@@ -52,6 +53,13 @@ def check_sources():
             "g_gpu_cur != 1u || g_gpu_vote_dirty", "PongAdrenoGmuVotePerfLevel(&gmu, 1u, bus)",
             "g_gpu_cur = 1u;", "g_gpu_vote_dirty = false;", "g_gpu_vote_dirty = true;",
             "IOLockUnlock(g_dcvs_lock)")
+    thread = fragment(SLEEP, "void sleepThread(", "\n}")
+    assert not re.search(r"\bIOSleep\s*\(\s*1000\s*\)", thread)
+    restore = fragment(SLEEP, "void restore()", "\n}")
+    assert not re.search(r"\b(?:IOLog|thread_wakeup\w*|\w*(?:lock|lck)\w*)\s*\(", restore, re.I)
+    for message in ("HasPoweredOn", "WillNotSleep", "WillSleep"):
+        case = fragment(SLEEP, f"case kIOMessageSystem{message}:", "break;")
+        assert "logSleepWait();" in case, message
     ordered(fragment(SLEEP, "case kIOMessageSystemWillSleep:", "break;"),
             "__atomic_store_n(&sheng_system_sleeping, 1u, __ATOMIC_RELEASE)",
             "sheng_wifi_sleep_radio(1);", "if (sheng_cpufreq_sleep_quiesce) sheng_cpufreq_sleep_quiesce();",

@@ -60,6 +60,7 @@ constexpr IOOptionBits kWakeEventSource = 0x1;   // kIOPMWakeEventSource (IOPMPr
 IOMemoryMap *gMap;
 uintptr_t gPins;
 uint32_t gSaved[LQ_SLEEP_PINS];
+uint32_t gLoggedEntries;
 uint32_t gEntries;   // the waits so far as the sleep under way was announced
 volatile int gSource;   // sheng_wake_source of the last wake
 bool gLidWasClosed;     // at the start of the wait or since
@@ -122,11 +123,24 @@ uint64_t counterMs(uint64_t ticks) {
     return hz >= 1000 ? ticks / (hz / 1000) : 0;
 }
 
+// A dark wake may skip HasPoweredOn. Report the latest wait before WillSleep resets gSource.
+void logSleepWait() {
+    const volatile struct armcpu_sleep_stats &st = armcpu_sleep_stats;
+    const uint32_t entries = st.entries;
+    if (entries == gLoggedEntries) return;
+    gLoggedEntries = entries;
+    IOLog("liuqin sleep: wait %u took %llu ms, ended by %s (intid %u, reason %u); lid pin interrupts turned down %d, spurious %u, "
+          "masked %u, ticks %u, unarmed %u, cpu_off failures %u\n", entries, counterMs(st.asleep_ticks),
+          sheng_sleep_woke_by(st.last_reason, gSource), st.last_intid, st.last_reason, sheng_sleep_stats[4], st.spurious, st.masked,
+          st.ticks, st.unarmed, st.cpu_off_failures);
+}
+
 IOReturn sleepWake(void *, void *, UInt32 message, IOService *, void *, vm_size_t) {
     IOPMrootDomain *root = IOService::getPMRootDomain();
     const char *source = gSource == ShengWakeLid ? "liuqin lid" : "liuqin power key";
     switch (message) {
     case kIOMessageSystemWillSleep:
+        logSleepWait();
         __atomic_store_n(&sheng_system_sleeping, 1u, __ATOMIC_RELEASE);
         gSource = ShengWakeNone;   // a sleep taken back before the wait must not claim the wake of the one before
         gEntries = armcpu_sleep_stats.entries;
@@ -138,6 +152,7 @@ IOReturn sleepWake(void *, void *, UInt32 message, IOService *, void *, vm_size_
         if (sheng_gpu_sleep_quiesce) sheng_gpu_sleep_quiesce();
         break;
     case kIOMessageSystemWillNotSleep:
+        logSleepWait();
         __atomic_store_n(&sheng_system_sleeping, 0u, __ATOMIC_RELEASE);
         sheng_wifi_sleep_radio(0);
         break;
@@ -145,6 +160,7 @@ IOReturn sleepWake(void *, void *, UInt32 message, IOService *, void *, vm_size_
         if (root && gSource != ShengWakeNone) root->claimSystemWakeEvent(root, kWakeEventSource, source);
         break;
     case kIOMessageSystemHasPoweredOn: {
+        logSleepWait();
         __atomic_store_n(&sheng_system_sleeping, 0u, __ATOMIC_RELEASE);
         sheng_wifi_sleep_radio(0);
         count(7);
@@ -167,6 +183,7 @@ void sleepThread(void *, wait_result_t) {
     for (unsigned tries = 0; tries <= 240 && (rc = armcpu_sleep_register(&gBoard)) != 0; ++tries) IOSleep(250);
     sheng_sleep_stats[5] = rc;
     if (rc) {sheng_sleep_stats[0] = -3; IOLog("liuqin sleep: ArmCpu refused the wake sources (%d)\n", rc); return;}
+    gLoggedEntries = armcpu_sleep_stats.entries;
     IONotifier *notifier = nullptr;
     for (unsigned tries = 0; tries <= 240 && !notifier; ++tries) {
         if (IOService::getPMRootDomain()) notifier = registerSleepWakeInterest(sleepWake, nullptr, nullptr);
@@ -175,16 +192,7 @@ void sleepThread(void *, wait_result_t) {
     if (!notifier) {sheng_sleep_stats[0] = -4; IOLog("liuqin sleep: no sleep/wake interest\n"); return;}
     sheng_sleep_stats[0] = 2;
     IOLog("liuqin sleep: wakes by the lid (now %s) and the power key\n", lidClosed() ? "closed" : "open");
-    // Every wait of the processor: one that ends without the display (a dark wake) sends this driver no message.
-    for (uint32_t told = armcpu_sleep_stats.entries;; IOSleep(1000)) {
-        const volatile struct armcpu_sleep_stats &st = armcpu_sleep_stats;
-        if (st.entries == told) continue;
-        told = st.entries;
-        IOLog("liuqin sleep: wait %u took %llu ms, ended by %s (intid %u, reason %u); lid pin interrupts turned down %d, spurious %u, "
-              "masked %u, ticks %u, unarmed %u, cpu_off failures %u\n", told, counterMs(st.asleep_ticks),
-              sheng_sleep_woke_by(st.last_reason, gSource), st.last_intid, st.last_reason, sheng_sleep_stats[4], st.spurious, st.masked,
-              st.ticks, st.unarmed, st.cpu_off_failures);
-    }
+    return;
 }
 }  // namespace
 

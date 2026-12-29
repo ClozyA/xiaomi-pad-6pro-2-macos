@@ -162,7 +162,9 @@ MiPadTools 直接从 LiuqinStatus 读取 `gpu-busy-pct`，省去每次轮询时�
 
 Windows MinGW 主机检查通过，覆盖功耗表、L3 调频模拟、睡眠调用顺序、HFI、熄屏策略和遥测同步。尚未上机验证睡眠唤醒或功耗变化。
 
-## 13 · 放宽 BootLog 稳态 UFS 写盘周期
+## 13 · BootLog 诊断扫描与稳态 UFS 写盘周期
+
+仅 `diag=1` 时，`compose()` 才扫描并输出阻塞线程和内核线程 CPU 占用，`writer()` 才启动每 5 秒检查一次写盘进度的 `round_watch`。非诊断模式从启动起就跳过这些操作，`round_watch_reports` 保持为 0。单独设置 `log-steady-ms=2000` 只改变写盘周期。
 
 启动超过 180 秒后，若 `diag != 1`、未发生 panic、写盘成功且无错误，并且未进入 `autoreset` 最后 35 秒，BootLog 默认每 15 秒写一次 UFS。`log-steady-ms` 可覆盖周期，最低 2000 毫秒。
 

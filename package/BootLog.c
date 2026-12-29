@@ -1069,7 +1069,7 @@ static size_t compose(char *out, size_t cap, uint32_t slot, unsigned now) {
   }
   // Threads stuck in an uninterruptible kernel wait for 20 s or more, in any process (BootUiTraceProbe.c boot_stuck_scan).
   LOG_AT("stuck scan");
-  if (&boot_stuck_scan && &boot_stuck_rows) {
+  if (log_diag_on && &boot_stuck_scan && &boot_stuck_rows) {
     static char rows[40][120];
     boot_stuck_scan(now);
     unsigned n = boot_stuck_rows(rows, 40);
@@ -1078,7 +1078,7 @@ static size_t compose(char *out, size_t cap, uint32_t slot, unsigned now) {
   }
   // The busiest kernel threads of the last interval (BootUiTraceProbe.c boot_kcpu_scan).
   LOG_AT("kernel cpu scan");
-  if (&boot_kcpu_scan && &boot_kcpu_rows) {
+  if (log_diag_on && &boot_kcpu_scan && &boot_kcpu_rows) {
     static char rows[6][120];
     boot_kcpu_scan(now);
     unsigned n = boot_kcpu_rows(rows, 6);
@@ -3172,7 +3172,7 @@ static void writer(void *arg, wait_result_t result) {
   uint32_t rounds_slow = 0;
   boot_log_live = &h;
   boot_log_state = 2;
-  round_watch_start();
+  if (diag == 1) round_watch_start();
   uint64_t hci_committed = 0;
   uint32_t bluetooth_log = 0;
   PE_parse_boot_argn("log-bluetooth", &bluetooth_log, sizeof bluetooth_log);

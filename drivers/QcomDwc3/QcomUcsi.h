@@ -98,6 +98,7 @@ struct UcsiDp {
 struct QcomUcsi {
     UcsiDp dp;
     uint8_t orientation, notify_pending;
+    bool dock_host, resync;
     uint32_t watchdog, status_retries;
     int state;
     uint32_t buffer_bytes, version, cci, status, polls, polling, changes, errors, connection_generation;
@@ -159,12 +160,25 @@ static inline uint32_t ucsi_command(struct QcomUcsi *u, int state, uint8_t *out,
     if (control != kUcsiAckCommand) u->cmd_had_error = 0;
     return ucsi_write_request(u, out, control);
 }
+// liuqin's ADSP sometimes clears PARTNER_FLAG_USB or reports an unknown
+// partner while negotiating a dock. Keep a proven host on the same cable.
+// Neither VBUS nor being a PD sink identifies a USB peripheral on its own.
+static inline bool ucsi_dock_host(const QcomUcsi *u, bool prior) {
+    if (!u->connected) return false;
+    const bool alt = (u->status & (1u << 22)) != 0;
+    if (u->partner == kUcsiPartnerUfp || u->partner == kUcsiPartnerCableUfp)
+        return u->usb || prior || u->power_dir || alt;
+    if (u->partner != 0) return false; // DFP, cable only, debug or audio
+    return prior || (u->power_dir && (u->usb || alt)) ||
+           (alt && u->dp.active == 2 && (u->dp.mode & 1)); // confirmed DP sink
+}
 static inline int ucsi_usb_role(const QcomUcsi *u) {
-    if (!u->connected || !u->usb) return kRoleNone;
-    if (u->partner == kUcsiPartnerDfp) return kRoleDevice;
-    return u->partner == kUcsiPartnerUfp || u->partner == kUcsiPartnerCableUfp ? kRoleHost : kRoleNone;
+    if (!u->status_valid || !u->connected || u->state == kUcsiFailed) return kRoleNone;
+    if (u->partner == kUcsiPartnerDfp) return u->usb ? kRoleDevice : kRoleNone;
+    return ucsi_dock_host(u, u->dock_host) ? kRoleHost : kRoleNone;
 }
 static inline void ucsi_apply_conn_status(struct QcomUcsi *u, const uint8_t *mi, unsigned length) {
+    if (length < 4) return;
     const uint32_t status = ucsi_get32(mi);
     /* UCSI_CONSTAT: change_connect bit 14, opmode bits 18:16, connected bit 19,
      * power_dir bit 20, partner flag USB bit 21, partner type bits 31:29. */
@@ -173,6 +187,7 @@ static inline void ucsi_apply_conn_status(struct QcomUcsi *u, const uint8_t *mi,
     if (!u->status_valid || connected != u->connected || (connect_change && !u->connect_change_latched)) {
         u->connection_generation++;
         u->data_host_requested = u->data_host_error = 0;
+        u->dock_host = false;
     }
     u->connect_change_latched = connect_change;
     u->orientation = connected && u->version >= 0x0200 && length >= 11 ? 1 + ((mi[10] >> 6) & 1) : 0;
@@ -186,7 +201,36 @@ static inline void ucsi_apply_conn_status(struct QcomUcsi *u, const uint8_t *mi,
     u->usb = (int)((status >> 21) & 1u);
     u->partner = (int)(status >> 29);
     u->status_valid = 1;
+    u->dock_host = ucsi_dock_host(u, u->dock_host);
     if (!u->connected) {u->data_host_requested = 0; u->data_host_error = 0;}
+}
+
+static inline bool ucsi_status_size(const QcomUcsi *u, unsigned bytes) {
+    return bytes >= 4 && bytes <= (u->buffer_bytes == 48 ? 16u : 255u);
+}
+
+// An ACKed error, short status and BUSY/CANCEL must share the same budget.
+// Never acknowledge the connector change before the status retries finish.
+static inline uint32_t ucsi_status_done(QcomUcsi *u, uint8_t *out, bool failed) {
+    if (failed && u->status_retries < 2) {
+        ++u->status_retries;
+        return ucsi_command(u, kUcsiAskStatus, out, 0x12ull | ((uint64_t)u->active_conn << 16));
+    }
+    u->status_retries = 0;
+    if (failed && u->active_conn == 1) {
+        const uint8_t disconnected[4] = {};
+        ucsi_apply_conn_status(u, disconnected, 4);
+    }
+    if (u->active_conn == 1) u->resync = false;
+    if (u->change_read) {
+        u->change_read = 0;
+        u->pending_conn_change = 0;
+        ++u->changes;
+        return ucsi_command(u, kUcsiAckChangeSent, out, kUcsiAckChange);
+    }
+    u->state = kUcsiReady;
+    u->polling = 0;
+    return 0;
 }
 static inline uint32_t ucsi_after_cancel_or_err(struct QcomUcsi *u, int state, uint8_t *out) {
     switch (state) {
@@ -207,12 +251,8 @@ static inline uint32_t ucsi_after_cancel_or_err(struct QcomUcsi *u, int state, u
         u->data_host_error = 1;
         u->state = kUcsiReady; u->polling = 0; return 0;
     case kUcsiAskStatus:
-        if (u->pending_conn_change) {
-            u->pending_conn_change = 0;
-            u->change_read = 0; u->changes++;
-            return ucsi_command(u, kUcsiAckChangeSent, out, kUcsiAckChange);
-        }
-        u->state = kUcsiReady; u->polling = 0; return 0;
+    case kUcsiAckStatus:
+        return ucsi_status_done(u, out, true);
     default:
         u->state = u->ready ? kUcsiReady : kUcsiFailed; u->polling = 0; return 0;
     }
@@ -270,6 +310,7 @@ static inline void ucsi_dp_reply(QcomUcsi *u, const uint8_t *mi, unsigned n, boo
     case dpLocal:
         if (n != 6 || ucsi_get16(mi) != 0xff01) break;
         d.active = 2;
+        u->dock_host = ucsi_dock_host(u, u->dock_host);
         if (u->version >= 0x0200) d.step = dpConfig;
         break;
     case dpConfig:
@@ -297,7 +338,9 @@ static inline uint32_t ucsi_advance(struct QcomUcsi *u, uint8_t *out, const uint
     /* Check BUSY: during init/ready commands (non-PPM_RESET), issue CANCEL per UCSI 6.5.2. */
     if (cci & kUcsiCciBusy) {
         if (u->state == kUcsiPostEnableRead || u->state == kUcsiIndRead) {
-            u->state = kUcsiReady; u->polling = 0; return 0;
+            // No outstanding command to cancel. Re-read the pending CCI
+            // rather than losing the only notification of an unplug.
+            u->polling = 1; return 0;
         }
         if (u->state != kUcsiResetting && u->state != kUcsiFirstRead && u->state != kUcsiReady &&
             u->state != kUcsiCancelling && u->state != kUcsiAckCancel) {
@@ -388,7 +431,9 @@ static inline uint32_t ucsi_advance(struct QcomUcsi *u, uint8_t *out, const uint
         break;
     case kUcsiGetInitStatus:
         if (cci & (kUcsiCciCommandComplete | kUcsiCciError | kUcsiCciNotSupported)) {
-            if (cci & (kUcsiCciError | kUcsiCciNotSupported)) {u->errors++; u->cmd_had_error = 1;}
+            if ((cci & (kUcsiCciError | kUcsiCciNotSupported)) || !ucsi_status_size(u, (cci >> 8) & 255u)) {
+                u->errors++; u->cmd_had_error = 1;
+            }
             else if (u->init_conn_idx == 1u) ucsi_apply_conn_status(u, mi, (cci >> 8) & 255u);
             return ucsi_command(u, kUcsiAckInitStatus, out, kUcsiAckCommand);
         }
@@ -413,6 +458,7 @@ static inline uint32_t ucsi_advance(struct QcomUcsi *u, uint8_t *out, const uint
         if (cci & kUcsiCciAckComplete) {
             if (u->cmd_had_error) {u->state = kUcsiFailed; u->polling = 0; return 0;}
             u->ready = 1;
+            u->resync = !u->status_valid; // retry an unreadable cold-plug status after enabling notifications
             u->state = kUcsiPostEnableRead; u->polls = 0; u->polling = 0;
             return ucsi_read_request(out);
         }
@@ -448,7 +494,8 @@ static inline uint32_t ucsi_advance(struct QcomUcsi *u, uint8_t *out, const uint
         }
         break;
     case kUcsiAskStatus:
-        if (cci & (kUcsiCciError | kUcsiCciNotSupported)) {
+        if ((cci & (kUcsiCciError | kUcsiCciNotSupported)) ||
+            ((cci & kUcsiCciCommandComplete) && !ucsi_status_size(u, (cci >> 8) & 255u))) {
             u->errors++; u->cmd_had_error = 1;
             return ucsi_command(u, kUcsiAckStatus, out, kUcsiAckCommand);
         }
@@ -458,29 +505,7 @@ static inline uint32_t ucsi_advance(struct QcomUcsi *u, uint8_t *out, const uint
         }
         break;
     case kUcsiAckStatus:
-        if (cci & kUcsiCciAckComplete) {
-            if (u->cmd_had_error && u->status_retries++ < 2)
-                return ucsi_command(u, kUcsiAskStatus, out, 0x12ull | ((uint64_t)u->active_conn << 16));
-            u->status_retries = 0;
-            if (u->cmd_had_error && u->active_conn == 1) {
-                // Do not leave a stale host running across an unreadable disconnect.
-                const uint8_t disconnected[4] = {};
-                ucsi_apply_conn_status(u, disconnected, 4);
-            }
-            /* UCSI 6.5.4: separate ACK_CC_CI with CONNECTOR_CHANGE bit (bit 16 ONLY). */
-            if (u->change_read) {
-                u->change_read = 0; u->pending_conn_change = 0; u->changes++;
-                return ucsi_command(u, kUcsiAckChangeSent, out, kUcsiAckChange);
-            }
-            if (u->change_pending) {
-                const uint8_t next_conn = u->pending_conn_change ? u->pending_conn_change : 1u;
-                u->active_conn = next_conn;
-                u->change_pending = 0; u->change_read = 1;
-                return ucsi_command(u, kUcsiAskStatus, out, 0x12ull | ((uint64_t)next_conn << 16));
-            }
-            u->state = kUcsiReady; u->polling = 0;
-            return 0;
-        }
+        if (cci & kUcsiCciAckComplete) return ucsi_status_done(u, out, u->cmd_had_error);
         break;
     case kUcsiAckChangeSent:
         if (cci & kUcsiCciAckComplete) {
@@ -524,18 +549,31 @@ static inline uint32_t ucsi_advance(struct QcomUcsi *u, uint8_t *out, const uint
 }
 /* A message of the USB-C owner. Returns the bytes to send. */
 static inline uint32_t ucsi_receive(struct QcomUcsi *u, const uint8_t *data, uint32_t length, uint8_t *out) {
-    if (length < 12 || ucsi_get32(data) != QCOM_UCSI_OWNER || u->state == kUcsiIdleOff || u->state == kUcsiFailed) return 0;
+    if (length < 12 || ucsi_get32(data) != QCOM_UCSI_OWNER || u->state == kUcsiIdleOff) return 0;
     const uint32_t opcode = ucsi_get32(data + 8);
+    if (u->state == kUcsiFailed) {
+        if (!u->ready || opcode != kUcsiOpNotify) return 0;
+        // A runtime timeout can recover on a new indication. Clear stale
+        // completion first, then refresh connector 1. Never replay SET_UOR.
+        u->state = kUcsiReady;
+        u->resync = true;
+        u->change_pending = u->change_read = u->pending_conn_change = u->notify_pending = 0;
+        u->watchdog = u->status_retries = 0;
+    }
     if (opcode == kUcsiOpNotify) {
         if (u->state != kUcsiReady) {u->notify_pending = 1; return 0;}
         u->state = kUcsiIndRead;
         u->polls = 0;
         return ucsi_read_request(out);
     }
-    if (opcode == kUcsiOpWrite) return u->state == kUcsiReady ? 0 : ucsi_read_request(out);
+    if (opcode == kUcsiOpWrite) {
+        if (length != 16 || ucsi_get32(data + 12)) {++u->errors; return 0;}
+        return u->state == kUcsiReady ? 0 : ucsi_read_request(out);
+    }
     if (opcode != kUcsiOpRead || length < 16 + 48) return 0;
     const uint32_t bytes = length - 16;
     if (bytes != 48 && bytes != QCOM_UCSI_V2_BUFFER) return 0;
+    if (ucsi_get32(data + length - 4)) {++u->errors; return 0;}
     u->buffer_bytes = bytes;
     u->watchdog = 0;
     const uint32_t result = ucsi_advance(u, out, data + 12);
@@ -552,6 +590,10 @@ static inline uint32_t ucsi_receive(struct QcomUcsi *u, const uint8_t *data, uin
         u->polls = 0;
         return ucsi_read_request(out);
     }
+    if (u->resync) {
+        u->active_conn = 1;
+        return ucsi_command(u, kUcsiAskStatus, out, kUcsiStatus);
+    }
     const uint64_t control = ucsi_dp_control(u->dp);
     return control ? ucsi_command(u, kUcsiDpQuery, out, control) : 0;
 }
@@ -562,6 +604,10 @@ static inline uint32_t ucsi_tick(struct QcomUcsi *u, uint8_t *out) {
     if (++u->polls > kUcsiPollsPerCommand) {
         if (u->state == kUcsiDpQuery) return ucsi_busy_cancel(u, out);
         ++u->errors;
+        if (u->ready) {
+            const uint8_t disconnected[4] = {};
+            ucsi_apply_conn_status(u, disconnected, 4);
+        }
         u->state = kUcsiFailed; u->polling = 0;
         return 0;
     }

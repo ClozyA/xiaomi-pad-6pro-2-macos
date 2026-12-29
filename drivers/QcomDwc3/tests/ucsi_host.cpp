@@ -24,6 +24,7 @@ struct Ppm {
     uint32_t pending = 0;
     uint8_t pin = 8, cam = 3, orientation = 1;
     bool rejectDp = false, wrongLocal = false;
+    unsigned shortStatus = 0, busyStatus = 0, badStatus = 0;
     uint8_t msg_in[16] = {};
 
     void write(uint64_t c) {
@@ -74,9 +75,12 @@ struct Ppm {
             ucsi_put32(msg_in, conn_cap);
             ccPending = true;
         } else if (cmd == 0x12) {
+            if (busyStatus) {--busyStatus; cci = kUcsiCciBusy; return;}
+            if (badStatus) {--badStatus; cci = kUcsiCciError | pending; return;}
             cci = kUcsiCciCommandComplete;
             ucsi_put32(msg_in, status);
-            cci |= 11u << 8;
+            if (shortStatus) {--shortStatus; cci |= 3u << 8;}
+            else cci |= 11u << 8;
             msg_in[10] = orientation << 6;
         } else if (cmd == 0x0c) {
             const unsigned offset = (c >> 32) & 255;
@@ -234,9 +238,102 @@ static void dockTests() {
     ucsi_apply_conn_status(&u, msg, 11);
     assert(!u.orientation);
 }
+static void liuqinDockTests() {
+    constexpr uint32_t connected = 1u << 19, usb = 1u << 21, alt = 1u << 22, source = 1u << 20;
+    constexpr uint32_t pd = 3u << 16, dfp = 1u << 29, ufp = 2u << 29, cableUfp = 4u << 29;
+    constexpr uint32_t changed = 1u << 14;
+    uint8_t out[QCOM_UCSI_MAX_MESSAGE], ind[12] = {};
+    ucsi_put32(ind, QCOM_UCSI_OWNER);
+    ucsi_put32(ind + 4, 2);
+    ucsi_put32(ind + 8, kUcsiOpNotify);
+    for (uint32_t buffer : {48u, (uint32_t)QCOM_UCSI_V2_BUFFER}) {
+        Ppm p;
+        p.buffer = buffer;
+        p.version = buffer == 48 ? 0x0110 : 0x0200;
+        p.status = connected | source | ufp; // cold-plug hub, missing USB bit
+        p.shortStatus = 1; // do not use the trailing bytes of a short status
+        QcomUcsi u{};
+        run(u, p, ucsi_start(&u, out), out);
+        assert(u.state == kUcsiReady && u.errors == 1 && ucsi_usb_role(&u) == kRoleHost);
+        auto send = [&](uint32_t status, unsigned port = 1) {
+            p.status = status;
+            p.pending = port << 1;
+            run(u, p, ucsi_receive(&u, ind, sizeof ind, out), out);
+            assert(u.state == kUcsiReady && !u.status_retries && !p.pending);
+        };
+        UsbRole roles{};
+        roles.request(ucsi_usb_role(&u));
+        assert(!roles.finish(roles.begin(), true));
+        auto gen = u.connection_generation;
+        // Negotiating PD clears both data fields. Do not reset a working
+        // xHCI or its retry budget when only the power role changed.
+        for (auto v : {connected | pd, connected | pd | cableUfp, connected | pd | alt,
+                       connected | pd | ufp | usb, connected | source | usb}) {
+            send(v);
+            assert(!roles.request(ucsi_usb_role(&u), gen != u.connection_generation));
+            assert(roles.applied == kRoleHost);
+        }
+        send(0, 2);
+        assert(u.connection_generation == gen && ucsi_usb_role(&u) == kRoleHost);
+        send(connected | pd | changed);
+        assert(u.connection_generation != gen && ucsi_usb_role(&u) == kRoleNone);
+        send(connected | pd | cableUfp | alt);
+        assert(ucsi_usb_role(&u) == kRoleHost);
+        send(connected | dfp | usb);
+        assert(ucsi_usb_role(&u) == kRoleDevice && !u.dock_host);
+        for (auto v : {0u, pd, connected | pd, connected | source, connected | usb,
+                       connected | pd | dfp, connected | ufp, connected | pd | alt,
+                       connected | (3u << 29) | source | usb, connected | (5u << 29) | source,
+                       connected | (6u << 29) | source | usb})
+            {send(v); assert(ucsi_usb_role(&u) == kRoleNone);}
+        p.features = u.features = kUcsiCapAltModeDetails;
+        send(connected | pd | alt);
+        assert(u.dp.active == 2 && ucsi_usb_role(&u) == kRoleHost);
+        assert(!ucsi_data_host(&u)); // no invented SET_UOR success for MiPPS
+        send(0);
+        assert(!u.dock_host && !u.dp.active && ucsi_usb_role(&u) == kRoleNone);
+        for (auto *fails : {&p.shortStatus, &p.busyStatus, &p.badStatus}) {
+            send(connected | ufp | usb);
+            gen = u.connection_generation;
+            *fails = 2;
+            send(connected | pd | alt | ufp);
+            assert(ucsi_usb_role(&u) == kRoleHost && gen == u.connection_generation);
+            *fails = 3;
+            send(connected | ufp | usb);
+            assert(!u.connected && !u.dock_host && gen != u.connection_generation);
+            assert(p.log.back() == kUcsiAckChange && ucsi_usb_role(&u) == kRoleNone);
+        }
+        send(connected | ufp | usb);
+        // A busy indication must keep polling, not lose a disconnect.
+        p.cci = kUcsiCciBusy;
+        run(u, p, ucsi_receive(&u, ind, sizeof ind, out), out);
+        assert(u.state == kUcsiIndRead && u.polling);
+        p.cci = 0; p.pending = 2; p.status = 0;
+        run(u, p, ucsi_tick(&u, out), out);
+        assert(!u.connected && u.state == kUcsiReady);
+        send(connected | source | usb);
+        // A failed GLINK read carries stale status bytes. Never apply those.
+        assert(ucsi_receive(&u, ind, sizeof ind, out) == 12);
+        uint8_t bad[QCOM_UCSI_MAX_MESSAGE];
+        const unsigned n = p.readAnswer(bad);
+        ucsi_put32(bad + n - 4, 1);
+        assert(!ucsi_receive(&u, bad, n, out) && u.state == kUcsiIndRead);
+        for (unsigned tick = 0; tick <= kUcsiPollsPerCommand; ++tick) ucsi_tick(&u, out);
+        assert(u.state == kUcsiFailed && ucsi_usb_role(&u) == kRoleNone && !u.connected);
+        // A fresh indication recovers, even with stale command completion.
+        p.status = connected | dfp | usb;
+        p.cci = kUcsiCciCommandComplete;
+        run(u, p, ucsi_receive(&u, ind, sizeof ind, out), out);
+        assert(u.state == kUcsiReady && ucsi_usb_role(&u) == kRoleDevice && !u.resync);
+        for (auto command : p.log) assert(command != kUcsiDataHost);
+    }
+    puts("PASS liuqin dock roles, PD transitions, malformed/BUSY status, timeout and replug");
+}
+
 int main() {
     roleTests();
     dockTests();
+    liuqinDockTests();
     // 1. Full SharkyWoA init sequence for v1.1 (48B, features=0) and v2.0 (528B, features!=0).
     for (uint32_t buffer : {48u, (uint32_t)QCOM_UCSI_V2_BUFFER})
     for (uint32_t latched : {0u, (uint32_t)kUcsiCciResetComplete}) {

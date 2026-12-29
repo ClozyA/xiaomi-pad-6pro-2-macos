@@ -30,10 +30,10 @@ bool sm8550_gcc_update32(volatile uint32_t *, uint32_t, uint32_t);
 // [28] GEVNTCOUNT, [29] DEPCMD of EP0 OUT, [30] bypass bank fault status, [31] GEVNTSIZ.
 // [32] retimer: chip id | stage << 16, [33] QMP PCS status, [34] orientation (0 unknown, 1 normal, 2 reverse), [35] VBUS changes | last value << 16,
 // [44] role applied | wanted << 8 | core << 16, [45] role changes, [46] xHCI load << 16 | start, [47] USBCMD, [48] USBSTS, [49] [50] PORTSC 1 and 2,
-// [51] HCSPARAMS1,
+// [51] HCSPARAMS1, [52] live USB devices on this xHCI, [53] one current VID:PID,
 // [40] UCSI state | version << 16, [41] UCSI connector status, [42] CCI, [43] changes | errors << 16,
 // [36] bit mask of the SuperSpeed link states seen (GDBGLTSSM bits 25:22), [37] GDBGLTSSM, [38] GUSB3PIPECTL, [39] cable test steps.
-// [54] DP summary (see ucsiStats), [55] partner DP Mode VDO.
+// [54] DP summary (see ucsiStats) | inferred host << 20, [55] partner DP Mode VDO.
 volatile uint32_t native_usb_stats[56];
 }
 namespace {
@@ -577,8 +577,10 @@ void leaveRole(int role) {
         gHostNub->terminate(kIOServiceSynchronous);
         QcomDwc3Nub::route(nullptr);
         gHostNub->release();
-        gHostNub = nullptr; gHost = nullptr;
+        gHostNub = nullptr;
+        OSSafeReleaseNULL(gHost);
         native_usb_stats[52] = 0;
+        native_usb_stats[53] = 0;
     }
 }
 // __dwc3_set_mode: a core soft reset between the roles, then the port capability.
@@ -625,7 +627,7 @@ bool enterHost() {
             if (host && host->init() && host->attach(nub)) {
                 done = host->start(nub);
                 if (!done) host->detach(nub);
-                else gHost = host;
+                else {gHost = host; host = nullptr;} // retain until synchronous teardown
             }
             OSSafeReleaseNULL(host);
         }
@@ -664,19 +666,25 @@ void hostStats() {
     native_usb_stats[49] = op[0x400 / 4]; native_usb_stats[50] = op[0x410 / 4];
     native_usb_stats[51] = gXhciRegs.va[1];
     if (gHost) native_usb_stats[46] = (native_usb_stats[46] & 0xffff00ffu) | (uint32_t)gHost->getPowerState() << 8;
-    // What the system's stack enumerated: how many devices now, the last one's vendor and product (kept after it leaves).
-    OSDictionary *match = IOService::serviceMatching("IOUSBHostDevice");
-    OSIterator *devices = match ? IOService::getMatchingServices(match) : nullptr;
-    uint32_t count = 0;
+    // Count this controller's live USB devices, including children behind
+    // hubs. Hold the properties across a concurrent peripheral detach.
+    IORegistryIterator *devices = gHost ? IORegistryIterator::iterateOver(
+        gHost, gIOServicePlane, kIORegistryIterateRecursively) : nullptr;
+    uint32_t count = 0, id = 0;
     while (OSObject *object = devices ? devices->getNextObject() : nullptr) {
+        IOService *entry = OSDynamicCast(IOService, object);
+        if (!entry || entry->isInactive() || !entry->metaCast("IOUSBHostDevice")) continue;
         ++count;
-        IORegistryEntry *entry = OSDynamicCast(IORegistryEntry, object);
-        OSNumber *vendor = entry ? OSDynamicCast(OSNumber, entry->getProperty("idVendor")) : nullptr;
-        OSNumber *product = entry ? OSDynamicCast(OSNumber, entry->getProperty("idProduct")) : nullptr;
-        if (vendor && product) native_usb_stats[53] = vendor->unsigned32BitValue() << 16 | (product->unsigned32BitValue() & 0xffffu);
+        OSObject *v = entry->copyProperty("idVendor"), *p = entry->copyProperty("idProduct");
+        OSNumber *vendor = OSDynamicCast(OSNumber, v), *product = OSDynamicCast(OSNumber, p);
+        if (vendor && product) id = vendor->unsigned32BitValue() << 16 | (product->unsigned32BitValue() & 0xffffu);
+        OSSafeReleaseNULL(v); OSSafeReleaseNULL(p);
     }
-    native_usb_stats[52] = count;
-    OSSafeReleaseNULL(devices); OSSafeReleaseNULL(match);
+    if (devices && devices->isValid()) {
+        native_usb_stats[52] = count;
+        native_usb_stats[53] = id;
+    }
+    OSSafeReleaseNULL(devices);
 }
 void roleThread(void *, wait_result_t) {
     for (;;) {
@@ -739,8 +747,9 @@ extern "C" uint32_t qcom_ucsi_start(uint8_t *out) {return ucsi_start(&gUcsi, out
 static void ucsiStats() {
     followOrientation(gUcsi.orientation);
     const UcsiDp &d = gUcsi.dp;
+    const bool inferred = ucsi_usb_role(&gUcsi) == kRoleHost && (!gUcsi.usb || !gUcsi.partner);
     const uint32_t summary = d.capability | d.active << 2 | d.pins << 4 | d.selected << 9 |
-                             d.lanes << 14 | d.hpd << 17 | d.irq << 19;
+                             d.lanes << 14 | d.hpd << 17 | d.irq << 19 | (uint32_t)inferred << 20;
     static uint32_t lastSummary, lastStatus, lastMode, lastOrientation, lastGeneration;
     if (gUcsi.state == kUcsiReady && (summary != lastSummary || gUcsi.status != lastStatus ||
         d.mode != lastMode || lastOrientation != gUcsi.orientation || lastGeneration != gUcsi.connection_generation)) {
@@ -749,9 +758,9 @@ static void ucsiStats() {
         lastMode = d.mode;
         lastOrientation = gUcsi.orientation;
         lastGeneration = gUcsi.connection_generation;
-        IOLog("[usb dock] cc=%u partner=%d source=%u op=%u dp=%u active=%u pins=%x pin=%x lanes=%u hpd=%u irq=%u\n",
+        IOLog("[usb dock] cc=%u partner=%d source=%u op=%u dp=%u active=%u pins=%x pin=%x lanes=%u hpd=%u irq=%u inferred=%u\n",
               gUcsi.orientation, gUcsi.partner, gUcsi.power_dir, gUcsi.power_op_mode,
-              d.capability, d.active, d.pins, d.selected, d.lanes, d.hpd, d.irq);
+              d.capability, d.active, d.pins, d.selected, d.lanes, d.hpd, d.irq, unsigned(inferred));
     }
     native_usb_stats[54] = summary;
     native_usb_stats[55] = d.mode;
@@ -769,6 +778,7 @@ extern "C" uint32_t qcom_ucsi_receive(const uint8_t *data, uint32_t length, uint
 extern "C" uint32_t qcom_ucsi_tick(uint8_t *out) {
     const uint32_t n = ucsi_tick(&gUcsi, out);
     ucsiStats();
+    if (gUcsi.state == kUcsiFailed && gUcsi.ready) cableChanged();
     return n;
 }
 extern "C" bool qcom_ucsi_polling(void) {

@@ -66,7 +66,7 @@ def weak_defaults(source):
     raw = source.read_text()
     text = re.sub(r'/\*.*?\*/', '', raw, flags=re.S)
     text = re.sub(r'//[^\n]*', '', text)
-    includes = [line.replace('#include "', f'#include "{source.parent}/')
+    includes = [line.replace('#include "', f'#include "{source.parent.as_posix()}/')
                 for line in raw.splitlines() if line.startswith('#include')]
     # Type and enum declarations referenced by the weak_import declarations, in
     # their original order (a struct may embed an earlier declared struct).
@@ -112,7 +112,7 @@ def header_weak_defaults(source):
     raw = source.read_text().replace('SHENG_PM_WEAK', '__attribute__((weak_import))')
     text = re.sub(r'/\*.*?\*/', '', raw, flags=re.S)
     text = re.sub(r'//[^\n]*', '', text)
-    definitions = []
+    includes, definitions = [], []
     for match in re.finditer(r'(?m)^[ \t]*(?!\#)[^;\n{}]+?;', text):
         statement = match.group(0).strip().rstrip(';').strip()
         if 'weak_import' not in statement:
@@ -134,8 +134,12 @@ def header_weak_defaults(source):
                         'return "";' if ret_text in ('constchar*', 'char*') else 'return 0;')
                 definitions.append((name, f'__attribute__((weak, visibility("hidden"))) {decl} {{{body}}}'))
             else:
-                definitions.append((name, f'__attribute__((weak, visibility("hidden"))) {decl} = {{0}};'))
-    return [], definitions, []
+                initializer = '{0}'
+                if name == 'sheng_pm_settings_mask':
+                    initializer = 'SHENG_PM_SETTINGS_DEFAULT'
+                    includes = [f'#include "{source.as_posix()}"']
+                definitions.append((name, f'__attribute__((weak, visibility("hidden"))) {decl} = {initializer};'))
+    return includes, definitions, []
 
 
 def main():

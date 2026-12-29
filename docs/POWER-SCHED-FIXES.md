@@ -122,3 +122,15 @@ Windows Python 3.13 + MinGW 下，`scripts/check-telemetry-sync.py` 读取温度
 ### 主机验证
 
 `scripts/check-input-boost.py` 检查两处默认值、启动参数解析顺序和 CPU 注释，均通过。尚未上机验证。
+
+## 09 · 低电量模式联动调度器、热压力失效保持与弱默认掩码修正
+
+### 改动
+
+- 切换低电量模式时同步 `sheng_sched_low_power`，立即按热控与省电上限中较低的一项限频。`heat-limit=0` 或 `thermal=0` 时也能切换，退出省电模式仍保留热控和故障保护上限。未打调度补丁时使用弱符号兜底。
+- 首次采样前热压力为 0。采样计数连续 3 轮不变后，保留上次等级和各路已跨过的阈值，诊断温度显示 `-`。计数推进后恢复计算。
+- `sheng_pm_settings_mask` 的弱定义改用 `SHENG_PM_SETTINGS_DEFAULT`（`0x0f`）。
+
+### 主机验证
+
+`scripts/check-power-mode.py` 在 Windows MinGW 下通过，覆盖模式切换、热控与故障保护、采样停滞与恢复、默认掩码读回。合并生成的弱定义使用临时 XNU 占位头编译通过。尚未上机验证。

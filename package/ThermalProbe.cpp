@@ -49,7 +49,7 @@ volatile int32_t native_thermal_now[THERMAL_GROUPS], native_thermal_peak[THERMAL
 // Both are here: BootDiagExport.c calls the function when there is one, and the build makes an empty one where there is none.
 volatile uint32_t sheng_power_mode;
 void sheng_power_policy_set_mode(uint32_t mode, int from_userspace);
-void sheng_power_policy_set_mode(uint32_t mode, int) {__atomic_store_n(&sheng_power_mode, mode, __ATOMIC_RELEASE);}
+extern volatile uint32_t sheng_sched_low_power __attribute__((weak_import));
 // HeatLimit.h: what the three domains (CpuFreqProbe.cpp) and the GPU (PongAdrenoPlatform.cpp) may use of their highest frequency
 volatile uint32_t native_heat_limit_pm[4] = {HEAT_FULL, HEAT_FULL, HEAT_FULL, HEAT_FULL};
 // Per frequency domain: [0] running kHz, [1] voted kHz, [2] enable register bit 0, [3] dcvs control, [4..6] the words at 0x300, 0x304
@@ -188,10 +188,27 @@ void sampleDomains() {
     }
 }
 
+volatile uint32_t gHeatThermalPm[4] = {HEAT_FULL, HEAT_FULL, HEAT_FULL, HEAT_FULL};
+volatile uint32_t gHeatApplySeq = 0;
+
+// Retry if another publisher started while we were combining the two independent limits.
+void applyEffectiveHeatLimits() {
+    uint32_t seq;
+    do {
+        seq = __atomic_fetch_add(&gHeatApplySeq, 1u, __ATOMIC_ACQ_REL) + 1u;
+        const bool saver = __atomic_load_n(&sheng_power_mode, __ATOMIC_ACQUIRE) == 1u;
+        for (unsigned i = 0; i < 4; ++i) {
+            const uint32_t thermal = __atomic_load_n(&gHeatThermalPm[i], __ATOMIC_ACQUIRE);
+            const uint32_t cap = saver && heat_limit_saver(i) < thermal ? heat_limit_saver(i) : thermal;
+            __atomic_store_n(&native_heat_limit_pm[i], cap, __ATOMIC_RELEASE);
+        }
+    } while (__atomic_load_n(&gHeatApplySeq, __ATOMIC_ACQUIRE) != seq);
+}
+
 void heatThread(void *, wait_result_t) {
     static const uint8_t group[4] = {THERMAL_GROUP_CPU_D0, THERMAL_GROUP_CPU_D1, THERMAL_GROUP_CPU_D2, THERMAL_GROUP_GPU};
     heat_limit limit[4] = {{HEAT_FULL, 0}, {HEAT_FULL, 0}, {HEAT_FULL, 0}, {HEAT_FULL, 0}};
-    bool limited = false, saver = false;
+    bool limited = false;
     unsigned looks = 0;
     for (;;) {
         IOSleep(HEAT_PERIOD_MS);
@@ -200,19 +217,16 @@ void heatThread(void *, wait_result_t) {
             sampleTemperatures();
             __atomic_clear(&gBusy, __ATOMIC_RELEASE);
         }
-        if (saver != (sheng_power_mode == 1)) {
-            saver = !saver;
-            IOLog("liuqin heat: Low Power Mode %s\n", saver ? "on" : "off");
-        }
         bool now = false;
         int32_t groups[THERMAL_GROUPS], mc[4];
         if (!sheng_thermal_snapshot(groups)) continue;
         for (unsigned i = 0; i < 4; ++i) mc[i] = groups[group[i]];
         for (unsigned i = 0; i < 4; ++i) {
             heat_limit_next(&limit[i], i < 3 ? HEAT_CPU_MC : HEAT_GPU_MC, heat_limit_by(i, mc));
-            native_heat_limit_pm[i] = saver && heat_limit_saver(i) < limit[i].pm ? heat_limit_saver(i) : limit[i].pm;
+            __atomic_store_n(&gHeatThermalPm[i], limit[i].pm, __ATOMIC_RELEASE);
             now |= limit[i].pm != HEAT_FULL;
         }
+        applyEffectiveHeatLimits();
         // The first and the last, and one a minute between them.
         if (now == limited && (!now || ++looks < 60000 / HEAT_PERIOD_MS)) continue;
         limited = now;
@@ -224,7 +238,8 @@ void heatThread(void *, wait_result_t) {
 
 // Without the heat thread, keep the small cores available and cap Gold, Prime and GPU as in Low Power Mode.
 void heatFailSafe() {
-    for (unsigned i = 0; i < 4; ++i) native_heat_limit_pm[i] = heat_limit_saver(i);
+    for (unsigned i = 0; i < 4; ++i) __atomic_store_n(&gHeatThermalPm[i], heat_limit_saver(i), __ATOMIC_RELEASE);
+    applyEffectiveHeatLimits();
     IOLog("liuqin heat: thermal control unavailable, applying Low Power Mode limits\n");
 }
 
@@ -236,6 +251,14 @@ void samplerThread(void *, wait_result_t) {
 }
 
 }  // namespace
+
+extern "C" void sheng_power_policy_set_mode(uint32_t mode, int) {
+    const bool wasSaver = __atomic_load_n(&sheng_power_mode, __ATOMIC_ACQUIRE) == 1u;
+    __atomic_store_n(&sheng_power_mode, mode, __ATOMIC_RELEASE);
+    if (&sheng_sched_low_power) __atomic_store_n(&sheng_sched_low_power, mode == 1u ? 1u : 0u, __ATOMIC_RELEASE);
+    applyEffectiveHeatLimits();
+    if (wasSaver != (mode == 1u)) IOLog("liuqin heat: Low Power Mode %s\n", mode == 1u ? "on" : "off");
+}
 
 extern "C" bool sheng_thermal_snapshot(int32_t out[THERMAL_GROUPS]) {
     for (unsigned attempt = 0; attempt < 64; ++attempt) {

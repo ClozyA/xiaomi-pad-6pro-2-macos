@@ -175,8 +175,18 @@
 - `en0` 的 `IOBuiltin` 和 `IOPrimaryInterface` 都是 Yes 了，`AppleIDSettings` 也看不到虚拟机标记。登录还是失败，错误相同：`InitializeAbsinthe` 开始后两次 HTTP 200，然后 `Failed to initialize context: -44006`，重试一次相同；最后是 `Sign in - validation failed, com.apple.appleaccount Code=400`。
 - 所以这两处不是原因。它们本身是对的，留着。
 - 序列号、平台 UUID 和系统卷的 UUID 都读得到。设备树根节点上没有 `mlb-serial-number`：`FairPlayIdentity.cpp` 把它写在 `IOService::getPlatform()` 上，那是根节点的下一级。UniXNU-sheng 的代码一样，而它记录登录成功过，所以缺了它是不是原因并不清楚，没有试过。
-- 到此为止。`-44006` 的含义没有公开资料，剩下能试的都是另编 Mac 的编号，或者改动、转发苹果的检查，本项目不做。一加平板的移植能登录，它给平板编了一套主板号和地址写进 NVRAM。
-- 以后如果 UniXNU 或一加的移植查到是驱动或内核的缺陷，再回来看。
+- `-44006` 的含义没有公开资料。另编 Mac 的编号，或者改动、转发苹果的检查，本项目不做。
+
+### 能登录的移植是怎么做的（2026-12-29，读代码和记录，没有在平板上试）
+
+- UniXNU-sheng（小米平板 6S Pro，同一个系统版本 26C5035r）有两次写明登录完成：
+  - 2026-11-26 前后（`8a8f998` 的记录，UniXNU 的 PR 324）：加密驱动认得 0x899，核心里有 FairPlayIOKit，`vmm-hide` 只有 4 个程序。**那时它还没有编序列号和主板号**（`FairPlayIdentity.cpp` 到 12 月 18 日的 `bb65c5c` 才加进去），NVRAM 里也没有。整机的 `vmm-present` 是 1。
+  - 2026-12-28（它的 issue 350，v1.0.2）：去掉 `aks-sls=3`、关掉 `aks-keybag` 以后，验证码通过，账户存下来，重启后还在。
+- 所以编一套 Mac 编号写进 NVRAM（一加平板的做法）不是登录的必要条件，不移植。整机 `vmm-present=0`、只读 SysCfg、NVRAM 存储也一样：一加有，sheng 没有，sheng 照样登录。
+- sheng 第一次登录成功的记录里写的三样，我们都已经有了：0x899、FairPlayIOKit、`vmm-hide`。它后来加的 `acm_fastsim=1` 也有。所以没有找到一处“照搬过来就能登录”的差别，`-44006` 的原因还是不知道。
+- 剩下的配置差别只有 `aks-sls=3`。它报告的是“没有密码的 iPad”，sheng 上 `coreauthd` 因此把密码当成空的拒绝（`83d5dbf`）。issue 350 那次登录去掉了它，我们也去掉。它多半不是 `-44006` 的原因：11 月那次的分支里带着它，issue 293 里也有人在带着它的 v1.0.0 上登录成功。
+- 0.1.17 上读到的计数（开机以来，包括两次失败的登录）：FairPlayIOKit 被调用 10 次，全部成功；加密驱动没有拒绝任何一次；`dt_miss` 只留最近 64 条，登录那时的已经被盖掉，要在登录后一分钟内读。
+- 启动后先看：登录密码、睡眠后的锁屏、系统设置里要管理员密码的地方，都要和以前一样能用。
 
 ## 开机后十分钟上不了网（2026-12-29，0.1.16）
 

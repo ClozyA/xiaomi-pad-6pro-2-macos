@@ -112,8 +112,9 @@
   "offline-legacy-cpu-present=1",
   "offline-legacy-phase=4",
   "offline-key-events=1",
+  # No aks-sls=3 here: it reports an iPad without a passcode, and on UniXNU-sheng coreauthd then refused the account's password as empty
+  # (its 83d5dbf). The keystore's own answer is "unlocked".
   "aks=1",
-  "aks-sls=3",
   "aks-data-identity=2",
   "offline-hid-input=1",
   "offline-hid-home=1",

@@ -23,6 +23,16 @@ on:
         type: string
         required: false
         default: ""
+      publish_release:
+        description: Automatically publish a GitHub Release with installer.img after verification passes
+        type: boolean
+        required: false
+        default: true
+      prerelease:
+        description: Mark the GitHub Release as a pre-release
+        type: boolean
+        required: false
+        default: false
 
 permissions:
   contents: read
@@ -85,6 +95,12 @@ jobs:
         with:
           path: source
           persist-credentials: false
+
+      - name: Cache build tools
+        uses: actions/cache@v4
+        with:
+          path: tools
+          key: tm512-tools-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('source/scripts/build-mac.sh') }}
 
       - name: Install build tools (build-mac.sh tools)
         run: |
@@ -268,6 +284,9 @@ jobs:
           retention-days: 7
           if-no-files-found: warn
 
+      - name: Remove temporary files before saving the tools cache
+        run: rm -rf tools/downloads tools/mamba/pkgs tools/pip-cache tools/cache
+
       - name: Print failure log tails
         if: failure()
         run: |
@@ -284,6 +303,9 @@ jobs:
     needs: build-pack
     if: ${{ !failure() && !cancelled() && (needs.build-pack.result == 'success' || inputs.pack_run_id != '') }}
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      actions: read
     timeout-minutes: 60
     steps:
       - name: Check out device repository
@@ -313,6 +335,12 @@ jobs:
           run-id: ${{ inputs.pack_run_id }}
           github-token: ${{ github.token }}
 
+      - name: Cache installer inputs
+        uses: actions/cache@v4
+        with:
+          path: build/installer/inputs
+          key: tm512-installer-inputs-v1-${{ hashFiles('installer/inputs.toml') }}
+
       - name: Assemble TM512 installer.img
         env:
           VERSION: ${{ inputs.version }}
@@ -330,27 +358,12 @@ jobs:
           (cd dist && sha256sum installer.img > installer.img.sha256 && cat installer.img.sha256)
           cat dist/installer.json
 
-      - name: Verify installer metadata and TM512 kernel arguments
+      - name: Verify final TM512 installer image
         env:
           VERSION: ${{ inputs.version }}
         run: |
-          python3 - <<'PY'
-          import json, os
-          from pathlib import Path
-
-          version = os.environ["VERSION"]
-          meta = json.loads(Path("dist/installer.json").read_text())
-          pack = json.loads((Path("_stage/pack") / version / "pack.json").read_text())
-          args = pack["kernel_args"].split()
-
-          assert meta["version"] == version, f"version mismatch: {meta['version']} != {version}"
-          assert "touch-fw=1" in args, f"missing touch-fw=1 in {args}"
-          assert "gpu-turnip=1" in args, f"missing gpu-turnip=1 in {args}"
-          assert "usb=1" in args, f"missing usb=1 in {args}"
-          for forbidden in ("usb=4", "exec-log=1"):
-              assert forbidden not in args, f"unexpected debug flag {forbidden} in {args}"
-          print(f"VERIFIED: version={version}, kernel_args={pack['kernel_args']}")
-          PY
+          python3 scripts/verify-installer-image.py dist/installer.img --json dist/installer.json --version "$VERSION"
+          python3 scripts/check-installer-verify.py
           python3 scripts/check-build-args.py
           python3 scripts/check-tm512.py
 
@@ -364,3 +377,57 @@ jobs:
             dist/installer.img.sha256
           retention-days: 14
           if-no-files-found: error
+
+      - name: Publish GitHub Release
+        if: ${{ inputs.publish_release }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ inputs.version }}
+          CHANGES: ${{ inputs.changes }}
+          PRERELEASE: ${{ inputs.prerelease }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import os
+          from pathlib import Path
+
+          version = os.environ["VERSION"]
+          changes = os.environ.get("CHANGES", "").strip() or "TM512 installer build"
+          sha256 = Path("dist/installer.img.sha256").read_text(encoding="utf-8").split()[0]
+          size = Path("dist/installer.img").stat().st_size
+          ref = os.environ.get("GITHUB_REF_NAME", "")
+          sha = os.environ.get("GITHUB_SHA", "")
+          run_url = f"{os.environ['GITHUB_SERVER_URL']}/{os.environ['GITHUB_REPOSITORY']}/actions/runs/{os.environ['GITHUB_RUN_ID']}"
+          notes = (
+              f"小米平板 6 Pro（`liuqin`，12GB / 512GB，天马屏 `m81_36_02_0a`）TM512 构建 `{version}`。\n\n"
+              f"### 更新说明\n{changes}\n\n"
+              f"### 构建信息\n"
+              f"- 分支：`{ref}`\n"
+              f"- 提交：`{sha}`\n"
+              f"- 工作流运行：{run_url}\n\n"
+              f"### 校验值\n"
+              f"- `installer.img`（{size} 字节）SHA-256: `{sha256}`\n"
+          )
+          Path("dist/release-notes.md").write_text(notes, encoding="utf-8")
+          PY
+
+          if gh release view "$VERSION" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$VERSION" \
+              dist/installer.img dist/installer.json dist/installer.img.sha256 \
+              --repo "$GITHUB_REPOSITORY" --clobber
+            gh release edit "$VERSION" \
+              --repo "$GITHUB_REPOSITORY" \
+              --title "${VERSION} (TM512)" \
+              --notes-file dist/release-notes.md
+          else
+            ARGS=(release create "$VERSION"
+              dist/installer.img dist/installer.json dist/installer.img.sha256
+              --repo "$GITHUB_REPOSITORY"
+              --target "$GITHUB_SHA"
+              --title "${VERSION} (TM512)"
+              --notes-file dist/release-notes.md)
+            if [ "$PRERELEASE" = "true" ]; then
+              ARGS+=(--prerelease)
+            fi
+            gh "${ARGS[@]}"
+          fi

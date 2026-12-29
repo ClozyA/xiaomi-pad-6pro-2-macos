@@ -98,7 +98,7 @@
 | P1 | [移植记录工作流](../.github/workflows/porting-record.yml) 按基线检查变更。单独校验 13 个区域通过，对比 `main`（`cd07ff9`）失败 | 在 [porting.toml](../porting.toml) 补充下表 5 个区域的源码发现与主机证据，按实际 PR 基线复测，保留真机待验证标记 |
 | P1 | **已实现，远端 CI 尚未触发**。41 个 `scripts/check-*.py` 中，32 个只需本仓源码，其中 20 个支持 Windows MinGW | [宿主回归工作流](../.github/workflows/host-checks.yml) 在 PR、指定分支 push 和手动触发时，通过[统一入口](../scripts/run-host-checks.py)运行 Ubuntu 宿主检查。新增脚本未分类、重复分类或清单失效都会报错 |
 | P1 | **已实现，本地合成镜像通过，未运行远端 CI 或真机**。[构建工作流](../.github/workflows/build-tm512-installer.yml) 在上传前调用[独立校验器](../scripts/verify-installer-image.py)解包最终 `dist/installer.img` | 核对外部摘要与版本、两份 DTB、启动菜单和环境层的天马固件、镜像内启动参数、文件哈希与安装器源码。用解包出的 `disk.py` 检查内存中的分区边界。[主机自测](../scripts/check-installer-verify.py)覆盖 v4 和构建脚本沿用的 v2 布局及 19 个单项负例 |
-| P2 | [build-mac.sh](../scripts/build-mac.sh#L40) 使用多个 `latest` 地址；[build-tm512-installer.yml](../.github/workflows/build-tm512-installer.yml) 每次从零编译 LLVM + Mesa（TurnipMetal）并安装 `tools/` | 固定工具版本与 SHA-256 摘要；按 `userland/metal/` + `scripts/build-turnip-metal.py` 哈希缓存 `TurnipMetal.bundle`，并按 OS/架构/锁文件缓存 `tools/`，大幅缩短重复出包耗时 |
+| P2 | [构建工作流](../.github/workflows/build-tm512-installer.yml) 已接入 `TurnipMetal.bundle`、`tools/` 和 Linux 安装器 `build/installer/inputs/` 缓存，远端 CI 尚未复跑 | `tools/` 按系统、架构和构建脚本哈希区分，命中后仍执行工具校验与补装。Linux 输入缓存按 `installer/inputs.toml` 哈希区分。[build-mac.sh](../scripts/build-mac.sh#L40) 的 `latest` 下载地址待在 macOS 上联网核验后再固定版本和 SHA-256 摘要。 |
 | P2 | [board.toml](../board.toml#L96) 仍保留 `debug=0x14e`，[patches/xnu-12377/series](../patches/xnu-12377/series) 保留多条 bring-up 诊断补丁（`latency-trace`、`exit-latency`、`unnest-trace`、`main-thread-profile`、`process-exit-log` 等） | 逐项核查这些补丁在 `diag != 1` 时是否零/近零热路径开销，确认正式包是否可精简调试参数 |
 
 ### 移植记录缺口

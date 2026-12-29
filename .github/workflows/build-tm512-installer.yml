@@ -79,6 +79,12 @@ jobs:
           path: source
           persist-credentials: false
 
+      - name: Cache build tools
+        uses: actions/cache@v4
+        with:
+          path: tools
+          key: tm512-tools-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('source/scripts/build-mac.sh') }}
+
       - name: Install build tools (build-mac.sh tools)
         run: |
           bash source/scripts/build-mac.sh tools
@@ -213,6 +219,9 @@ jobs:
           retention-days: 7
           if-no-files-found: warn
 
+      - name: Remove temporary files before saving the tools cache
+        run: rm -rf tools/downloads tools/mamba/pkgs tools/pip-cache tools/cache
+
       - name: Print failure log tails
         if: failure()
         run: |
@@ -246,6 +255,12 @@ jobs:
         with:
           name: tm512-pack-${{ inputs.version }}
           path: _stage
+
+      - name: Cache installer inputs
+        uses: actions/cache@v4
+        with:
+          path: build/installer/inputs
+          key: tm512-installer-inputs-v1-${{ hashFiles('installer/inputs.toml') }}
 
       - name: Assemble TM512 installer.img
         env:

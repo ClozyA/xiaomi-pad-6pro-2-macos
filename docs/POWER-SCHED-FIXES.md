@@ -112,3 +112,13 @@ Windows Python 3.13 + MinGW 下，`scripts/check-telemetry-sync.py` 读取温度
 ### 主机验证
 
 `scripts/check-sched-topology.py`（37 hunk、补丁叠加及全部 16 种 SM8475 P 核子集 × 3 种模式 + RT 兜底）通过。尚未上机验证。
+
+## 08 · 缩短 CPU 与 GPU 默认输入提频时长
+
+### 改动
+
+- `package/CpuFreqProbe.cpp` 与 `drivers/LiuqinAdreno/PongAdrenoPlatform.cpp` 将输入提频默认时长分别从 1000 ms、800 ms 缩短到 300 ms。仍可通过 `cpufreq-boost-ms` 和 `gpu-dcvs-boost-ms` 分别覆盖。
+
+### 主机验证
+
+`scripts/check-input-boost.py` 检查两处默认值、启动参数解析顺序和 CPU 注释，均通过。尚未上机验证。

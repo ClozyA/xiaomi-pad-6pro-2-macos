@@ -22,7 +22,7 @@
 // non-turbo level (or the cap). The XNU CPU numbers follow the DTS cpu order: cpus 0-2 are the A510 cores (domain 0, the E cluster),
 // cpus 3-6 the A715/A710 cores (domain 1), cpu 7 the X3 (domain 2).
 // Touch boost: when the touch report count moves, the P domains (1, 2) hold their highest allowed level until
-// `cpufreq-boost-ms=<ms>` (default 1000, 0 = off) after the last report, so an app launch or a scroll starts at full speed
+// `cpufreq-boost-ms=<ms>` (default 300, 0 = off) after the last report, so an app launch or a scroll starts at full speed
 // instead of ramping by 1.25x per window. Outside a boost the P domains stop at the lowest level at or above half their highest
 // one, and go lower only after 12 windows in a row under 10 % busy.
 // Frame floor: GPU submits (TurnipMetal or m2v) in 2 of the last 4 windows keep every domain at or above
@@ -410,7 +410,7 @@ extern "C" void sheng_cpufreq_poll(void) {
 }
 
 extern "C" void sheng_cpufreq_probe(void) {
-    unsigned mode = 0, capMHz = 0, minMHz = 0, boostMs = 1000, frameMs = 300, framePct = 60;
+    unsigned mode = 0, capMHz = 0, minMHz = 0, boostMs = 300, frameMs = 300, framePct = 60;
     PE_parse_boot_argn("cpufreq", &mode, sizeof(mode));
     PE_parse_boot_argn("cpufreq-cap", &capMHz, sizeof(capMHz));
     PE_parse_boot_argn("cpufreq-min", &minMHz, sizeof(minMHz));

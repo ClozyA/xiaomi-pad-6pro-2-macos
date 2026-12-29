@@ -1,6 +1,9 @@
 """Check release and debug kernel defaults without running the macOS build."""
 
 import re
+import shutil
+import subprocess
+import tempfile
 import tomllib
 from pathlib import Path
 
@@ -22,6 +25,44 @@ def body(script, name):
     if not match:
         raise SystemExit(f"Cannot locate {name}()")
     return re.sub(r"(?m)[ \t]*#.*$", "", match[1].replace("\\\n", ""))
+
+
+def debug_args(boot):
+    # Execute the actual boot() with an isolated seed and stop at the package call.
+    # UniXNU replaces board defaults, but retains every explicit --kernel-arg.
+    bash = shutil.which("bash")
+    if not bash:
+        for part in ("debug_usb=usb=4", "debug_log=exec-log=1", '${debug_usb:+"$debug_usb"} ${debug_log:+"$debug_log"} "$@"'):
+            if part not in boot:
+                raise SystemExit(f"boot(): missing {part}")
+        print("SKIP: execute debug argument checks (Bash unavailable)")
+        return
+    harness = r'''set -euo pipefail
+SEED=dummy CHIP=dummy OUT=.
+die() { echo "$@" >&2; exit 1; }
+package() { shift 2; printf '%s\n' "$@"; exit 0; }
+boot() {
+''' + boot + '''
+}
+boot test "$@"
+'''
+    cases = [
+        ([], ["usb=4", "exec-log=1"]),
+        (["usb=1"], ["exec-log=1", "usb=1"]),
+        (["exec-log=0"], ["usb=4", "exec-log=0"]),
+        (["usb-dp=detect"], ["usb=4", "exec-log=1", "usb-dp=detect"]),
+        (["usb-dp=mirror", "usb=1"], ["exec-log=1", "usb-dp=mirror", "usb=1"]),
+        (["vsync=120"], ["usb=4", "exec-log=1", "vsync=120"]),
+    ]
+    for mode in ("detect", "aux", "pattern", "mirror"):
+        args = ["usb=1", "exec-log=0", f"usb-dp={mode}"]
+        cases.append((args, args))
+    with tempfile.TemporaryDirectory() as folder:
+        Path(folder, "dummy").write_text("test", encoding="ascii")
+        for options, expected in cases:
+            actual = subprocess.check_output([bash, "-c", harness, "check-boot", *options], cwd=folder, text=True).splitlines()
+            if actual != expected:
+                raise SystemExit(f"boot({options}): expected {expected}, got {actual}")
 
 
 def main():
@@ -53,8 +94,7 @@ def main():
     if not re.search(r"(?m)^[ \t]*package[ \t]+\S", pack):
         raise SystemExit("pack(): missing package call")
     boot = body(script, "boot")
-    if not re.search(r'(?m)^[ \t]*package[ \t]+.+[ \t]+usb=4[ \t]+exec-log=1[ \t]+"\$@"$', boot):
-        raise SystemExit('boot(): expected package ... usb=4 exec-log=1 "$@"')
+    debug_args(boot)
     print("PASS: pack inherits usb=1; boot supplies overridable debug defaults")
 
 

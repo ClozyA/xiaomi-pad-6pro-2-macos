@@ -12,16 +12,16 @@ AUX、链路、画面、功耗或睡眠。发行版保持 `usb=1 dpu-scanout=0`�
 需要另一类驱动。本实验不提供 USB 3.x、MST、多屏扩展、外屏音频、HDR、HDCP 或 DSC。
 
 在完成 [TM512 构建](TM512.md) 的环境中，每次只制作当前阶段需要的临时镜像。
-以下命令仅用于构建。先核对最终参数只有一个 `usb=1`、一个 `dpu-scanout=0` 和一个
+以下命令仅用于构建。显式传入 `usb=1` 和 `exec-log=0` 会替换调试默认值。核对最终参数只有一个 `usb=1`、一个 `dpu-scanout=0` 和一个
 `usb-dp`。保持默认内屏设置与横向桌面，先单独验证外屏。每次开机前单独取得机主明确批准，
 先用非破坏性 `fastboot boot`，逐次记入 [启动记录](../reports/ram-starts.md)。
 不要写分区、改槽或清数据。镜像含本机数据，切勿上传。
 
 ```sh
-scripts/build-mac.sh boot dp-detect  usb=1 usb-dp=detect
-scripts/build-mac.sh boot dp-aux     usb=1 usb-dp=aux
-scripts/build-mac.sh boot dp-pattern usb=1 usb-dp=pattern
-scripts/build-mac.sh boot dp-mirror  usb=1 usb-dp=mirror
+scripts/build-mac.sh boot dp-detect  usb=1 exec-log=0 usb-dp=detect
+scripts/build-mac.sh boot dp-aux     usb=1 exec-log=0 usb-dp=aux
+scripts/build-mac.sh boot dp-pattern usb=1 exec-log=0 usb-dp=pattern
+scripts/build-mac.sh boot dp-mirror  usb=1 exec-log=0 usb-dp=mirror
 ```
 
 `usb=4` 是 USB 日志独占模式。强制角色、`dpu` 探针、重复的 USB/DP/直出参数及

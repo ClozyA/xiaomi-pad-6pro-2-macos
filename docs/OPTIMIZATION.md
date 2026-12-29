@@ -193,7 +193,7 @@ ABL 留下 1800×2880 帧缓冲，GOP 继承画面。TurnipMetal 旋转并复制
 
 ### 分档验证和回退
 
-先在已按 [构建说明](BUILD.md) 准备好工具、镜像、账户和驱动的 Mac 上，从仓库根目录运行以下 PowerShell 7 命令。构建脚本把同名参数传给 UniXNU 替换默认值，自动附加 `usb=4 exec-log=1`。输出在上一级的 `first-start`，已有同名镜像时请换名。
+先在已按 [构建说明](BUILD.md) 准备好工具、镜像、账户和驱动的 Mac 上，从仓库根目录运行以下 PowerShell 7 命令。构建脚本把同名参数传给 UniXNU 替换板级默认值。只有未显式指定时，`boot` 才分别补上 `usb=4` 和 `exec-log=1`。输出在上一级的 `first-start`，已有同名镜像时请换名。
 
 ```powershell
 & ./scripts/build-mac.sh boot hz60 vsync=60

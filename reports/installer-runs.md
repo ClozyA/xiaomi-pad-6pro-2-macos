@@ -211,7 +211,11 @@
 - 登录成功时 `mlb-serial-number`、`syscfg-v2-data`、`region-info` 仍然找不到，不需要它们。`aks-sls=3` 也在，和登录无关。
 - 约 5 分钟后账户还在，`cloudd` 和 `bird` 正常：约 670 次应答都是 200，iCloud 云盘有 54 个文件夹，还在同步。
 - 剩下的报错没有挡住登录：`akd` 反复说 BAA 失败（没有安全芯片，每次都写着 `Not blocking`）；`PasswordBreachAgent` 存不了自己的钥匙（`aks_ref_key`，选择子 43，macOS 上默认关着），28 次 `-25291`；`AMSDeviceOfferRegistrationTask` 8 次 `Code=400`。
-- 还没有确认：重启后账户还在不在，App Store，iMessage 和 FaceTime，连一个新的 Wi-Fi。
+- 机主确认（01:28 +08）：iCloud 云盘能用，App Store 能下载，“查找”能看到其他设备，**看不到平板**。
+- “查找”里没有平板，是因为登记没有成功（日志，只读，PST）：09:14:35 `findmydeviced` 发起登记；09:14:50 取身份信息时网络连接断开（`Remote Anisette service returned an error`，`-1005`），请求没有带上这一段就发了出去（`Unable to append header for request`）；09:14:51 苹果回答 401，`Not scheduling any retry`，到 09:28 没有再试。被拒是不是因为少了这一段，要看到一次带全的请求才知道。
+- NVRAM 里没有 `fmm-` 开头的变量。登记在服务器那边就被拒了，还没有走到存令牌这一步，所以这不是原因。
+- 带全了还是被拒的话就停在这里：不绕过苹果对机器的检查。
+- 还没有确认：重启后账户还在不在，重启后会不会自己重新登记，iMessage 和 FaceTime，连一个新的 Wi-Fi。
 - 所有平板的 Wi-Fi 地址现在还是同一个，在苹果那边也会报同一个。发布前先改成每台一个（`local/wifi-address`），改的时候看已登录的账户还在不在。
 
 ## 0.1.17 输完密码后黑的 8 秒（2026-12-29）

@@ -1398,9 +1398,15 @@ static int unixnu_disp_diag SYSCTL_HANDLER_ARGS {
     static const char f_dcvs[] BL_DC_STR =
       "[gpu dcvs] level=%u changes=%u failed=%u busy=%u%% touch=%u wake=%u disp_hint=%u disp_wake=%u disp_boost=%u therm_cap=%u cool=%u\n";
     const volatile uint32_t *ex = &native_gpu_dcvs_extra ? native_gpu_dcvs_extra : NULL;
-    DD_PUT(f_dcvs, native_gpu_dcvs[1], native_gpu_dcvs[2], native_gpu_dcvs[3], native_gpu_dcvs[4],
-           native_gpu_dcvs[13], native_gpu_dcvs[14],
-           ex ? ex[0] : 0u, ex ? ex[1] : 0u, ex ? ex[2] : 0u, ex ? ex[3] : 0u, ex ? ex[4] : 0u);
+    static const char f_dcvs_basic[] BL_DC_STR =
+      "[gpu dcvs] level=%u changes=%u failed=%u busy=%u%% touch=%u wake=%u disp_hint=- disp_wake=- disp_boost=- therm_cap=- cool=-\n";
+    if (ex) {
+      DD_PUT(f_dcvs, native_gpu_dcvs[1], native_gpu_dcvs[2], native_gpu_dcvs[3], native_gpu_dcvs[4],
+             native_gpu_dcvs[13], native_gpu_dcvs[14], ex[0], ex[1], ex[2], ex[3], ex[4]);
+    } else {
+      DD_PUT(f_dcvs_basic, native_gpu_dcvs[1], native_gpu_dcvs[2], native_gpu_dcvs[3], native_gpu_dcvs[4],
+             native_gpu_dcvs[13], native_gpu_dcvs[14]);
+    }
   }
   if (&native_gpu_llcc) {
     static const char f_llcc[] BL_DC_STR =
@@ -1813,7 +1819,7 @@ uint64_t boot_diag_scan(uint64_t budget) {
     const uint64_t cost = 24 + strlen("kernel.vsync.bin") + 16 + (uint64_t)kept * 8;
     if (used + cost <= budget) {vsync_keep = 1; used += cost;}
   }
-  cpufreq_kept = (&native_cpufreq_count && &native_cpufreq_ring && native_cpufreq_ring) ? native_cpufreq_count : 0;
+  cpufreq_kept = (&native_cpufreq_count && &native_cpufreq_ring && native_cpufreq_ring) ? __atomic_load_n(&native_cpufreq_count, __ATOMIC_ACQUIRE) : 0;
   if (cpufreq_kept) {
     const uint32_t kept = cpufreq_kept > CpuFreqRing ? CpuFreqRing : cpufreq_kept;
     const uint64_t cost = 24 + strlen("kernel.cpufreq.bin") + 16 + (uint64_t)kept * sizeof(struct cpufreq_rec);

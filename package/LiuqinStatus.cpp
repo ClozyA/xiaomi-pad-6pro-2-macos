@@ -4,11 +4,14 @@
 // up to date first, at most twice a second, so that it costs nothing while nobody looks.
 //
 // Properties:
-//   cpu<i>-mhz, cpu<i>-max-mhz       the clock of cluster i (0 the four small cores, 1 the three middle ones, 2 the big one): the mean
+//   cpu<i>-mhz, cpu<i>-max-mhz       the vote of cluster i (0 the four small cores, 1 the three middle ones, 2 the big one): the mean
 //                                    since the read before, and the highest the governor uses (CpuFreqProbe.cpp)
+//   cpu<i>-actual-mhz                mean domain state, using the vote for windows without a state reading
+//   heat-cpu<i>, power-mode          effective ceiling in per mille and macOS power mode (1 = Low Power Mode)
 //   cpu-temp-mc, gpu-temp-mc         the hottest sensor of the processor and of the GPU, in thousandths of a degree (ThermalProbe.cpp)
-//   cpu-limit-pct                    how much of its highest clock the hottest cluster may use (HeatLimit.h), 100 while nothing is hot
-//   gpu-mhz, gpu-max-mhz             the GPU's clock, the mean of the last two seconds, and its highest (PongAdrenoPlatform.cpp)
+//   cpu-limit-pct                    lowest effective CPU ceiling in percent
+//   gpu-mhz, gpu-max-mhz             two-second mean GPU clock (current if unavailable) and maximum clock in MHz
+//   gpu-busy-pct                     GPU busy share over the last two seconds while DCVS is active
 //   refresh-hz                       the panel's refresh rate (boot argument vsync)
 //   pending-next                     "fastboot" or "update" while the next restart goes there
 // Settable by root and by the user at the screen:
@@ -30,18 +33,22 @@
 #include <pexpert/pexpert.h>
 #include "LiuqinStatus.h"
 #include "ThermalProbe.h"
+#include "ShengPowerPolicy.h"
+#include "HeatLimit.h"
 
 extern kmod_info_t g_kernel_kmod_info;
 extern "C" {
 // CpuFreqProbe.cpp: per cluster the sum of MHz x ns since the governor started, the ns it covers, and the highest level in MHz
 extern volatile uint64_t native_cpufreq_sum[3], native_cpufreq_sum_ns;
+extern volatile uint64_t native_cpufreq_state_sum[3];
 extern volatile uint32_t native_cpufreq_max[3];
 // ThermalProbe.cpp: the hottest sensor of each group at the last sample; [0] is 2 once there was one
-extern volatile int32_t native_thermal_now[THERMAL_GROUPS];
+bool sheng_thermal_snapshot(int32_t out[THERMAL_GROUPS]);
 extern volatile uint32_t native_thermal_info[9];
 extern volatile uint32_t native_heat_limit_pm[4];
 void sheng_thermal_sample(void);
-// PongAdrenoPlatform.cpp: [4] the GPU's level in MHz; [5] its mean over two seconds, [6] the highest level
+// PongAdrenoPlatform.cpp: native_liuqin_gpu_stats[4] is the current GPU clock in MHz.
+// native_gpu_dcvs: [0] active, [4] two-second busy share (%), [5] two-second mean MHz, [6] maximum MHz.
 extern volatile uint32_t native_liuqin_gpu_stats[8], native_gpu_dcvs[15];
 void sheng_battery_watch(void);   // ShengBattery.cpp: someone looks at the power figures
 int boot_reset_next(int where, char *text, unsigned cap);   // BootReset.c
@@ -52,7 +59,7 @@ void liuqin_status_probe(void);
 class LiuqinStatus : public IOService {
     OSDeclareDefaultStructors(LiuqinStatus)
     IOLock *lock = nullptr;
-    uint64_t last = 0, interval = 0, sums[3] = {}, sumNs = 0;
+    uint64_t last = 0, interval = 0, sums[3] = {}, stateSums[3] = {}, sumNs = 0;
 
     void number(const char *key, int64_t value) {setProperty(key, static_cast<unsigned long long>(value), 32);}
     void update() {
@@ -61,34 +68,43 @@ class LiuqinStatus : public IOService {
         const uint64_t now = mach_absolute_time();
         if (last && now - last < interval) {IOLockUnlock(lock); return;}
         last = now;
+        uint32_t limit = HEAT_FULL;
         const uint64_t ns = __atomic_load_n(&native_cpufreq_sum_ns, __ATOMIC_ACQUIRE);
         for (unsigned d = 0; d < 3; ++d) {
             const uint64_t sum = __atomic_load_n(&native_cpufreq_sum[d], __ATOMIC_RELAXED);
             const uint32_t mhz = lq_mean_mhz(sums[d], sum, sumNs, ns);
+            const uint64_t state = __atomic_load_n(&native_cpufreq_state_sum[d], __ATOMIC_RELAXED);
+            const uint32_t actual = lq_mean_mhz(stateSums[d], state, sumNs, ns);
             sums[d] = sum;
+            stateSums[d] = state;
             char key[24];
+            const uint32_t heat = native_heat_limit_pm[d];
+            if (heat < limit) limit = heat;
+            snprintf(key, sizeof key, "heat-cpu%u", d);
+            number(key, heat);
+            if (actual) {snprintf(key, sizeof key, "cpu%u-actual-mhz", d); number(key, actual);}
             if (mhz) {snprintf(key, sizeof key, "cpu%u-mhz", d); number(key, mhz);}
             if (native_cpufreq_max[d]) {snprintf(key, sizeof key, "cpu%u-max-mhz", d); number(key, native_cpufreq_max[d]);}
         }
         sumNs = ns;
+        number("power-mode", sheng_power_read_mode());
+        number("cpu-limit-pct", limit / 10);
+        int32_t groups[THERMAL_GROUPS];
         sheng_thermal_sample();
-        if (native_thermal_info[0] == 2) {
+        if (native_thermal_info[0] == 2 && sheng_thermal_snapshot(groups)) {
             int32_t cpu = THERMAL_NONE;
             for (unsigned g = THERMAL_GROUP_CPU_D0; g <= THERMAL_GROUP_CPUSS; ++g) {
-                const int32_t mc = native_thermal_now[g];
+                const int32_t mc = groups[g];
                 if (mc != THERMAL_NONE && (cpu == THERMAL_NONE || mc > cpu)) cpu = mc;
             }
-            const int32_t gpu = native_thermal_now[THERMAL_GROUP_GPU];
+            const int32_t gpu = groups[THERMAL_GROUP_GPU];
             if (cpu != THERMAL_NONE) number("cpu-temp-mc", cpu);
             if (gpu != THERMAL_NONE) number("gpu-temp-mc", gpu);
-            uint32_t limit = native_heat_limit_pm[0];
-            for (unsigned d = 1; d < 3; ++d)
-                if (native_heat_limit_pm[d] < limit) limit = native_heat_limit_pm[d];
-            number("cpu-limit-pct", limit / 10);
         }
         const uint32_t gpu = native_gpu_dcvs[5] ? native_gpu_dcvs[5] : native_liuqin_gpu_stats[4];
         if (gpu) number("gpu-mhz", gpu);
         if (native_gpu_dcvs[6]) number("gpu-max-mhz", native_gpu_dcvs[6]);
+        if (native_gpu_dcvs[0]) number("gpu-busy-pct", native_gpu_dcvs[4]);
         IOLockUnlock(lock);
         sheng_battery_watch();
     }

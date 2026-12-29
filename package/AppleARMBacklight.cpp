@@ -309,7 +309,7 @@ class ShengBacklight : public IOService {
     }
     // After a wake, every 20 ms until the display shows frames again (LidClamshell.h lid_backlight_wake_ready): then the level comes back.
     // On iPadOS 27, CoreBrightness sets brightness-nits=0 on screen lock but does not always send a non-zero nits update on power-button wake
-    // even though backboardd resumes rendering frames. Watching shownFrames while level==0 restores lastLitLevel within 50 ms of wake.
+    // even though backboardd resumes rendering frames. After settling, check shownFrames every 200 ms to restore lastLitLevel.
     static void wakeFired(OSObject *owner, IOTimerEventSource *sender) {
         ShengBacklight *self = static_cast<ShengBacklight *>(owner);   // see impersonate()
         if (!self) return;
@@ -348,7 +348,7 @@ class ShengBacklight : public IOService {
                   frames - self->darkFrames, restore);
             return;
         }
-        sender->setTimeoutMS(50);
+        sender->setTimeoutMS(200);
     }
     // Attaching the two lines, retried while the GIC driver is not up yet; the engines keep working by polling meanwhile.
     static void attachFired(OSObject *owner, IOTimerEventSource *sender) {

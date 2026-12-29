@@ -65,14 +65,18 @@ static inline int32_t thermal_status_mc(uint32_t status)
     return tenths * 100;
 }
 
-/* One sensor from up to three reads of its status word, in the order read: the first valid one, otherwise the value two consecutive
- * reads agree on (the later of the two), otherwise none. Returns 1 with *mc set, 0 for none. */
+/* Prefer the first valid reading. Otherwise require two consecutive nonzero words with matching temperatures:
+ * a silent bus can return repeated zeros. Returns 1 with *mc set, 0 for none. */
 static inline int thermal_pick(const uint32_t *status, unsigned reads, int32_t *mc)
 {
     for (unsigned i = 0; i < reads; ++i)
         if (status[i] & THERMAL_STATUS_VALID) {*mc = thermal_status_mc(status[i]); return 1;}
     for (unsigned i = 1; i < reads; ++i)
-        if ((status[i] & THERMAL_STATUS_TEMP_MASK) == (status[i - 1] & THERMAL_STATUS_TEMP_MASK)) {*mc = thermal_status_mc(status[i]); return 1;}
+        if (status[i] != 0 && status[i - 1] != 0 &&
+            (status[i] & THERMAL_STATUS_TEMP_MASK) == (status[i - 1] & THERMAL_STATUS_TEMP_MASK)) {
+            *mc = thermal_status_mc(status[i]);
+            return 1;
+        }
     return 0;
 }
 

@@ -28,8 +28,8 @@
     gpu_max_freq: { iokit: "LiuqinStatus", key: "gpu-max-mhz" },
     gpu_limit_freq: { iokit: "LiuqinStatus", key: "gpu-mhz" },
     gpu_temp: { iokit: "LiuqinStatus", key: "gpu-temp-mc", scale: 0.001 },
-    // The share of the last two seconds in which the GPU had work: a line of the text package/BootDiagExport.c makes.
-    gpu_load: { sysctl: "kern.unixnu_disp_diag", match: "\\[gpu dcvs\\].* busy=([0-9]+)%" },
+    // Read native_gpu_dcvs[4] directly from LiuqinStatus instead of dumping kern.unixnu_disp_diag.
+    gpu_load: { iokit: "LiuqinStatus", key: "gpu-busy-pct" },
     refresh_rate: { iokit: "LiuqinStatus", key: "refresh-hz" },
     // package/AppleARMBacklight.cpp
     brightness: { iokit: "ShengBacklight", key: "IODisplayParameters/brightness" },

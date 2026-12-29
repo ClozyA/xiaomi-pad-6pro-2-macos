@@ -10,6 +10,9 @@
 #include <sys/kernel_types.h>
 #include "NativeGOPWire.h"
 
+extern "C" volatile uint32_t native_liuqin_gpu_submits = 0;
+extern "C" void sheng_sched_note_gpu_client_thread(void) __attribute__((weak_import));
+
 extern "C" {
 void proc_name(int pid,char *,int);
 int proc_selfpid(void);
@@ -275,7 +278,15 @@ IOReturn LiuqinGpuUserClient::call(uint32_t method,const void *in,uint32_t in_by
     case GpuMethodSubmit: {
         GpuSubmitted submitted;
         status=gDevice->submit(connection_,in,in_bytes,&submitted.value);
-        return status?status:reply(submitted);
+        if(status!=kIOReturnSuccess)return status;
+        GpuSubmit header;
+        request(&header);  /* submit validated the header and all trailing arrays. */
+        if(header.ibs>0) {
+            __atomic_fetch_add(&native_liuqin_gpu_submits,1u,__ATOMIC_RELAXED);
+            if(!connection_->render_server && sheng_sched_note_gpu_client_thread)
+                sheng_sched_note_gpu_client_thread();
+        }
+        return reply(submitted);
     }
     case GpuMethodWait: return gDevice->wait(connection_,in,in_bytes);
     case GpuMethodWindow: {

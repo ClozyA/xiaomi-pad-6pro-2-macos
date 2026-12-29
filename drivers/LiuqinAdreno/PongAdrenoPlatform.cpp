@@ -3,6 +3,7 @@
  * Uses APSS DRV2 active TCS3 (AdspProbe uses TCS1), QSMMU V500 (ACTLR 0x32b),
  * Cape GPUCC LUCID_OLE PLLs, and Xiaomi liuqin-signed PAS13 ZAP firmware. */
 #include <IOKit/IOLib.h>
+#include <IOKit/IOLocks.h>
 #include <IOKit/IOMemoryDescriptor.h>
 #include <IOKit/IOBufferMemoryDescriptor.h>
 #include <kern/clock.h>
@@ -52,6 +53,10 @@ static Mapping windows[PongGpuWindowCount], gcc, rsc, db;
 static Memory cache, dummy, hfi, logmem, tables;
 static PongClockState clocks;
 static PongGpuGmuDevice gmu;
+static IOLock *g_dcvs_lock = nullptr;
+static unsigned g_gpu_cur = PongAdrenoPowerLevelCount;
+static bool g_gpu_vote_dirty = false;
+static bool g_gmu_power_ready = false;
 static PongAdrenoSmmuSession context;
 static ArmSmmu4KConfig table_config;
 static ArmSmmu4KResult table_result;
@@ -628,10 +633,14 @@ static void run(void *, wait_result_t)
     if (gs) return;
     native_liuqin_gpu_stats[0] = 7;
     PongGpuPowerResult pr = {};
+    if (!g_dcvs_lock) g_dcvs_lock = IOLockAlloc();
     const auto ps = PongAdrenoGmuStartPower(&gmu, &inputs, power_level, &pr);
     record("GMU power", ps, (uint64_t(pr.command) << 32) | pr.firmware_error, pr.acknowledged);
     if (ps) return;
+    g_gpu_cur = PongAdrenoPowerLevelCount - power_level;
+    g_gpu_vote_dirty = false;
     native_liuqin_gpu_stats[4] = PongAdrenoPowerLevels[power_level].hz / 1000000u;
+    __atomic_store_n(&g_gmu_power_ready, true, __ATOMIC_RELEASE);
     record("GMU freq/bw ok", 0, PongAdrenoPowerLevels[power_level].hz, PongAdrenoPowerLevels[power_level].bus);
     native_liuqin_gpu_stats[0] = 8;
     const auto cp_status = PongAdrenoCpStart(&gmu);
@@ -673,7 +682,7 @@ static void gpu_dcvs_loop(void *, wait_result_t)
 
     // After user input the level stays at LQ_GPU_INPUT_MHZ or above for this long, so that a scroll or an app launch does not start
     // from the floor. Not at the top: typing or moving the pointer would hold 900 MHz the whole time.
-    unsigned boost_ms = 800;
+    unsigned boost_ms = 300;
     PE_parse_boot_argn("gpu-dcvs-boost-ms", &boost_ms, sizeof(boost_ms));
     uint64_t boost_abs = 0, wake_abs = 0;
     nanoseconds_to_absolutetime(uint64_t(boost_ms) * 1000000ull, &boost_abs);
@@ -682,10 +691,12 @@ static void gpu_dcvs_loop(void *, wait_result_t)
     uint32_t mhz[PongAdrenoPowerLevelCount + 1] = {}; // by level, 1 the lowest
     for (unsigned l = 1; l <= PongAdrenoPowerLevelCount; ++l) mhz[l] = PongAdrenoPowerLevels[PongAdrenoPowerLevelCount - l].hz / 1000000u;
     struct lq_gpu_load load = {};
-    unsigned cur = PongAdrenoPowerLevelCount; // started at top (level 13 = 900 MHz)
+    IOLockLock(g_dcvs_lock);
+    unsigned cur = g_gpu_cur;
     native_gpu_dcvs[0] = 1;
     native_gpu_dcvs[1] = cur;
     native_gpu_dcvs[6] = mhz[PongAdrenoPowerLevelCount];
+    IOLockUnlock(g_dcvs_lock);
 
     uint64_t last_busy = gmu_busy_ticks();
     uint64_t last_t = mach_absolute_time();
@@ -693,9 +704,10 @@ static void gpu_dcvs_loop(void *, wait_result_t)
     uint64_t win_busy = 0, win_ns = 0, win_mhz = 0;
     uint32_t touches = user_inputs();
     bool idle = false;
+    bool was_screen_off = false;
 
     for (;;) {
-        IOSleep(16);
+        IOSleep(was_screen_off ? 128 : 16);
         const uint64_t busy = gmu_busy_ticks();
         const uint64_t t = mach_absolute_time();
         uint64_t ns = 0;
@@ -708,18 +720,21 @@ static void gpu_dcvs_loop(void *, wait_result_t)
 
         win_busy += busy_ns;
         win_ns += ns;
-        win_mhz += ns * mhz[cur];
 
         const bool screen_off = (&native_backlight_stats != nullptr) &&
                                 (native_backlight_stats[0] >= 3) &&
                                 (native_backlight_stats[2] == 0);
-        const uint32_t cur_mhz = mhz[cur];
+        was_screen_off = screen_off;
         const bool active = (busy_ns * 100ull >= ns) ||
                             (rd(windows[PongGpuCore], 0x2018u) != rd(windows[PongGpuCore], 0x201cu));
 
+        IOLockLock(g_dcvs_lock);
+        cur = g_gpu_cur;
+        bool &vote_dirty = g_gpu_vote_dirty;
+        win_mhz += ns * mhz[cur];
         unsigned want = cur;
         if (screen_off) {
-            // Drop to absolute lowest OPP (220 MHz, bus 5) immediately while display is off.
+            // Drop to absolute lowest OPP (220 MHz, bus 2) immediately while display is off.
             want = 1;
             idle = true;
             load = {};
@@ -748,7 +763,7 @@ static void gpu_dcvs_loop(void *, wait_result_t)
             }
             uint64_t least = 0;
             if (t < touch_end) least = LQ_GPU_INPUT_MHZ;
-            else if (t < wake_end) least = cur_mhz * 2u > 580u ? cur_mhz * 2u : 580u;
+            else if (t < wake_end) least = LQ_GPU_WAKE_MHZ;
             const unsigned least_level = lq_gpu_level_for(mhz, PongAdrenoPowerLevelCount, least);
             if (want < least_level) want = least_level;
             if (want < floor) want = floor;
@@ -757,17 +772,20 @@ static void gpu_dcvs_loop(void *, wait_result_t)
             if (want > top) want = top;
         }
 
-        if (want != cur) {
+        if (want != cur || vote_dirty) {
             const unsigned bus = PongAdrenoPowerLevels[PongAdrenoPowerLevelCount - want].bus;
             if (PongAdrenoGmuVotePerfLevel(&gmu, want, bus) == PongGpuSuccess) {
-                cur = want;
+                g_gpu_cur = cur = want;
+                vote_dirty = false;
                 native_gpu_dcvs[1] = cur;
                 native_gpu_dcvs[2] = native_gpu_dcvs[2] + 1;
                 native_liuqin_gpu_stats[4] = mhz[cur];
             } else {
+                vote_dirty = true;
                 native_gpu_dcvs[3] = native_gpu_dcvs[3] + 1;
             }
         }
+        IOLockUnlock(g_dcvs_lock);
         if (win_ns >= 2000000000ull) {
             native_gpu_dcvs[4] = uint32_t((win_busy * 100ull) / win_ns);
             native_gpu_dcvs[5] = uint32_t(win_mhz / win_ns);
@@ -780,6 +798,7 @@ static void gpu_dcvs_loop(void *, wait_result_t)
 
 static void start_gpu_dcvs()
 {
+    if (!g_dcvs_lock) return; // Never race the sleep vote if allocation failed.
     unsigned enabled = 0;
     if (!PE_parse_boot_argn("gpu-dcvs", &enabled, sizeof(enabled)) || !enabled) return;
     thread_t t = THREAD_NULL;
@@ -796,6 +815,25 @@ static void worker(void *parameter, wait_result_t result)
     thread_block(THREAD_CONTINUE_NULL);
 }
 } // namespace
+
+extern "C" void sheng_gpu_sleep_quiesce(void)
+{
+    if (!__atomic_load_n(&g_gmu_power_ready, __ATOMIC_ACQUIRE)) return;
+    if (g_dcvs_lock) IOLockLock(g_dcvs_lock);
+    if (g_gpu_cur != 1u || g_gpu_vote_dirty) {
+        const unsigned bus = PongAdrenoPowerLevels[PongAdrenoPowerLevelCount - 1].bus;
+        if (PongAdrenoGmuVotePerfLevel(&gmu, 1u, bus) == PongGpuSuccess) {
+            g_gpu_cur = 1u;
+            g_gpu_vote_dirty = false;
+            native_gpu_dcvs[1] = 1u;
+            native_liuqin_gpu_stats[4] = PongAdrenoPowerLevels[PongAdrenoPowerLevelCount - 1].hz / 1000000u;
+        } else {
+            g_gpu_vote_dirty = true;
+            native_gpu_dcvs[3] = native_gpu_dcvs[3] + 1;
+        }
+    }
+    if (g_dcvs_lock) IOLockUnlock(g_dcvs_lock);
+}
 
 extern "C" void liuqin_adreno_start_optional(void)
 {

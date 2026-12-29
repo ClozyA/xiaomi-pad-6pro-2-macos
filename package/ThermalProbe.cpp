@@ -36,6 +36,7 @@
 #include "ThermalProbe.h"
 
 extern "C" {
+extern volatile int32_t native_backlight_stats[8] __attribute__((weak_import));
 // [0] stage (0 off, 1 mapped, 2 sampled; 0x10 + n: window n did not map, n = controller for TM, 3 + controller for SROT),
 // [1] samples, [2] thermal | thermal-ms << 8, [3..5] SROT hardware version per controller, [6..8] SROT control word.
 volatile uint32_t native_thermal_info[9];
@@ -49,7 +50,7 @@ volatile int32_t native_thermal_now[THERMAL_GROUPS], native_thermal_peak[THERMAL
 // Both are here: BootDiagExport.c calls the function when there is one, and the build makes an empty one where there is none.
 volatile uint32_t sheng_power_mode;
 void sheng_power_policy_set_mode(uint32_t mode, int from_userspace);
-void sheng_power_policy_set_mode(uint32_t mode, int) {__atomic_store_n(&sheng_power_mode, mode, __ATOMIC_RELEASE);}
+extern volatile uint32_t sheng_sched_low_power __attribute__((weak_import));
 // HeatLimit.h: what the three domains (CpuFreqProbe.cpp) and the GPU (PongAdrenoPlatform.cpp) may use of their highest frequency
 volatile uint32_t native_heat_limit_pm[4] = {HEAT_FULL, HEAT_FULL, HEAT_FULL, HEAT_FULL};
 // Per frequency domain: [0] running kHz, [1] voted kHz, [2] enable register bit 0, [3] dcvs control, [4..6] the words at 0x300, 0x304
@@ -63,6 +64,7 @@ volatile int32_t native_thermal_limit[3][8];
 uint64_t sheng_cpu_idle_mach(int cpu) __attribute__((weak_import));
 void sheng_thermal_probe(void);
 void sheng_thermal_sample(void);
+bool sheng_thermal_snapshot(int32_t out[THERMAL_GROUPS]);
 unsigned sheng_thermal_row(unsigned index, char *row, unsigned size);
 }
 
@@ -83,6 +85,7 @@ struct Window {IOMemoryMap *map; volatile uint32_t *va;};
 Window gTm[THERMAL_CONTROLLERS], gSrot[THERMAL_CONTROLLERS], gDomain[3], gGicd;
 uint32_t gCtrl[THERMAL_CONTROLLERS];
 bool gReady;
+static volatile uint32_t gTempSeq = 0;
 volatile uint8_t gBusy;                 // one sampler at a time: a second caller leaves the values of the one in progress
 unsigned gPeriodMs;
 uint64_t gLastAbs, gLastIdle[kCpus];
@@ -120,8 +123,12 @@ void sampleTemperatures() {
     }
     int32_t now[THERMAL_GROUPS];
     thermal_groups(mc, now);
+    // gBusy serializes writers. Only the group copy needs to exclude readers.
+    __atomic_fetch_add(&gTempSeq, 1u, __ATOMIC_ACQ_REL);
+    for (unsigned g = 0; g < THERMAL_GROUPS; ++g)
+        __atomic_store_n(&native_thermal_now[g], now[g], __ATOMIC_RELAXED);
+    __atomic_fetch_add(&gTempSeq, 1u, __ATOMIC_RELEASE);
     for (unsigned g = 0; g < THERMAL_GROUPS; ++g) {
-        native_thermal_now[g] = now[g];
         if (now[g] != THERMAL_NONE && (native_thermal_peak[g] == THERMAL_NONE || now[g] > native_thermal_peak[g])) native_thermal_peak[g] = now[g];
     }
 }
@@ -182,10 +189,27 @@ void sampleDomains() {
     }
 }
 
+volatile uint32_t gHeatThermalPm[4] = {HEAT_FULL, HEAT_FULL, HEAT_FULL, HEAT_FULL};
+volatile uint32_t gHeatApplySeq = 0;
+
+// Retry if another publisher started while we were combining the two independent limits.
+void applyEffectiveHeatLimits() {
+    uint32_t seq;
+    do {
+        seq = __atomic_fetch_add(&gHeatApplySeq, 1u, __ATOMIC_ACQ_REL) + 1u;
+        const bool saver = __atomic_load_n(&sheng_power_mode, __ATOMIC_ACQUIRE) == 1u;
+        for (unsigned i = 0; i < 4; ++i) {
+            const uint32_t thermal = __atomic_load_n(&gHeatThermalPm[i], __ATOMIC_ACQUIRE);
+            const uint32_t cap = saver && heat_limit_saver(i) < thermal ? heat_limit_saver(i) : thermal;
+            __atomic_store_n(&native_heat_limit_pm[i], cap, __ATOMIC_RELEASE);
+        }
+    } while (__atomic_load_n(&gHeatApplySeq, __ATOMIC_ACQUIRE) != seq);
+}
+
 void heatThread(void *, wait_result_t) {
     static const uint8_t group[4] = {THERMAL_GROUP_CPU_D0, THERMAL_GROUP_CPU_D1, THERMAL_GROUP_CPU_D2, THERMAL_GROUP_GPU};
     heat_limit limit[4] = {{HEAT_FULL, 0}, {HEAT_FULL, 0}, {HEAT_FULL, 0}, {HEAT_FULL, 0}};
-    bool limited = false, saver = false;
+    bool limited = false;
     unsigned looks = 0;
     for (;;) {
         IOSleep(HEAT_PERIOD_MS);
@@ -194,36 +218,62 @@ void heatThread(void *, wait_result_t) {
             sampleTemperatures();
             __atomic_clear(&gBusy, __ATOMIC_RELEASE);
         }
-        if (saver != (sheng_power_mode == 1)) {
-            saver = !saver;
-            IOLog("liuqin heat: Low Power Mode %s\n", saver ? "on" : "off");
-        }
         bool now = false;
-        int32_t mc[4];
-        for (unsigned i = 0; i < 4; ++i) mc[i] = native_thermal_now[group[i]];
+        int32_t groups[THERMAL_GROUPS], mc[4];
+        if (!sheng_thermal_snapshot(groups)) continue;
+        for (unsigned i = 0; i < 4; ++i) mc[i] = groups[group[i]];
         for (unsigned i = 0; i < 4; ++i) {
             heat_limit_next(&limit[i], i < 3 ? HEAT_CPU_MC : HEAT_GPU_MC, heat_limit_by(i, mc));
-            native_heat_limit_pm[i] = saver && heat_limit_saver(i) < limit[i].pm ? heat_limit_saver(i) : limit[i].pm;
+            __atomic_store_n(&gHeatThermalPm[i], limit[i].pm, __ATOMIC_RELEASE);
             now |= limit[i].pm != HEAT_FULL;
         }
+        applyEffectiveHeatLimits();
         // The first and the last, and one a minute between them.
         if (now == limited && (!now || ++looks < 60000 / HEAT_PERIOD_MS)) continue;
         limited = now;
         looks = 0;
-        IOLog("liuqin heat: %d %d %d mC, GPU %d mC: limits %u %u %u and %u per mille\n", native_thermal_now[group[0]],
-              native_thermal_now[group[1]], native_thermal_now[group[2]], native_thermal_now[group[3]], limit[0].pm, limit[1].pm,
-              limit[2].pm, limit[3].pm);
+        IOLog("liuqin heat: %d %d %d mC, GPU %d mC: limits %u %u %u and %u per mille\n", mc[0], mc[1], mc[2], mc[3],
+              limit[0].pm, limit[1].pm, limit[2].pm, limit[3].pm);
     }
+}
+
+// Without the heat thread, keep the small cores available and cap Gold, Prime and GPU as in Low Power Mode.
+void heatFailSafe() {
+    for (unsigned i = 0; i < 4; ++i) __atomic_store_n(&gHeatThermalPm[i], heat_limit_saver(i), __ATOMIC_RELEASE);
+    applyEffectiveHeatLimits();
+    IOLog("liuqin heat: thermal control unavailable, applying Low Power Mode limits\n");
 }
 
 void samplerThread(void *, wait_result_t) {
     for (;;) {
-        IOSleep(gPeriodMs);
+        const bool screenOff = &native_backlight_stats != nullptr &&
+                               native_backlight_stats[0] >= 3 && native_backlight_stats[2] == 0;
+        IOSleep(screenOff && gPeriodMs < 1000 ? 1000 : gPeriodMs);
         sheng_thermal_sample();
     }
 }
 
 }  // namespace
+
+extern "C" void sheng_power_policy_set_mode(uint32_t mode, int) {
+    const bool wasSaver = __atomic_load_n(&sheng_power_mode, __ATOMIC_ACQUIRE) == 1u;
+    __atomic_store_n(&sheng_power_mode, mode, __ATOMIC_RELEASE);
+    if (&sheng_sched_low_power) __atomic_store_n(&sheng_sched_low_power, mode == 1u ? 1u : 0u, __ATOMIC_RELEASE);
+    applyEffectiveHeatLimits();
+    if (wasSaver != (mode == 1u)) IOLog("liuqin heat: Low Power Mode %s\n", mode == 1u ? "on" : "off");
+}
+
+extern "C" bool sheng_thermal_snapshot(int32_t out[THERMAL_GROUPS]) {
+    for (unsigned attempt = 0; attempt < 64; ++attempt) {
+        const uint32_t s1 = __atomic_load_n(&gTempSeq, __ATOMIC_ACQUIRE);
+        if (s1 & 1u) continue;
+        for (unsigned g = 0; g < THERMAL_GROUPS; ++g)
+            out[g] = __atomic_load_n(&native_thermal_now[g], __ATOMIC_RELAXED);
+        __atomic_thread_fence(__ATOMIC_ACQUIRE);
+        if (s1 == __atomic_load_n(&gTempSeq, __ATOMIC_RELAXED)) return true;
+    }
+    return false;
+}
 
 extern "C" void sheng_thermal_sample(void) {
     if (!gReady || __atomic_test_and_set(&gBusy, __ATOMIC_ACQUIRE)) return;
@@ -239,10 +289,16 @@ extern "C" void sheng_thermal_probe(void) {
     PE_parse_boot_argn("thermal", &mode, sizeof(mode));
     PE_parse_boot_argn("thermal-ms", &periodMs, sizeof(periodMs));
     if (!mode || gReady || native_thermal_info[0]) return;
+    unsigned limit = 1;
+    PE_parse_boot_argn("heat-limit", &limit, sizeof(limit));
     native_thermal_info[2] = (mode & 0xff) | periodMs << 8;
     for (unsigned c = 0; c < THERMAL_CONTROLLERS; ++c) {
-        if (!mapWindow(gTm[c], thermal_tm_base[c])) {native_thermal_info[0] = 0x10 + c; return;}
-        if (!mapWindow(gSrot[c], thermal_srot_base[c])) {native_thermal_info[0] = 0x13 + c; return;}
+        if (!mapWindow(gTm[c], thermal_tm_base[c])) native_thermal_info[0] = 0x10 + c;
+        else if (!mapWindow(gSrot[c], thermal_srot_base[c])) native_thermal_info[0] = 0x13 + c;
+        if (native_thermal_info[0]) {
+            if (limit) heatFailSafe();
+            return;
+        }
         native_thermal_info[3 + c] = rd(gSrot[c], THERMAL_SROT_VERSION);
         gCtrl[c] = rd(gSrot[c], THERMAL_SROT_CTRL);
         native_thermal_info[6 + c] = gCtrl[c];
@@ -258,11 +314,10 @@ extern "C" void sheng_thermal_probe(void) {
     native_thermal_info[0] = 1;
     gReady = true;
     sheng_thermal_sample();
-    unsigned limit = 1;
-    PE_parse_boot_argn("heat-limit", &limit, sizeof(limit));
     if (limit) {
         thread_t thread = nullptr;
         if (kernel_thread_start(heatThread, nullptr, &thread) == KERN_SUCCESS) thread_deallocate(thread);
+        else heatFailSafe();
     }
     if (periodMs) {
         gPeriodMs = periodMs < 10 ? 10 : periodMs;   // a sample is about seventy register reads; faster than this measures the probe
@@ -277,7 +332,8 @@ extern "C" unsigned sheng_thermal_row(unsigned index, char *row, unsigned size) 
     if (!gReady || !row || size < 2) return 0;
     if (index == 0) {
         int32_t now[THERMAL_GROUPS], peak[THERMAL_GROUPS];
-        for (unsigned g = 0; g < THERMAL_GROUPS; ++g) {now[g] = native_thermal_now[g]; peak[g] = native_thermal_peak[g];}
+        if (!sheng_thermal_snapshot(now)) return 0;
+        for (unsigned g = 0; g < THERMAL_GROUPS; ++g) peak[g] = native_thermal_peak[g];
         return thermal_row_groups(row, size, native_thermal_info[1], now, peak);
     }
     if (index == 1) {

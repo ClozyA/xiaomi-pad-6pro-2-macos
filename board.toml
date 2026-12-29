@@ -3,7 +3,7 @@
 ["board"]
 "name" = "liuqin"
 "soc" = "SM8475"
-"description" = "Xiaomi Pad 6 Pro (liuqin, SM8475, 12GB/256GB)"
+"description" = "Xiaomi Pad 6 Pro (liuqin, SM8475, 12GB/512GB)"
 "kit" = "sheng"
 "soc_source" = "sm8475"
 "os_profile" = "macos-27.3-26C5035r"
@@ -13,11 +13,11 @@
 "page_size" = 16384
 
 ["userdata"]
-# Measured on this 12 GB + 256 GB tablet on 2026-12-25 (read-only, sysfs):
-#   logical_block_size = 4096; /dev/block/sda35 (userdata) start = 22,065,152 and size = 471,789,528 512-byte sectors
-#   = 241,556,238,336 bytes, first_lba = 0x2A1600, last_lba = 0x3ADF3FA.
+# TM512 expected geometry from stock GPT and observed partition size:
+#   logical_block_size = 4096; /dev/block/sda35 (userdata) start = 22,065,152 and size = 971,632,600 512-byte sectors
+#   = 497,475,891,200 bytes, first_lba = 0x2A1600, last_lba = 0x76753FA.
 "first_lba" = 2758144
-"last_lba" = 61731834
+"last_lba" = 124212218
 "lba_bytes" = 4096
 
 ["kernel"]
@@ -119,7 +119,7 @@
   "offline-hid-home=1",
   "touch=4",
   "touch-hid=1",
-  "touch-fw=0",
+  "touch-fw=1",
   "buttons=1",
   "backlight=1",
   "cpufreq=4",

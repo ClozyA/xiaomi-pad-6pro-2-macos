@@ -146,9 +146,12 @@ PongPowerStatus PongAdrenoBuildPowerTables(const PongPowerInputs *in,unsigned po
         unsigned commit=j==2 || (ddr[j+1]->aux && ddr[j+1]->bytes==8 && ddr[j]->aux[6]!=ddr[j+1]->aux[6]);
         if (commit) table.bandwidth[4]|=1u<<j;
         table.bandwidth[23+j]=ddr[j]->address;
-        for (unsigned i=0;i<12;i++)
-            if (bcm(ddr[j],PongAdrenoDdrBandwidth[i],widths[j],j==2,commit,
+        for (unsigned i=0;i<12;i++) {
+            /* ACV still commits SH0/MC0 below 6.07 GB/s, without perfmode. */
+            uint32_t kbps=(j==2 && i<6)?0u:PongAdrenoDdrBandwidth[i];
+            if (bcm(ddr[j],kbps,widths[j],j==2,commit,
                 &table.bandwidth[31+8*i+j])) return PongPowerCorrupt;
+        }
     }
     table.gpu_index=PongAdrenoPowerLevelCount-power_level;
     table.bus_index=selected->bus;

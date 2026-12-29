@@ -54,7 +54,11 @@ static inline unsigned heat_limit_top(const uint32_t *freq, unsigned low, unsign
  * each by its own sensors, start 19 held the three at 998 MHz while the one ran at 3187. They share the hotter one's. */
 static inline int32_t heat_limit_by(unsigned i, const int32_t mc[4])
 {
-    return i != 1 && i != 2 ? mc[i] : mc[1] > mc[2] ? mc[1] : mc[2];
+    if (i != 1 && i != 2) return mc[i];
+    if (mc[1] != INT32_MIN && mc[2] != INT32_MIN) return mc[1] > mc[2] ? mc[1] : mc[2];
+    /* One reading can tighten both limits, but only two can release them. */
+    const int32_t remaining = mc[1] == INT32_MIN ? mc[2] : mc[1];
+    return remaining >= HEAT_CPU_MC ? remaining : INT32_MIN;
 }
 
 /* The limits of macOS's Low Power Mode: 0 to 3 as native_heat_limit_pm. The small cores do the work for less, so they keep all they have; the

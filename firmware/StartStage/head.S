@@ -132,7 +132,7 @@ vectors:
 	.balign	16
 	.globl	touch_firmware, touch_firmware_end
 touch_firmware:
-	.incbin	"novatek_nt36532_m81_fw_csot.bin"
+	.incbin	"novatek_nt36532_m81_fw_tm.bin"
 touch_firmware_end:
 
 	.section .data, "aw"

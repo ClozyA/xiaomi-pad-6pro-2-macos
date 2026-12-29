@@ -17,6 +17,7 @@ enum {
     LQ_GPU_KEEP = 16,       /* windows whose highest need a step down looks at, about 260 ms */
     LQ_GPU_DOWN = 4,        /* windows in a row that need less before one step down */
     LQ_GPU_INPUT_MHZ = 710, /* at least this while the user touches, types or moves the pointer */
+    LQ_GPU_WAKE_MHZ = 580,  /* fixed minimum for 50 ms after idle, independent of the previous level */
 };
 
 struct lq_gpu_load {

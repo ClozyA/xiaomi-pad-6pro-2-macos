@@ -79,9 +79,12 @@ SOURCES = {'LiuqinStatus': 'package/LiuqinStatus.cpp', 'ShengBacklight': 'packag
            'ShengWifiInterface': None}
 
 with tempfile.TemporaryDirectory() as folder:
-    source, binary = Path(folder, 'main.c'), Path(folder, 't')
+    windows = os.name == 'nt'
+    compiler = os.environ.get('CC') or ('gcc' if windows else 'cc')
+    sanitizers = [] if windows else ['-fsanitize=address,undefined']
+    source, binary = Path(folder, 'main.c'), Path(folder, 't.exe' if windows else 't')
     source.write_text(MAIN)
-    subprocess.run([os.environ.get('CC') or 'cc', '-std=c11', '-Wall', '-Wextra', '-Werror', '-fsanitize=address,undefined', '-I',
+    subprocess.run([compiler, '-std=c11', '-Wall', '-Wextra', '-Werror', *sanitizers, '-I',
                     str(ROOT / 'package'), str(source), '-o', str(binary)], check=True)
     done = subprocess.run([str(binary)], capture_output=True, text=True)
     if done.returncode:
@@ -105,13 +108,12 @@ for name in re.findall(r'\{ id: "(\w+)"|cancel_value: "(\w+)"', profile):
     if f'"{"".join(name)}"' not in known:
         raise SystemExit(f'FAIL: LiuqinStatus does not know the restart to {name}')
     checks += 1
-# The GPU's load is a number in a line of a text: the expression must find it in the line the driver's format makes.
-name, match = re.search(r'gpu_load: \{ sysctl: "([\w.]+)", match: "(.+?)" \}', profile).groups()
-diag = (ROOT / 'package/BootDiagExport.c').read_text()
-line = re.search(r'"(\[gpu dcvs\][^"]*)\\n"', diag)[1]
-found = re.search(match.replace('\\\\', '\\'), re.sub('%u', lambda _, n=iter(range(11, 99)): str(next(n)), line).replace('%%', '%'))
-if name.split('.')[1] not in diag or not found or found[1] != '14':   # the fourth number of the line
-    raise SystemExit(f'FAIL: gpu_load does not read the busy figure of {line}')
+# An active but idle GPU must report zero without polling the diagnostic dump.
+if not re.search(r'^\s*gpu_load: \{ iokit: "LiuqinStatus", key: "gpu-busy-pct" \},', profile, re.M):
+    raise SystemExit('FAIL: gpu_load must read gpu-busy-pct from LiuqinStatus')
+status = (ROOT / SOURCES['LiuqinStatus']).read_text()
+if not re.search(r'^\s*if \(native_gpu_dcvs\[0\]\) number\("gpu-busy-pct", native_gpu_dcvs\[4\]\);', status, re.M):
+    raise SystemExit('FAIL: LiuqinStatus must publish native_gpu_dcvs[4] while DCVS is active')
 checks += 1
 if not any('ShengWifiInterface' in p.read_text() for p in (ROOT / 'package').glob('*.cpp')):
     raise SystemExit('FAIL: no class ShengWifiInterface')

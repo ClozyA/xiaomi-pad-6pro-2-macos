@@ -98,22 +98,28 @@ static inline void thermal_level_init(struct thermal_level_state *s)
 
 /* A new level from the probe's group temperatures (ThermalProbe.cpp native_thermal_now). sampled: the probe has sampled at least
  * once; samples: its sample count. The caller asks the probe for a sample before each call, so a count that has not moved for
- * THERMAL_LEVEL_STALE_ROUNDS calls in a row means the readings are old, and they are then not used. Returns the level. */
+ * THERMAL_LEVEL_STALE_ROUNDS calls hides stale readings but holds the last level and crossed trips until sampling resumes.
+ * Before the first sample the level is nominal. */
 static inline unsigned thermal_level_step(struct thermal_level_state *s, const int32_t groups[THERMAL_GROUPS], int sampled, uint32_t samples)
 {
     if (s->rounds && samples == s->last_samples) {
         if (s->same_samples < THERMAL_LEVEL_STALE_ROUNDS) s->same_samples++;
     } else s->same_samples = 0;
     s->last_samples = samples;
-    const int usable = sampled && s->same_samples < THERMAL_LEVEL_STALE_ROUNDS;
+    if (sampled && s->same_samples >= THERMAL_LEVEL_STALE_ROUNDS) {
+        for (unsigned i = 0; i < THERMAL_LEVEL_INPUTS; ++i) s->mc[i] = THERMAL_NONE;
+        s->stale++;
+        s->rounds++;
+        return s->level;
+    }
     unsigned level = 0;
     for (unsigned i = 0; i < THERMAL_LEVEL_INPUTS; ++i) {
-        const int32_t mc = usable ? groups[thermal_level_input_group[i]] : THERMAL_NONE;
+        const int32_t mc = sampled ? groups[thermal_level_input_group[i]] : THERMAL_NONE;
         s->mc[i] = mc;
         s->crossed[i] = (uint8_t)thermal_level_input(s->crossed[i], mc, thermal_level_trips_of(i));
         if (s->crossed[i] > level) level = s->crossed[i];
     }
-    if (!usable) s->stale++;
+    if (!sampled) s->stale++;
     if (level != s->level) s->changes++;
     if (level > s->highest) s->highest = (uint8_t)level;
     s->level = (uint8_t)level;

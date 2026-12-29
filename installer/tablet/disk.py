@@ -139,6 +139,12 @@ class Storage:
              'behind the system partitions there is ' + (', '.join(self.tail) or 'nothing') + '; only userdata, or userdata and macos, is supported. '
              'If Ubuntu is installed, give its space back with its own installer first')
         self.userdata, self.macos = self.table.part('userdata'), self.table.part('macos')
+        # Dedicated build. Reject any unrecognised geometry before offering installation.
+        need(self.userdata.first == 2758144 and self.table.last_usable == 124212218,
+             'TM512: 分区布局与 512 GB 机型不一致，已停止。')
+        if self.macos:
+            need(self.macos.first == self.userdata.last + 1 and self.macos.last == self.table.last_usable,
+                 'TM512: macOS 分区边界异常，已停止。')
         if not self.macos:
             need(self.userdata.last == self.table.last_usable, 'userdata does not reach the end of the storage')
 

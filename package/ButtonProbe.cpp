@@ -252,6 +252,8 @@ void buttonsThread(void *, wait_result_t) {
     __atomic_store_n(&native_keyboard_lid_closed, (uint32_t)lidState, __ATOMIC_RELEASE);
     uint64_t pollTicks = 0;
     nanoseconds_to_absolutetime(50000000ull, &pollTicks);   // 50 ms hybrid poll fallback (instant wake on IRQ)
+    uint64_t idlePollTicks = 0;
+    nanoseconds_to_absolutetime(200000000ull, &idlePollTicks);
     uint32_t seen = gEvents, last = 0;
 #if defined(XNU_TARGET_OS_OSX) && XNU_TARGET_OS_OSX
     uint64_t powerHold = 0, powerUntil = 0;   // LiuqinSleep.h lq_power_key_hold
@@ -271,7 +273,7 @@ void buttonsThread(void *, wait_result_t) {
                 __atomic_store_n(&native_keyboard_lid_closed, (uint32_t)lidState, __ATOMIC_RELEASE);
                 if (&liuqin_touch_lid_changed) liuqin_touch_lid_changed();
 #if !defined(XNU_TARGET_OS_OSX) || !XNU_TARGET_OS_OSX
-                const bool blReady = (&native_backlight_stats && native_backlight_stats[0] >= 4);
+                const bool blReady = (&native_backlight_stats && native_backlight_stats[0] >= 3);
                 const bool screenOn = blReady ? (native_backlight_stats[2] > 0) : true;
                 if ((lidState == 1 && screenOn) || (lidState == 0 && !screenOn)) {
                     void (*sink)(void *, uint32_t) = __atomic_load_n(&gSink, __ATOMIC_ACQUIRE);
@@ -313,13 +315,19 @@ void buttonsThread(void *, wait_result_t) {
             void (*sink)(void *, uint32_t) = __atomic_load_n(&gSink, __ATOMIC_ACQUIRE);
             if (sink) {sink(gSinkContext, mask); native_buttons_stats[2] = native_buttons_stats[2] + 1;}
         }
+        const bool screenOff = &native_backlight_stats && native_backlight_stats[0] >= 3 && native_backlight_stats[2] == 0;
+        bool busyPoll = (mask != 0) || (hallOk && lidCand != lidState) || (swallow != 0);
+#if defined(XNU_TARGET_OS_OSX) && XNU_TARGET_OS_OSX
+        busyPoll = busyPoll || (powerUntil != 0) || powerPress.held || (powerPress.due != 0);
+#endif
         if (native_buttons_stats[0] == 3) {
-            assert_wait_deadline((event_t)&gEvents, THREAD_UNINT, mach_absolute_time() + pollTicks);
+            assert_wait_deadline((event_t)&gEvents, THREAD_UNINT,
+                                 mach_absolute_time() + ((screenOff && !busyPoll) ? idlePollTicks : pollTicks));
             if (gEvents != seen) clear_wait(current_thread(), THREAD_AWAKENED);
             else thread_block(THREAD_CONTINUE_NULL);
             seen = gEvents;
         } else {
-            IOSleep(50);
+            IOSleep((screenOff && !busyPoll) ? 200 : 50);
         }
     }
 }

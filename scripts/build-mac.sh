@@ -163,7 +163,7 @@ driver() {
 }
 
 package() {   # data seed, device number, kernel arguments
-  local seed=$1 number=$2 arg args=(--kernel-arg usb=4 --kernel-arg exec-log=1 --kernel-arg build-tag=a) before after
+  local seed=$1 number=$2 arg args=(--kernel-arg build-tag=a) before after
   shift 2
   if [ -d "$PROJ/turnip-metal/work/TurnipMetal.bundle" ]; then
     export LIUQIN_TURNIP_METAL="$PROJ/turnip-metal/work/TurnipMetal.bundle"; args+=(--kernel-arg gpu-turnip=1)
@@ -186,14 +186,14 @@ boot() {
   [ -f "$SEED" ] || die "run the step account first"
   [ ! -e "$OUT/boot-$name.img" ] || die "first-start/boot-$name.img exists already; take another name"
   umask 077; [ -s "$CHIP" ] || openssl rand -hex 6 > "$CHIP"   # the tablet's own number, made once and then kept
-  package "$SEED" "$(tr -d '\n' < "$CHIP")" "$@"
+  package "$SEED" "$(tr -d '\n' < "$CHIP")" usb=4 exec-log=1 "$@"
   mkdir -p "$OUT"; chmod 700 "$OUT"; cp "$WORK/boot/boot.img" "$OUT/boot-$name.img"
   echo "ready: $OUT/boot-$name.img"; echo "sha256: $(shasum -a 256 "$OUT/boot-$name.img" | cut -c1-64)"
 }
 
 pack() {   # with an account of nobody's (admin, admin) and a placeholder for the device number, which the installer replaces
   local version=${1:?a version, such as 0.1.0} P="$PROJ/pack" image="$PROJ/UniXNU/out/ipsw/26C5035r/141-22233-021.dmg"
-  [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || die "three numbers with dots between them: $version"
+  [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z._-]+)?$ ]] || die "expected X.Y.Z or X.Y.Z-suffix: $version"
   [ ! -e "$P/$version" ] || die "pack/$version exists already; take another version"
   [ -f "$image" ] || die "run the step images first"
   [ -f "$WORK/userdata/userdata-root.json" ] || die "run the step system first"

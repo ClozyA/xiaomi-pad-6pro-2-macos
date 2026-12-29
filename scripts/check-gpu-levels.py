@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Host checks of drivers/LiuqinAdreno/GpuLevelPolicy.h: the level the GPU settles at for the loads the tablet has shown."""
 import os
+import shutil
 import subprocess
 import tempfile
 from pathlib import Path
@@ -47,6 +48,49 @@ static struct run play(unsigned start, uint64_t job_us, uint64_t period_us, unsi
     r.busy = busy * 100 / all;
     return r;
 }
+// Screen on, no input or thermal cap. Start rested and apply the loop's wake minimum after the load vote.
+static void check_wake(unsigned floor, unsigned period_us) {
+    struct lq_gpu_load load = {0};
+    unsigned cur = floor, highest = 0, sum = 0, next = 0, last_active = 0, wake_end = 0;
+    bool idle = true;
+    enum {window = 16000, windows = 120};
+    for (unsigned t = window; t <= windows * window; t += window) {
+        // Both periods place each 500 us pulse entirely within one sample.
+        const bool active = next < t;
+        if (active) next += period_us;
+        unsigned want = lq_gpu_level_next(&load, kMHz, kTop, floor, cur, active ? 500000 : 0, window * 1000);
+        if (!active && t - last_active >= 80000) {
+            want = floor;
+            idle = true;
+        }
+        if (active) {
+            last_active = t;
+            check(idle, "each pulse follows idle");
+            idle = false;
+            wake_end = t + 50000;
+        }
+        if (t < wake_end) {
+            const unsigned least = lq_gpu_level_for(kMHz, kTop, LQ_GPU_WAKE_MHZ);
+            if (want < least) want = least;
+        }
+        cur = want;
+        if (cur > highest) highest = cur;
+        sum += kMHz[cur];
+    }
+    check(highest == 7, "light wakes reach 580 MHz and never exceed it");
+    check(sum / windows < 600, "light wakes keep the mean below 600 MHz");
+    printf("floor %u, period %u us: peak %u MHz, mean %u MHz\n", floor, period_us, kMHz[highest], sum / windows);
+
+    // Keep the history, rest for 96 ms, then saturate three consecutive windows.
+    for (unsigned i = 0; i < 6; ++i)
+        cur = lq_gpu_level_next(&load, kMHz, kTop, floor, cur, 0, window * 1000);
+    cur = floor;
+    for (unsigned i = 0; i < LQ_GPU_SPAN; ++i) {
+        cur = lq_gpu_level_next(&load, kMHz, kTop, floor, cur, window * 1000, window * 1000);
+        if (cur < 7) cur = 7;
+    }
+    check(cur == kTop, "heavy work after idle reaches 900 MHz within the wake window");
+}
 int main(void) {
     for (uint64_t window = 16000; window <= 18000; window += 500) {
         // The desktop of 2026-12-26: 43 frames a second of 8.1 ms at 900 MHz (35 % busy there).
@@ -72,14 +116,24 @@ int main(void) {
         check(r.mean >= 860, "a game that needs the clock gets it");
     }
     check(lq_gpu_level_for(kMHz, kTop, LQ_GPU_INPUT_MHZ) == 9, "input asks for 710 MHz");
+    check(lq_gpu_level_for(kMHz, kTop, LQ_GPU_WAKE_MHZ) == 7, "wake asks for 580 MHz");
+    check_wake(kFloor, 96000);
+    check_wake(kFloor, 100000);
+    check_wake(1, 96000);
+    check_wake(1, 100000);
     printf("PASS: %u GPU level checks\n", checks);
     return 0;
 }
 """
 
 with tempfile.TemporaryDirectory(prefix='liuqin-gpu-levels-') as directory:
-    source, binary = Path(directory, 'main.c'), Path(directory, 'main')
+    source, binary = Path(directory, 'main.c'), Path(directory, 'main.exe' if os.name == 'nt' else 'main')
     source.write_text(MAIN)
-    subprocess.run([os.environ.get('CC', 'cc'), '-std=c11', '-Wall', '-Wextra', '-Werror', '-O1', '-fsanitize=address,undefined',
-                    '-I', str(ROOT / 'drivers/LiuqinAdreno'), str(source), '-o', str(binary)], check=True)
-    subprocess.run([str(binary)], check=True, env={**os.environ, 'ASAN_OPTIONS': 'detect_leaks=0'})
+    cc = os.environ.get('CC', 'gcc' if os.name == 'nt' else 'cc')
+    flags = [] if os.name == 'nt' else ['-fsanitize=address,undefined']
+    env = os.environ.copy()
+    if os.name == 'nt' and (compiler := shutil.which(cc)):
+        env['PATH'] = str(Path(compiler).parent) + os.pathsep + env['PATH']
+    subprocess.run([cc, '-std=c11', '-Wall', '-Wextra', '-Werror', '-O1', *flags,
+                    '-I', str(ROOT / 'drivers/LiuqinAdreno'), str(source), '-o', str(binary)], check=True, env=env)
+    subprocess.run([str(binary)], check=True, env={**env, 'ASAN_OPTIONS': 'detect_leaks=0'})

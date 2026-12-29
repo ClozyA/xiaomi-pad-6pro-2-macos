@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Host checks of package/HeatLimit.h: what the limit does to a processor that heats up as the tablet's did on 2026-12-26."""
 import os
+import shutil
 import subprocess
 import tempfile
 from pathlib import Path
@@ -12,6 +13,7 @@ MAIN = r"""
 #include <stdio.h>
 #include <stdlib.h>
 #include "HeatLimit.h"
+#include "ThermalProbe.h"
 static unsigned checks;
 static void check(bool ok, const char *what) {++checks; if (!ok) {fprintf(stderr, "FAIL: %s\n", what); exit(1);}}
 // Cores 4 to 6 as a list of their size; the GPU's levels by number, the first unused (PongAdrenoPowerLevels).
@@ -98,6 +100,42 @@ int main(void) {
     check(heat_limit_by(0, mc) == 70000 && heat_limit_by(3, mc) == 60000, "their own");
     check(heat_limit_by(1, mc) == 89000 && heat_limit_by(2, mc) == 89000, "the neighbour's");
     check(heat_limit_by(1, other) == 88000 && heat_limit_by(2, other) == 88000, "the one that has a reading");
+    for (unsigned hot = 1; hot <= 2; ++hot) {
+        for (unsigned part = 1; part <= 2; ++part) {
+            int32_t pair[4] = {70000, 70000, 70000, 60000};
+            pair[hot] = 96000;
+            s = (struct heat_limit){HEAT_FULL, 0};
+            for (unsigned i = 0; i < 4; ++i) heat_limit_next(&s, HEAT_CPU_MC, heat_limit_by(part, pair));
+            check(s.pm == 400, "96 C throttles both clusters");
+            pair[hot] = INT32_MIN;
+            for (unsigned i = 0; i < 100; ++i) {
+                heat_limit_next(&s, HEAT_CPU_MC, heat_limit_by(part, pair));
+                check(s.pm == 400 && s.cool == 0, "one cool reading cannot release either cluster");
+            }
+            pair[hot] = 70000;
+            for (unsigned i = 0; i < 48; ++i) heat_limit_next(&s, HEAT_CPU_MC, heat_limit_by(part, pair));
+            check(s.pm == 1000, "both cool again for 12 s");
+
+            pair[hot] = INT32_MIN;
+            pair[3 - hot] = INT32_MIN;
+            check(heat_limit_by(part, pair) == INT32_MIN, "both missing");
+            pair[3 - hot] = 84999;
+            check(heat_limit_by(part, pair) == INT32_MIN, "one reading below threshold");
+            pair[3 - hot] = 85000;
+            check(heat_limit_by(part, pair) == 85000, "one reading at threshold");
+            pair[3 - hot] = 88000;
+            heat_limit_next(&s, HEAT_CPU_MC, heat_limit_by(part, pair));
+            check(s.pm == 950, "one hot reading throttles both");
+            pair[3 - hot] = 105000;
+            heat_limit_next(&s, HEAT_CPU_MC, heat_limit_by(part, pair));
+            check(s.pm == 0, "one alarm protects both");
+        }
+    }
+    const uint32_t zeros[] = {0, 0, 0}, validZero[] = {THERMAL_STATUS_VALID | 0}, stable[] = {0x190, 0x190};
+    int32_t picked = THERMAL_NONE;
+    check(!thermal_pick(zeros, 3, &picked), "zero bus words are not readings");
+    check(thermal_pick(validZero, 1, &picked) && picked == 0, "valid zero degrees");
+    check(thermal_pick(stable, 2, &picked) && picked == 40000, "matching nonzero words without VALID");
     printf("PASS heat limit: %u checks\n", checks);
     return 0;
 }
@@ -106,16 +144,20 @@ int main(void) {
 
 def main():
     with tempfile.TemporaryDirectory() as work:
-        source = Path(work, 'main.c')
-        source.write_text(MAIN)
-        for compiler, language in (('cc', ['-std=c11']), ('c++', ['-std=c++17', '-x', 'c++', '-Wno-missing-field-initializers'])):
-            if compiler == 'c++':
-                # The kernel's side is C++: the header has to compile there too.
-                source = Path(work, 'main.cpp')
-                source.write_text('#include "HeatLimit.h"\nint main() {heat_limit s = {HEAT_FULL, 0}; heat_limit_next(&s, 1, 0);}\n')
-            subprocess.run([os.environ.get('CC' if compiler == 'cc' else 'CXX', compiler), *language, '-Wall', '-Wextra', '-Werror',
-                            '-I', str(ROOT / 'package'), str(source), '-lm', '-o', str(Path(work, compiler))], check=True)
-            subprocess.run([str(Path(work, compiler))], check=True)
+        windows = os.name == 'nt'
+        for key, default, suffix, standard in (('CC', 'gcc' if windows else 'cc', 'c', 'c11'),
+                                               ('CXX', 'g++' if windows else 'c++', 'cpp', 'c++17')):
+            compiler = os.environ.get(key, default)
+            env = os.environ.copy()
+            if windows:
+                compiler = shutil.which(compiler) or compiler
+                env['PATH'] = str(Path(compiler).parent) + os.pathsep + env['PATH']
+            source = Path(work, 'main.' + suffix)
+            source.write_text(MAIN)
+            exe = Path(work, suffix + ('.exe' if windows else ''))
+            subprocess.run([compiler, '-std=' + standard, '-Wall', '-Wextra', '-Werror',
+                            '-I', str(ROOT / 'package'), str(source), '-lm', '-o', str(exe)], check=True, env=env)
+            subprocess.run([str(exe)], check=True, env=env)
 
 
 if __name__ == '__main__':

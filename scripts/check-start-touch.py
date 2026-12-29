@@ -8,7 +8,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 MENU = ROOT / 'firmware/StartStage'
-FIRMWARE = ROOT / 'firmware/novatek/novatek_nt36532_m81_fw_csot.bin'
+FIRMWARE = ROOT / 'firmware/novatek/novatek_nt36532_m81_fw_tm.bin'
 
 TEST = r"""
 #include <assert.h>

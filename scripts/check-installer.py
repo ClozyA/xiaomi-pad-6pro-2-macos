@@ -55,7 +55,7 @@ def protective(sectors):
     return bytes(446) + struct.pack('<B3sB3sII', 0, b'\0\2\0', 0xee, b'\xff\xff\xff', 1, min(sectors - 1, 0xffffffff)) + bytes(48) + b'\x55\xaa'
 
 
-def factory(path, sectors=61731840, first=2758144):
+def factory(path, sectors=124212224, first=2758144):
     """A tablet's storage as it leaves the factory: the names in their order, sizes that add up, userdata to the end."""
     names, entries, at = [*disk.BEFORE, 'userdata'], bytearray(64 * 128), 6
     for index, name in enumerate(names):
@@ -79,12 +79,15 @@ def factory(path, sectors=61731840, first=2758144):
 
 def partitions(folder):
     path = folder / 'disk.img'
-    for sectors in (31000000, 61731840, 124000000):   # 128, 256 and 512 GB
+    for sectors in (31000000, 61731840, 124000000, 124212224):
         factory(path, sectors)
+        if sectors != 124212224:
+            refused(lambda: disk.Storage(path), "TM512 accepted a different layout")
+            continue
         storage = disk.Storage(path)
         before = storage.table.entries
         others = before[:34 * 128]
-        for android in (16, 57, 80):
+        for android in (16, 64, 128, 256):
             storage.apply(storage.shared(android))
             expect(storage.tail == ['userdata', 'macos'] and storage.table.entries[:34 * 128] == others, 'a partition in front of userdata changed')
             expect(android * GIB <= storage.userdata.bytes <= android * GIB + 4 * MIB and storage.macos.first % 1024 == 0 and
@@ -97,7 +100,7 @@ def partitions(folder):
     for name, change in (('entry', (2 * BLOCK + 5000, 1)), ('header', (BLOCK + 60, 1)), ('backup', ((sectors - 1) * BLOCK + 60, 1))):
         factory(path)
         with open(path, 'r+b') as image:
-            at = change[0] if name != 'backup' else (61731840 - 1) * BLOCK + 60
+            at = change[0] if name != 'backup' else (124212224 - 1) * BLOCK + 60
             image.seek(at)
             old = image.read(1)[0]
             image.seek(at)
@@ -115,7 +118,7 @@ def partitions(folder):
     expect(disk.mark_successful(path, 'misc') and not disk.mark_successful(path, 'misc'), 'the slot mark')
     after = disk.Table(path).entries
     expect([i for i in range(len(before)) if before[i] != after[i]] == [10 * 128 + 54] and after[10 * 128 + 54] == 0x40, 'the slot mark changed something else')
-    print('PASS: partitions shared and given back on 128, 256 and 512 GB; damaged and foreign tables refused')
+    print('PASS: partitions shared and given back on TM512; damaged and foreign tables refused')
 
 
 def archive_of(plain, key, segment, per, kind=b'e'):

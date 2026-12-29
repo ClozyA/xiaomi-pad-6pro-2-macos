@@ -77,8 +77,12 @@ volatile int gKeyboardAttached = -1;
 IOInterruptEventSource *volatile gKeyboardInbox;
 volatile int gAsleep;    // the system sleeps or is about to (sheng_battery_sleep)
 volatile int gPermitted; // the firmware may charge fast, may still believe so, or has not been told to end it
-volatile int gFastCharge;   // kern.fastcharge: 0 off, 1 on, 2 only from Xiaomi's chargers, 3 any by PPS alone
-int allowedChargers(int mode) {return mode == 1 ? ChargeAnyPps : mode == 3 ? ChargePpsUntried : ChargeXiaomiOnly;}
+volatile int gFastCharge;   // kern.fastcharge: 0 off, 1 on, 2 only from Xiaomi's chargers, 3 any by PPS alone; 11 to 13 the same, but the
+                            // battery counts as 10 degrees warmer: to see on the tablet that heat ends a fast charge
+enum {WarmerMode = 10, WarmerHundredths = 1000};
+bool chargeModeValid(int mode) {return (mode >= 0 && mode <= 3) || (mode > WarmerMode && mode <= WarmerMode + 3);}
+int chargers(int mode) {return mode % WarmerMode;}
+int allowedChargers(int mode) {mode = chargers(mode); return mode == 1 ? ChargeAnyPps : mode == 3 ? ChargePpsUntried : ChargeXiaomiOnly;}
 volatile int gWatched;   // someone looks at the power figures (sheng_battery_watch)
 constexpr uint32_t kRequestMs = 2000, kRefreshMs = 60000, kSlowEvery = 10, kRing = 16, kMessage = 560;
 constexpr uint64_t kWatchMs = 3000, kFastRefreshMs = 10000;
@@ -493,7 +497,7 @@ class ShengBattery : public IOPMPowerSource {
         if (result == BmCycleDone) {
             publish();
             if ((bm.valid >> BmTemperature) & 1 && bm.value[BmTemperature] >= -4000 && bm.value[BmTemperature] <= 9000)
-                sheng_charge_auth_battery(&auth, bm.value[BmTemperature], chargeNowMs());
+                sheng_charge_auth_battery(&auth, bm.value[BmTemperature] + (chargeMode > WarmerMode ? WarmerHundredths : 0), chargeNowMs());
             if ((bm.valid >> BmPdVerified) & 1) sheng_charge_auth_readback(&auth, bm.value[BmPdVerified]);
             if (!observeCable() && (bm.valid >> BmUsbOnline) & 1) sheng_charge_auth_observe(&auth, bm.value[BmUsbOnline], chargeNowMs());
         }
@@ -546,11 +550,14 @@ class ShengBattery : public IOPMPowerSource {
         }
         const int mode = __atomic_load_n(&gFastCharge, __ATOMIC_ACQUIRE);
         if (mode != self->chargeMode) {
+            const int which = chargers(mode);
+            const bool same = which == chargers(self->chargeMode);
             self->chargeMode = mode;
             if (self->wasUp) {
-                IOLog("liuqin battery: fast charging switched %s\n", mode == 0 ? "off" : mode == 1 ? "on" : mode == 2 ? "on for Xiaomi's chargers" : "on by PPS alone");
-                sheng_charge_auth_switch(&self->auth, &kChargeCrypto, mode != 0, allowedChargers(mode), chargeNowMs());
-                sheng_battmgr_refresh(&self->bm, 1);   // its end looks for a supply
+                IOLog("liuqin battery: fast charging switched %s%s\n", which == 0 ? "off" : which == 1 ? "on" : which == 2 ? "on for Xiaomi's chargers" : "on by PPS alone",
+                      mode > WarmerMode ? ", the battery counted 10 degrees warmer" : "");
+                if (!same) sheng_charge_auth_switch(&self->auth, &kChargeCrypto, mode != 0, allowedChargers(mode), chargeNowMs());
+                sheng_battmgr_refresh(&self->bm, 1);   // its end looks for a supply and at the temperature
                 self->handle(BmAnswer);
             } else sheng_charge_auth_init(&self->auth, mode ? &kChargeCrypto : nullptr, allowedChargers(mode));
         }
@@ -629,7 +636,7 @@ public:
         // value; the switch itself holds until the next restart.
         uint32_t authentication = 0;
         PE_parse_boot_argn("charge-auth", &authentication, sizeof authentication);
-        chargeMode = authentication <= 3 ? (int)authentication : 0;
+        chargeMode = chargeModeValid((int)authentication) ? (int)authentication : 0;
         __atomic_store_n(&gFastCharge, chargeMode, __ATOMIC_RELEASE);
         sheng_charge_auth_init(&auth, chargeMode ? &kChargeCrypto : nullptr, allowedChargers(chargeMode));
         uint32_t ma = 0;
@@ -676,7 +683,7 @@ extern "C" void sheng_battery_watch(void) {
 // kern.fastcharge (BootDiagExport.c): the switch as it stands, or with set a new one, which the work loop takes over. -1 no such value.
 extern "C" int sheng_battery_fast_charge(int set, int value) {
     if (!set) return __atomic_load_n(&gFastCharge, __ATOMIC_ACQUIRE);
-    if (value < 0 || value > 3) return -1;
+    if (!chargeModeValid(value)) return -1;
     __atomic_store_n(&gFastCharge, value, __ATOMIC_RELEASE);
     if (IOInterruptEventSource *inbox = __atomic_load_n(&gKeyboardInbox, __ATOMIC_ACQUIRE)) inbox->interruptOccurred(nullptr, nullptr, 0);
     return value;

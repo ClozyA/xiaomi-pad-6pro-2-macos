@@ -15,12 +15,14 @@ import os
 import re
 import select
 import shutil
+import struct
 import subprocess
 import sys
 import threading
 import time
 import traceback
 import urllib.error
+from contextlib import closing, contextmanager, nullcontext
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -43,6 +45,15 @@ LEAST_MACOS = 24          # GiB for the user's data
 WIPE = 16 << 20
 INITRD = Path('/sys/firmware/initrd')
 KEEP_ON = '请接上充电器，不要关机。断网会自动重试；万一中途关机，再打开安装程序就从断开的地方接着装。'
+RECOVERY = '无法确认旧数据归属。请重试。如需清空数据，请选择“重新安装 macOS”并明确确认清空。'
+
+
+@contextmanager
+def checking_data():
+    try:
+        yield
+    except (Refused, subprocess.SubprocessError, OSError, ValueError, struct.error) as error:
+        raise Refused(f'{RECOVERY} {error}') from error
 
 
 class Back(Exception):
@@ -466,28 +477,51 @@ class Installer:
         self.do_install(answer['value'])
 
     def go_on(self):
+        with checking_data():
+            need(self.tablet.storage.macos, 'missing macOS partition')
+            with closing(system.System(self.tablet.macos_device, self.pack.system)) as target:
+                state = target._state()
+                mode = state.get('mode')
+                if mode == 'update':
+                    self.own_data(target)
+                elif mode == 'install':
+                    self.check_install(target, state)
+                else:
+                    raise Refused('missing or unknown recovery mode')
         self.ready()
         self.network()
-        if self.own_data():      # an update that stopped: the user's files are still there
+        if mode == 'update':
             self.do_update()
         else:
             self.do_install(None)
 
-    def own_data(self):
-        """The seed and the number of the macOS in the boot partition, if the data on the storage are that macOS's."""
-        if not self.tablet.present.macos or not self.tablet.storage.macos:
-            return None
-        try:
-            blob, number = self.tablet.present.volume()
-            target = system.System(self.tablet.macos_device, self.pack.system)
-        except (Refused, subprocess.SubprocessError) as error:
-            print('no data to keep:', error, flush=True)
-            return None
-        try:
-            size, pages = seed.pages_of(blob)
-            return (blob, number) if target.has_store(size, seed.identity(size, pages)) else None
-        finally:
-            target.close()
+    def own_data(self, target):
+        """Require a readable boot seed and its matching store on the actual update target."""
+        need(self.tablet.present.macos and self.tablet.storage.macos, 'missing macOS boot image or partition')
+        blob, number = self.boot_volume()
+        size, pages = seed.pages_of(blob)
+        need(target.has_store(size, seed.identity(size, pages)), 'the data store does not match the boot image')
+        return blob, number
+
+    def boot_volume(self):
+        volume = self.tablet.present.volume()
+        need(volume and len(volume) == 2 and volume[0] and volume[1] is not None, 'missing data seed or device number')
+        return volume
+
+    def erase_record(self, target, size, identity):
+        """Bind explicit consent to the boot image and the store header we are about to replace."""
+        image = self.present_image()
+        need(image, 'missing boot image')
+        return dict(boot=hashlib.sha256(image).hexdigest(), macos=bool(self.tablet.present.macos), partition=target.bytes,
+                    size=size, identity=identity, header=target.store_header(size).hex())
+
+    def check_install(self, target, state):
+        erase = state.get('erase')
+        need(state.get('mode') == 'install' and isinstance(erase, dict), 'missing erase confirmation')
+        seed_data = seed.for_size(self.pack.seeds, system.largest_seed(target.bytes, self.pack.system['image_bytes']))
+        need(erase == self.erase_record(target, *seed_data[1:]), 'boot image or data store changed since confirmation')
+        number = self.boot_volume()[1] if self.tablet.present.macos else self.number()
+        return seed_data, number
 
     def put_system(self, target, work):
         """Apple's system on the partition, read back. What is there already is only read."""
@@ -512,9 +546,9 @@ class Installer:
         tablet, pack = self.tablet, self.pack
         steps = ['划分存储', '从苹果下载并写入系统', '核对写入的内容', '制作这台平板的启动部分', '写入启动分区']
         work = Work(self.ui, '正在安装 macOS', steps, [1, 70, 12, 14, 3], 1, self.stop)
-        number = self.number()
         work.next()
         if android is not None:
+            number = self.number()
             writable(tablet.disk, True)
             tablet.changed.add('storage')
             tablet.storage.apply(tablet.storage.shared(android))
@@ -522,19 +556,24 @@ class Installer:
             device = tablet.macos_device
             wipe(tablet.nodes['userdata'][0])
             wipe(tablet.nodes['metadata'][0])
-        device = tablet.macos_device
-        writable(device, True)
+        else:
+            device = tablet.macos_device
         work.next()
-        target = system.System(device, pack.system, lambda name, done, total: work.report(done, total, unit='bytes'))
-        try:
+        writable(device, True)
+        with checking_data() if android is None else nullcontext():
+            target = system.System(device, pack.system, lambda name, done, total: work.report(done, total, unit='bytes'))
+        with closing(target):
+            if android is not None:
+                blob, size, identity = seed.for_size(pack.seeds, system.largest_seed(target.bytes, pack.system['image_bytes']))
+                target._keep(mode='install', erase=self.erase_record(target, size, identity))
+            else:
+                with checking_data():
+                    (blob, size, identity), number = self.check_install(target, target._state())
             self.put_system(target, work)
             work.next()
-            blob, size, identity = seed.for_size(pack.seeds, system.largest_seed(target.bytes, pack.system['image_bytes']))
             target.new_store(size, identity)
             image = self.boot_image(blob, number, work)
             target.finish(pack.manifest())
-        finally:
-            target.close()
         self.write_boot(image, work)
         self.message('装好了', '点下面的按钮重新启动。开机会先出现选择页：不碰它，几秒后自动进 macOS；按音量键可以改选安卓。\n\n'
                      '第一次进 macOS 要多等一两分钟。账户是 admin，密码也是 admin，进去以后请马上改掉。', '重新启动')
@@ -573,18 +612,20 @@ class Installer:
         tablet, pack = self.tablet, self.pack
         work = Work(self.ui, '正在更新 macOS', ['从苹果下载并写入系统', '核对写入的内容', '制作这台平板的启动部分', '写入启动分区'], [70, 12, 15, 3], 0, self.stop)
         work.next()
-        own = self.own_data()
-        need(own, "the user's data on the storage do not belong to the macOS in the boot partition")
         device = tablet.macos_device
         writable(device, True)
-        target = system.System(device, pack.system, lambda name, done, total: work.report(done, total, unit='bytes'))
-        try:
+        with checking_data():
+            target = system.System(device, pack.system, lambda name, done, total: work.report(done, total, unit='bytes'))
+        with closing(target):
+            with checking_data():
+                own = self.own_data(target)
+                state = target._state()
+            if state.get('mode') != 'update':
+                target._keep(mode='update')
             self.put_system(target, work)
             work.next()
             image = self.boot_image(*own, work)
             target.finish(pack.manifest())
-        finally:
-            target.close()
         self.write_boot(image, work)
         self.message('更新好了', '你的文件、软件和设置都还在。点下面的按钮重新启动。', '重新启动')
         restart()

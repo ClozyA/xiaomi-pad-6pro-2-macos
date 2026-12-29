@@ -1,0 +1,253 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: BSD-2-Clause-Patent
+"""Host-only recovery tests. All partition I/O goes to a disposable file."""
+import hashlib
+import io
+import os
+import subprocess
+import sys
+import tempfile
+import unittest
+from contextlib import closing
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
+
+if os.name == 'nt':
+    sys.modules['fcntl'] = SimpleNamespace(ioctl=lambda *args: None)
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'installer/tablet'))
+import setup
+from setup import Refused, seed, system
+
+B = system.BLOCK
+SIZE = 2 * B
+BLOB = seed.pack(SIZE, {})
+IDENTITY = seed.identity(SIZE, {})
+MANIFEST = b'M' * B
+PLAIN = b'A' * B + b'B' * B
+TABLE = b''.join(hashlib.sha256(PLAIN[i:i + B]).digest() for i in (0, B))
+WINDOW = dict(name='OS', offset=system.MIB, size=len(PLAIN),
+              table=dict(offset=2 * system.MIB, size=len(TABLE), sha256=hashlib.sha256(TABLE).hexdigest()),
+              source=dict(kind='archive', start=0, size=len(PLAIN)))
+PACK = dict(image_bytes=3 * system.MIB, manifest_sha256=hashlib.sha256(MANIFEST).hexdigest(), windows=[WINDOW])
+
+
+class Archive:
+    """Two clusters with a power cut after the first persisted checkpoint."""
+    size = len(PLAIN)
+    done = 0
+    interrupt = False
+
+    def __init__(self, stream, size):
+        self.stream = stream
+
+    def go_on(self, state, stream):
+        self.done, self.stream = state['at'], stream
+
+    def clusters(self, put):
+        while self.done < self.size:
+            put(self.done, self.stream.read(B))
+            self.done += B
+            self.state = dict(at=self.done)
+            yield
+            if self.interrupt:
+                raise InterruptedError
+
+
+def stream(start, size, progress):
+    data = io.BytesIO(PLAIN[start:start + size])
+    data.at = 0
+    return data
+
+
+class FileSystem(system.System):
+    def __init__(self, device, pack, report=None):
+        super().__init__(device, pack, report, stream=stream, archive=Archive)
+
+
+class Recovery(unittest.TestCase):
+    def setUp(self):
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        if os.name == 'nt':
+            # One small window, one reader. Windows file descriptors lack positional I/O.
+            open_fd = os.open
+
+            def binary_open(path, flags, *args, **kwargs):
+                return open_fd(path, flags | os.O_BINARY, *args, **kwargs)
+
+            def pread(fd, count, at):
+                os.lseek(fd, at, os.SEEK_SET)
+                return os.read(fd, count)
+
+            def pwrite(fd, data, at):
+                os.lseek(fd, at, os.SEEK_SET)
+                return os.write(fd, data)
+
+            self.enterContext(patch.object(os, 'open', binary_open))
+            self.enterContext(patch.object(os, 'pread', pread, create=True))
+            self.enterContext(patch.object(os, 'pwrite', pwrite, create=True))
+        self.enterContext(patch.object(system, 'RESERVE', system.MIB))
+        self.path = folder / 'macos'
+        with self.path.open('wb') as file:
+            file.truncate(9 * system.MIB)
+        self.start = self.path.stat().st_size - system.RESERVE - 4 * B
+        self.boot = folder / 'boot'
+        self.boot.write_bytes(b'original boot')
+        self.present = SimpleNamespace(macos=b'old', volume=Mock(return_value=(BLOB, 42)))
+        self.tablet = SimpleNamespace(present=self.present, storage=Mock(macos=True, room=463),
+                                      macos_device=self.path, mounted_macos=lambda: False, macos_in_userdata=lambda: False,
+                                      nodes=dict(boot_a=(self.boot, None), userdata=('userdata',), metadata=('metadata',)),
+                                      slot='boot_a', changed=set(), words={}, disk='disk', open_storage=Mock())
+        pack = SimpleNamespace(system=PACK, manifest=lambda: MANIFEST, seeds=folder)
+        self.i = setup.Installer(Mock(), self.tablet, pack)
+        self.i.ui.ask.return_value = dict(value=128)
+        self.i.ready = self.i.network = self.i.message = Mock()
+        self.i.boot_image = Mock(return_value=b'new boot')
+        self.i.write_boot = Mock()
+        self.i.do_install = Mock(wraps=self.i.do_install)
+        self.i.do_update = Mock(wraps=self.i.do_update)
+        for name in ('Work', 'restart', 'writable', 'wipe'):
+            self.enterContext(patch.object(setup, name))
+        self.enterContext(patch.object(seed, 'for_size', return_value=(BLOB, SIZE, IDENTITY)))
+        self.enterContext(patch.object(system, 'System', FileSystem))
+        with self.open() as target:
+            target.new_store(SIZE, IDENTITY)
+            system.write_all(target.fd, b'\x01' + bytes(B - 1) + b'U' * B, self.start + B)
+        self.new_store = self.enterContext(patch.object(system.System, 'new_store', autospec=True,
+                                                        side_effect=system.System.new_store))
+
+    def open(self):
+        return closing(system.System(self.path, PACK))
+
+    def store(self):
+        with self.open() as target:
+            return system.read_all(target.fd, 4 * B, self.start)
+
+    def record(self, **state):
+        with self.open() as target:
+            target._keep(**state)
+
+    def refuse(self, action=None):
+        before = self.path.read_bytes()
+        with self.assertRaisesRegex(Refused, '无法确认旧数据归属.*重新安装 macOS'):
+            (action or self.i.go_on)()
+        self.assertEqual(before, self.path.read_bytes())
+        for call in (self.new_store, setup.wipe, self.i.do_install, self.i.write_boot):
+            call.assert_not_called()
+
+    def test_fresh_install_preserves_system_open_error(self):
+        error = Refused('the partition for macOS is too small')
+        with patch.object(system, 'System', side_effect=error), self.assertRaises(Refused) as caught:
+            self.i.do_install(128)
+        self.assertIs(caught.exception, error)
+
+    def interrupt_install(self):
+        with patch.object(self.i, 'put_system', side_effect=InterruptedError), self.assertRaises(InterruptedError):
+            self.i.install()
+        self.i.do_install.assert_called_once_with(128)
+        self.i.do_install.reset_mock()
+        setup.wipe.reset_mock()
+        with self.open() as target:
+            self.assertEqual(target._state()['mode'], 'install')
+        self.assertEqual(self.i.unfinished(), 0)
+
+    def test_first_install(self):
+        self.present.macos = None
+        with self.open() as target:
+            system.write_all(target.fd, bytes(4 * B), self.start)
+        self.interrupt_install()
+        self.i.go_on()
+        self.i.do_install.assert_called_once_with(None)
+        self.new_store.assert_called_once()
+        setup.wipe.assert_not_called()
+
+    def test_confirmed_reinstall(self):
+        self.interrupt_install()
+        self.i.go_on()
+        self.i.do_install.assert_called_once_with(None)
+        self.new_store.assert_called_once()
+        setup.wipe.assert_not_called()
+
+    def test_changed_boot_or_store(self):
+        self.interrupt_install()
+        self.present.volume.side_effect = OSError
+        self.refuse()
+        self.present.volume.side_effect = None
+        self.boot.write_bytes(b'other boot')
+        self.refuse()
+        self.boot.write_bytes(b'original boot')
+        with self.open() as target:
+            system.write_all(target.fd, b'X', self.start + 24)
+        self.refuse()
+
+    def test_update(self):
+        before = self.store()
+        with patch.object(Archive, 'interrupt', True), self.assertRaises(InterruptedError):
+            self.i.do_update()
+        self.i.do_update.reset_mock()
+        self.assertEqual(self.i.unfinished(), 0.5)
+        with self.open() as target:
+            self.assertEqual(target._state()['mode'], 'update')
+        self.i.go_on()
+        self.i.do_update.assert_called_once_with()
+        self.i.do_install.assert_not_called()
+        self.i.write_boot.assert_called_once()
+        self.new_store.assert_not_called()
+        setup.wipe.assert_not_called()
+        self.assertEqual(self.store(), before)
+        with self.open() as target:
+            self.assertTrue(target.has_store(SIZE, IDENTITY))
+            self.assertEqual(target._state(), {})
+            self.assertTrue(target.is_there())
+
+    def test_missing_or_unknown_intent(self):
+        self.refuse()
+        for state in (dict(windows=[]), dict(mode='unknown'), dict(mode='install'), dict(mode='install', erase=True)):
+            self.record(**state)
+            self.refuse()
+        self.present.macos = None
+        with self.open() as target:
+            system.write_all(target.fd, bytes(4 * B), self.start)
+        self.record(windows=[])
+        self.refuse()
+        self.record(mode='update')
+        self.refuse()
+
+    def test_read_errors(self):
+        self.record(mode='update')
+        for error in (Refused, subprocess.SubprocessError, OSError):
+            self.present.volume.side_effect = error
+            self.refuse()
+            self.refuse(self.i.do_update)
+            self.present.volume.side_effect = None
+            with patch.object(system, 'System', side_effect=error):
+                self.refuse()
+        with patch.object(system.System, '_state', side_effect=OSError):
+            self.refuse()
+
+    def test_wrong_identity(self):
+        self.record(mode='update')
+        self.present.volume.return_value = seed.pack(SIZE, {0: b'X' * B}), 42
+        self.refuse()
+        self.refuse(self.i.do_update)
+        self.present.volume.return_value = b'', 42
+        self.refuse()
+        self.tablet.storage.macos = None
+        self.refuse()
+
+    def test_archive_and_window_checkpoints(self):
+        self.interrupt_install()
+        with self.open() as target:
+            intent = target._state()
+            with patch.object(Archive, 'interrupt', True), self.assertRaises(InterruptedError):
+                target.write()
+            self.assertEqual(target._state(), dict(intent, windows=[], window=dict(name='OS', at=B)))
+        with self.open() as target:
+            target.write()
+            self.assertEqual(target._state(), dict(intent, windows=['OS']))
+            target.check()
+
+
+if __name__ == '__main__':
+    unittest.main(verbosity=2)

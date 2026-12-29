@@ -43,9 +43,13 @@ class System:
     def __init__(self, device, pack, report=None, stream=None, archive=apple.Archive):
         self.pack, self.report = pack, report or (lambda name, done, total: None)
         self.fd = os.open(device, os.O_RDWR)
-        self.bytes = os.lseek(self.fd, 0, os.SEEK_END)
+        try:
+            self.bytes = os.lseek(self.fd, 0, os.SEEK_END)
+            need(self.bytes >= pack['image_bytes'] + GUARD * BLOCK + RESERVE, 'the partition for macOS is too small')
+        except Exception:
+            os.close(self.fd)
+            raise
         self.stream, self.archive = stream or self._remote, archive
-        need(self.bytes >= pack['image_bytes'] + GUARD * BLOCK + RESERVE, 'the partition for macOS is too small')
 
     def close(self):
         os.close(self.fd)
@@ -67,11 +71,15 @@ class System:
         size, crc = struct.unpack_from('<II', raw)
         if size > BLOCK - 8 or zlib.crc32(raw[8:8 + size]) != crc or not size:
             return {}
-        state = json.loads(raw[8:8 + size])
-        return state if state.get('system') == self.pack['manifest_sha256'] else {}
+        try:
+            state = json.loads(raw[8:8 + size])
+        except ValueError:
+            return {}
+        return state if isinstance(state, dict) and state.get('system') == self.pack['manifest_sha256'] else {}
 
     def _keep(self, **state):
         raw = json.dumps(dict(state, system=self.pack['manifest_sha256'])).encode()
+        need(len(raw) <= BLOCK - 8, 'the recovery record is too large')
         os.fsync(self.fd)
         write_all(self.fd, (struct.pack('<II', len(raw), zlib.crc32(raw)) + raw).ljust(BLOCK, b'\0'), STATE)
         os.fsync(self.fd)
@@ -84,6 +92,9 @@ class System:
         total = sum(w['source']['size'] for w in windows)
         state = self._state()
         done_windows, self.fetched = state.get('windows', []), 0
+        # Both kinds of checkpoint keep the intent. Only a partial window needs archive state.
+        checkpoint = {key: state[key] for key in ('mode', 'erase') if key in state}
+        checkpoint['windows'] = done_windows
         write_all(self.fd, bytes(BLOCK), 0)
         os.fsync(self.fd)
         for window in windows:
@@ -100,11 +111,11 @@ class System:
             if source['kind'] in ('raw', 'deflate'):
                 self._plain(window, table, progress)
             else:
-                self._archive(window, table, begun, done_windows, progress)
+                self._archive(window, table, begun, checkpoint, progress)
             need(hashlib.sha256(table).hexdigest() == window['table']['sha256'], f'the system image {window["name"]} is not the expected one')
             write_all(self.fd, table, window['table']['offset'])
             done_windows.append(window['name'])
-            self._keep(windows=done_windows)
+            self._keep(**checkpoint)
 
     def _put(self, window, table):
         def put(offset, plain):
@@ -133,7 +144,7 @@ class System:
             stream.close()
         need(at + len(rest) == window['size'], 'a system image has the wrong size')
 
-    def _archive(self, window, table, begun, done_windows, progress):
+    def _archive(self, window, table, begun, checkpoint, progress):
         source, put = window['source'], self._put(window, table)
         stream = self.stream(source['start'], source['size'] if not begun else min(source['size'], MIB), progress)
         try:
@@ -150,7 +161,7 @@ class System:
                 upto = -(-archive.done // BLOCK) * 32
                 write_all(self.fd, table[kept:upto], window['table']['offset'] + kept)
                 kept = upto
-                self._keep(windows=done_windows, window=dict(archive.state, name=window['name']))
+                self._keep(**checkpoint, window=dict(archive.state, name=window['name']))
         finally:
             stream.close()
 
@@ -201,14 +212,17 @@ class System:
         write_all(self.fd, (header + struct.pack('<I', zlib.crc32(header))).ljust(BLOCK, b'\0'), at)
         os.fsync(self.fd)
 
-    def has_store(self, seed_bytes, identity):
+    def store_header(self, seed_bytes):
         pages = seed_bytes // BLOCK
         first = self.bytes // BLOCK - RESERVE // BLOCK - (1 - (-pages // (8 * BLOCK)) + pages)
-        if first < 1:
-            return False
-        block = read_all(self.fd, 64, first * BLOCK)
+        need(seed_bytes > 0 and not seed_bytes % BLOCK and first >= self.pack['image_bytes'] // BLOCK + GUARD,
+             'the data store does not fit behind this system')
+        return read_all(self.fd, 64, first * BLOCK)
+
+    def has_store(self, seed_bytes, identity):
+        block = self.store_header(seed_bytes)
         return block[:8] == b'SHNGDATA' and zlib.crc32(block[:60]) == struct.unpack_from('<I', block, 60)[0] and \
-            struct.unpack_from('<Q', block, 16)[0] == pages and block[24:56].hex() == identity
+            struct.unpack_from('<Q', block, 16)[0] == seed_bytes // BLOCK and block[24:56].hex() == identity
 
 
 def largest_seed(partition_bytes, image_bytes):

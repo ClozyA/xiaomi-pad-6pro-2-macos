@@ -56,11 +56,12 @@ static struct proc *add(const char *name, int parent) {
 	assert(count < 200);
 	struct proc *p = &procs[count]; *p = (struct proc){.name = name, .pid = 100 + (int)count, .parent = parent}; ++count; return p;
 }
-static struct proc *agent, *extension, *finder, *geod, *homed, *own, *child, *cut;
+static struct proc *agent, *extension, *finder, *geod, *homed, *own, *child, *cut, *sound;
 static void (*story)(unsigned);
 void IOSleep(unsigned ms) {
 	clock_ms += ms; const uint32_t now = liuqin_boot_screen_desktop_ms();
-	if (!now) {++waiting; assert(ms == WaitMs); for (unsigned i = 0; i < count; ++i) assert(!procs[i].task.sets);}
+	if (!now) {++waiting; assert(ms == WaitMs); for (unsigned i = 0; i < count; ++i) assert(&procs[i] == sound ? procs[i].task.background : !procs[i].task.sets);}
+	else if (sound && now > 1) assert(!sound->task.background && sound->task.sets == 2);
 	if (now && story) story(now);
 }
 static void login(unsigned now) {
@@ -81,18 +82,19 @@ int main(void) {
 	agent = add("WallpaperAgent", 1); agent->task.threads[0] = 60; agent->task.threads[1] = 61; agent->task.count = 2;
 	extension = add("WallpaperAerialsExtension", 1); extension->task.threads[0] = 70; extension->task.count = 1;
 	finder = add("Finder", 1); finder->task.threads[0] = 80; finder->task.count = 1;
-	geod = add("com.apple.geod", 1); own = add("taskpolicy", 1); cut = add("intelligencepla", 1); add("intelligence", 1); add("launchd", 0);
+	geod = add("com.apple.geod", 1); own = add("taskpolicy", 1); cut = add("intelligencepla", 1); add("intelligence", 1); add("launchd", 0); sound = add("audiomxd", 1);
 	liuqin_login_first_start();
 	assert(started == 1 && waiting == 199 && first.raised == 4 && first.held == 3 && !first.missed);
 	assert(!geod->task.background && geod->task.sets == 2 && !homed->task.background && homed->task.sets == 2 && !child->task.background);
 	assert(own->task.background == 1 && !own->task.sets && !finder->task.sets && !procs[6].task.sets && !procs[7].task.sets);
 	assert(clock_ms - desktop_at < HoldMs + PassMs + 2 * ReleaseMs + 1);   // the one that ended takes no time
-	begin(1, 1); story = NULL; geod = add("com.apple.geod", 1); agent = add("WallpaperAgent", 1); agent->task.count = 80;
+	begin(1, 1); story = NULL; sound = NULL; add("audiomxd", 1); geod = add("com.apple.geod", 1); agent = add("WallpaperAgent", 1); agent->task.count = 80;
 	for (int i = 0; i < 80; ++i) agent->task.threads[i] = 200 + (unsigned)i;
 	liuqin_login_first_start(); assert(!geod->task.sets && first.raised == Threads);
 	begin(2, 1); for (unsigned i = 0; i < 150; ++i) add("mdworker_shared", 1);
 	liuqin_login_first_start(); assert(first.held == Held && first.missed && !first.raised);
 	for (unsigned i = 0; i < 150; ++i) assert(!procs[i].task.background);
+	begin(4, 1); sound = add("audiomxd", 1); add("Wallpaper", 1)->task.count = 1; liuqin_login_first_start(); assert(sound->task.sets >= 2);
 	puts("PASS: the wallpaper's threads are raised, the others wait 20 s after the Dock's start, and all of it is taken back");
 }
 """

@@ -1,12 +1,15 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
 // The desktop comes first when somebody signs in. macOS starts about 250 programs in the first 25 s after the password and all eight cores are
 // taken for a minute and a half. The programs that draw the wallpaper do it on threads of the lowest class: on 0.1.17 (2026-12-29) they were
-// ready for 19 s and ran for less than one, and the desktop stood there with a black background for the last 8 of them. login-first=, both when it is
-// not given:
+// ready for 19 s and ran for less than one, and the desktop stood there with a black background for the last 8 of them. login-first=, all three when it
+// is not given:
 //   1  the threads of the wallpaper's programs count as ones the user waits for, for the first HoldMs
 //   2  programs that index, learn, back up and report wait: those of `later' that run in the first HoldMs are background tasks (what taskpolicy -b
 //      does), and get their own class back one after the other, one in ReleaseMs
 // From the Dock's first start, once in a start of macOS. All of it is taken back.
+//   4  before that, at the login page, audiomxd is a background task: it asks the signed-in user's audioaccessoryd for something, there is no
+//      user, and it asks again at once, about 190 times a second. With configd and logd, which it keeps busy, that took 1.7 cores for as long as
+//      nobody signed in (0.1.17, 2026-12-29)
 #include <sys/param.h>
 #include <sys/proc.h>
 #include <sys/systm.h>
@@ -34,7 +37,7 @@ enum {
     AllLive = 1u << 0 | 1u << 2,
     External = 1, DarwinBg = 0x21,                       // TASK_POLICY_EXTERNAL, TASK_POLICY_DARWIN_BG (kern/policy_internal.h)
     UserInitiated = 5, Explicit = 3, Resource = 0x4c51,  // THREAD_QOS_USER_INITIATED, ..._PTHREAD_EXPLICIT_OVERRIDE, a number of our own
-    WaitMs = 300, PassMs = 200, HoldMs = 20000, ReleaseMs = 400,
+    WaitMs = 300, QuietEvery = 10, PassMs = 200, HoldMs = 20000, ReleaseMs = 400,
     Threads = 64, Raised = 256, Held = 128,
 };
 // Nothing here draws the desktop, and no program that does is known to wait for one of these. mobileassetd and photolibraryd are left out because a
@@ -128,11 +131,17 @@ static int release_rest(struct proc *p, void *context)
     return 0;
 }
 
-static void worker(void *context, wait_result_t unused)
+static int audio(struct proc *p, void *context)   // in the background while nobody has signed in
 {
-    struct login_first *s = context;
-    (void)unused;
-    while (!liuqin_boot_screen_desktop_ms()) IOSleep(WaitMs);
+    const int wanted = *(const int *)context;
+    const task_t task = proc_task(p);
+    if (task && !strcmp(proc_best_name(p), "audiomxd") && proc_get_task_policy(task, External, DarwinBg) != wanted)
+        proc_set_task_policy(task, External, DarwinBg, wanted);
+    return 0;
+}
+
+static void desktop_first(struct login_first *s)
+{
     while (liuqin_boot_screen_desktop_ms() < HoldMs) {
         proc_iterate(AllLive, pass, s, NULL, NULL);
         IOSleep(PassMs);
@@ -147,14 +156,28 @@ static void worker(void *context, wait_result_t unused)
     }
     if (s->held) proc_iterate(AllLive, release_rest, s, NULL, NULL);
     printf("LIUQIN LOGIN: all programs have their own class again, %u ms after the Dock's start\n", liuqin_boot_screen_desktop_ms());
+}
+
+static void worker(void *context, wait_result_t unused)
+{
+    struct login_first *s = context;
+    int quiet = 1;
+    (void)unused;
+    for (unsigned n = 0; !liuqin_boot_screen_desktop_ms(); ++n) {
+        if (s->mode & 4 && n % QuietEvery == 0) proc_iterate(AllLive, audio, &quiet, NULL, NULL);
+        IOSleep(WaitMs);
+    }
+    quiet = 0;
+    if (s->mode & 4) proc_iterate(AllLive, audio, &quiet, NULL, NULL);
+    if (s->mode & 3) desktop_first(s);
     thread_terminate(current_thread());
 }
 
 void liuqin_login_first_start(void)
 {
     thread_t thread = NULL;
-    first.mode = 3;
+    first.mode = 7;
     PE_parse_boot_argn("login-first", &first.mode, sizeof first.mode);
-    if (!(first.mode & 3)) return;
+    if (!(first.mode & 7)) return;
     if (kernel_thread_start(worker, &first, &thread) == KERN_SUCCESS) thread_deallocate(thread);
 }

@@ -258,9 +258,10 @@ int sheng_charge_auth_dark(const ShengChargeAuth *a, uint64_t now) {return a->en
 static int fast(const ShengChargeAuth *a) {
     return a->running || (a->online && a->diagnostic_valid >> ChargeRealType & 1 && a->diagnostic[ChargeRealType] == TypePps);
 }
-/* Why it may not go on. A temperature that is not known yet does not count against what the firmware does by itself. */
+/* Why it may not go on. What the firmware does by itself is kept at 2000 mA as well until both temperatures are known; only a limit that
+ * the firmware does not take is no reason to suspend the input of a charger that was never permitted. */
 static uint32_t reasons(const ShengChargeAuth *a, uint32_t why) {
-    return why & StopReasons & ~(a->running ? 0u : (uint32_t)(ChargeConnectorUnknown | ChargeBatteryUnknown | ChargeLimitUnknown));
+    return why & StopReasons & ~(a->running ? 0u : (uint32_t)ChargeLimitUnknown);
 }
 int sheng_charge_auth_active(const ShengChargeAuth *a) {
     return a->enabled && (a->written || cutting(a) || (fast(a) && a->online && a->quiet < StopQuiet));
@@ -309,7 +310,7 @@ static uint32_t stopping(ShengChargeAuth *a, uint64_t now, uint8_t *out) {
     if (!due || now < due) return 0;
     if (a->stop == ChargeStopNone) {
         a->cut = a->vain = a->quiet = 0; a->stop_since_ms = now; a->stop_due_ms = now + StopCheckMs;
-        a->stop = why & StopHeat ? ChargeStopSuspend : ChargeStopCheck;
+        a->stop = why & (a->running ? StopHeat : StopHot) ? ChargeStopSuspend : ChargeStopCheck;    /* not known yet: the limit first */
         if (a->stop == ChargeStopCheck) return 0;
     }
     if (a->stop == ChargeStopCheck) {

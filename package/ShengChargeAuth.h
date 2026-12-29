@@ -21,7 +21,8 @@
  * the input stays suspended for as long as it is hot. While the firmware does not take a level, nothing is permitted.
  *
  * The gauges stay marked until the firmware starts anew, and with that its own limit is 5400 mA instead of 2000 mA. So a PPS charger's pumps
- * are kept out as well where nothing was permitted: while it is hot, asleep, or switched off after it had been on.
+ * are kept out as well where nothing was permitted: while it is hot, asleep, or switched off after it had been on,
+ * and until the temperatures of the battery and the connector are known.
  *
  * On the way there, in the warmth, lower levels: Xiaomi's system does so by a table of its own for the case's temperature, which is not here.
  *

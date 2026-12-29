@@ -96,8 +96,9 @@ jobs:
           path: source
           persist-credentials: false
 
-      - name: Cache build tools
-        uses: actions/cache@v4
+      - name: Restore build tools cache
+        id: tools-cache
+        uses: actions/cache/restore@v4
         with:
           path: tools
           key: tm512-tools-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('source/scripts/build-mac.sh') }}
@@ -105,8 +106,16 @@ jobs:
       - name: Install build tools (build-mac.sh tools)
         run: |
           bash source/scripts/build-mac.sh tools
-          rm -rf tools/downloads tools/mamba/pkgs
+          rm -rf tools/downloads tools/mamba/pkgs tools/pip-cache tools/cache
           df -h "$GITHUB_WORKSPACE"
+
+      - name: Save build tools cache
+        if: steps.tools-cache.outputs.cache-hit != 'true'
+        continue-on-error: true
+        uses: actions/cache/save@v4
+        with:
+          path: tools
+          key: tm512-tools-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('source/scripts/build-mac.sh') }}
 
       - name: Fetch UniXNU and uefi-sheng sources (build-mac.sh sources)
         run: |
@@ -114,9 +123,9 @@ jobs:
           test -f uefi-sheng/Resources/Configs/liuqin.toml
           df -h "$GITHUB_WORKSPACE"
 
-      - name: Cache TurnipMetal.bundle
+      - name: Restore TurnipMetal.bundle cache
         id: turnip-cache
-        uses: actions/cache@v4
+        uses: actions/cache/restore@v4
         with:
           path: turnip-metal/work/TurnipMetal.bundle
           key: tm512-turnip-v1-${{ hashFiles('source/userland/metal/**', 'source/scripts/build-turnip-metal.py') }}
@@ -140,32 +149,66 @@ jobs:
             turnip-metal/work/frameworks
           df -h "$GITHUB_WORKSPACE"
 
+      - name: Save TurnipMetal.bundle cache
+        if: steps.turnip-cache.outputs.cache-hit != 'true'
+        continue-on-error: true
+        uses: actions/cache/save@v4
+        with:
+          path: turnip-metal/work/TurnipMetal.bundle
+          key: tm512-turnip-v1-${{ hashFiles('source/userland/metal/**', 'source/scripts/build-turnip-metal.py') }}
+
       - name: Fetch and decrypt macOS 27.3 IPSW images (build-mac.sh images)
         run: |
           bash source/scripts/build-mac.sh images
           df -h "$GITHUB_WORKSPACE"
 
+      - name: Restore 26C5035r APFS data seed cache
+        id: seed-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: pack/seed
+          key: tm512-seed-26C5035r-v1-e57333ea
+
       - name: Reuse verified 26C5035r APFS data seed from upstream 0.1.7 (saves ~50 min)
+        if: steps.seed-cache.outputs.cache-hit != 'true'
         run: |
           set -euo pipefail
           PROJ="$GITHUB_WORKSPACE"
           T="$PROJ/tools"
           export PATH="$T/bin:$T/env/bin:/usr/bin:/bin:/usr/sbin:/sbin"
           mkdir -p "$PROJ/pack/seed"
-          curl -fsSL --retry 3 \
-            "https://github.com/fangjiejiee/xiaomi-pad-6pro-2-macos/releases/download/0.1.7/installer.img" \
-            -o "$PROJ/pack/upstream-0.1.7.img"
-          python3 - "$PROJ/source/scripts" "$PROJ/pack/upstream-0.1.7.img" "$PROJ/pack/seed" <<'PY'
+
+          IMG="$PROJ/pack/seed-source.img"
+          URLS=(
+            "https://github.com/fangjiejiee/xiaomi-pad-6pro-2-macos/releases/download/0.1.7/installer.img"
+            "https://github.com/ClozyA/xiaomi-pad-6pro-2-macos/releases/download/0.1.8-clozya/installer.img"
+          )
+          DOWNLOADED=""
+          for url in "${URLS[@]}"; do
+            echo "Downloading verified seed source: $url"
+            if curl -fSL --retry 8 --retry-all-errors --retry-delay 5 --retry-max-time 180 "$url" -o "$IMG"; then
+              DOWNLOADED="$url"
+              break
+            fi
+            echo "warning: failed to download $url, trying next fallback..." >&2
+          done
+          [ -n "$DOWNLOADED" ] || { echo "error: all seed download URLs failed" >&2; exit 1; }
+
+          python3 - "$PROJ/source/scripts" "$IMG" "$PROJ/pack/seed" <<'PY'
           import hashlib, json, pathlib, subprocess, sys
 
           scripts_dir, img_path, out_dir = sys.argv[1], pathlib.Path(sys.argv[2]), pathlib.Path(sys.argv[3])
           sys.path.insert(0, scripts_dir)
           import start_image as si
 
-          EXPECTED = "e57333ea9df575922e7e0fdbd32bee7e646c2f23baf12a49920da04c2b7cce79"
+          ALLOWED = {
+              "e57333ea9df575922e7e0fdbd32bee7e646c2f23baf12a49920da04c2b7cce79": "upstream 0.1.7",
+              "4250584a9069defa93803f28da5761c419ab074fed296e765762c611b4b5bbcf": "ClozyA 0.1.8-clozya",
+          }
           raw = img_path.read_bytes()
           got = hashlib.sha256(raw).hexdigest()
-          assert got == EXPECTED, f"upstream 0.1.7 sha256 mismatch: {got}"
+          assert got in ALLOWED, f"seed source installer.img sha256 mismatch: {got}"
+          print(f"Verified seed source ({ALLOWED[got]}): {got}")
 
           _, _, both, _, _ = si.boot_parts(raw)
           split = both.find(bytes.fromhex("28b52ffd"), 1)
@@ -197,11 +240,22 @@ jobs:
           sizes = json.loads((out_dir / "sizes.json").read_text())
           assert sizes["seed"] == extracted["seed.dbr"], "seed.dbr sha256 mismatch"
           assert len(sizes["sizes"]) == 115, f"unexpected size table count: {len(sizes['sizes'])}"
-          print("Reused verified 0.1.7 pack/seed:", extracted)
+          print("Reused verified 26C5035r pack/seed:", extracted)
           PY
-          cp "$PROJ/pack/seed/seed.dbr" "$PROJ/pack/blank.dbr"
-          rm -f "$PROJ/pack/upstream-0.1.7.img"
-          ls -lh "$PROJ/pack/seed"
+          rm -f "$IMG"
+
+      - name: Save 26C5035r APFS data seed cache
+        if: steps.seed-cache.outputs.cache-hit != 'true'
+        continue-on-error: true
+        uses: actions/cache/save@v4
+        with:
+          path: pack/seed
+          key: tm512-seed-26C5035r-v1-e57333ea
+
+      - name: Stage pack/blank.dbr from verified seed
+        run: |
+          cp "$GITHUB_WORKSPACE/pack/seed/seed.dbr" "$GITHUB_WORKSPACE/pack/blank.dbr"
+          ls -lh "$GITHUB_WORKSPACE/pack/seed"
 
       - name: Prepare verified root hashes and SHNGROOT manifest
         run: |
@@ -283,9 +337,6 @@ jobs:
           path: reports/
           retention-days: 7
           if-no-files-found: warn
-
-      - name: Remove temporary files before saving the tools cache
-        run: rm -rf tools/downloads tools/mamba/pkgs tools/pip-cache tools/cache
 
       - name: Print failure log tails
         if: failure()

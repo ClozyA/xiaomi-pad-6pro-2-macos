@@ -38,14 +38,21 @@ def check_sources():
     buttons = function(PACKAGE / "ButtonProbe.cpp", "buttonsThread")
     backlight = PACKAGE / "AppleARMBacklight.cpp"
     off = "native_backlight_stats[0] >= 3 && native_backlight_stats[2] == 0"
+    sleeping = "&sheng_system_sleeping != nullptr && __atomic_load_n(&sheng_system_sleeping, __ATOMIC_ACQUIRE);"
     check("CPU", cpu, f"const bool screenOff = (&native_backlight_stats && {off});",
-          "IOSleep(screenOff ? 128 : 16);",
-          "if (prevCur > top || (screenOff && prevCur > want)) down[d] = 4;")
-    check("GPU", gpu, "bool was_screen_off = false;",
-          "for (;;) { IOSleep(was_screen_off ? 128 : 16);",
+          "const bool sleepPending = " + sleeping, "IOSleep(sleepPending ? 250 : (screenOff ? 128 : 16));",
+          "IOLockLock(gLock);", "const bool sleeping = " + sleeping,
+          "if (!screenOff && !sleeping && boostAbs", "if (!screenOff && !sleeping && frameAbs",
+          "const bool framing = !screenOff && !sleeping &&", "const bool boost = !screenOff && !sleeping &&",
+          "if (sleeping) { want = 0;",
+          "if (prevCur > top || ((screenOff || sleeping) && prevCur > want)) down[d] = 4;", "IOLockUnlock(gLock);")
+    check("GPU", gpu, "bool was_screen_off = false, was_sleeping = false;",
+          "for (;;) { IOSleep(was_sleeping ? 250 : (was_screen_off ? 128 : 16));",
           "const bool screen_off = (&native_backlight_stats != nullptr) && "
           "(native_backlight_stats[0] >= 3) && (native_backlight_stats[2] == 0);",
-          "was_screen_off = screen_off;", "if (screen_off) { want = 1;")
+          "was_screen_off = screen_off;", "IOLockLock(g_dcvs_lock);", "const bool sleeping = " + sleeping,
+          "was_sleeping = sleeping;", "if (screen_off || sleeping) { want = 1; idle = true; load = {};",
+          "if (want != cur || vote_dirty)", "IOLockUnlock(g_dcvs_lock);")
     check("thermal", thermal.read_text(encoding="utf-8"),
           'extern "C" { extern volatile int32_t native_backlight_stats[8] __attribute__((weak_import));')
     check("sampler", function(thermal, "samplerThread"),
@@ -78,6 +85,7 @@ HOST = r"""
 #include <cstdint>
 #include <initializer_list>
 
+volatile uint32_t sheng_system_sleeping;
 struct Levels { unsigned count; uint32_t khz[16]; };
 unsigned cur[3], down[3], quiet[3], changes[3], vote[3];
 void setLevel(unsigned d, unsigned level) { vote[d] = level; }
@@ -86,6 +94,7 @@ void tick(const Levels &l, unsigned d, bool screenOff, unsigned load, unsigned t
     const unsigned prevCur = cur[d];
     uint64_t busy[3] = {};
     busy[d] = load;
+    const bool sleeping = __atomic_load_n(&sheng_system_sleeping, __ATOMIC_ACQUIRE);
     const bool framing = false, boost = false;
     const unsigned gFramePct = 0;
     // POLICY
@@ -98,6 +107,14 @@ int main() {
         const unsigned top = count - 1;
         for (unsigned d = 0; d < 3; ++d) {
             cur[d] = down[d] = 0;
+            tick(l, d, false, 1000, top);
+            assert(cur[d] == top && vote[d] == top);
+            __atomic_store_n(&sheng_system_sleeping, 1u, __ATOMIC_RELEASE);
+            for (unsigned i = 0; i < 5; ++i) {
+                tick(l, d, false, 1000, top);
+                assert(cur[d] == 0 && vote[d] == 0);
+            }
+            __atomic_store_n(&sheng_system_sleeping, 0u, __ATOMIC_RELEASE);
             tick(l, d, false, 1000, top);
             assert(cur[d] == top && vote[d] == top);
             tick(l, d, true, 1000, top);

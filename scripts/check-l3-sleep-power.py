@@ -26,15 +26,25 @@ def ordered(src, *parts):
 
 
 def check_sources():
+    ordered((ROOT / "scripts/build-liuqin-gop-display-27.py").read_text(encoding="utf-8"),
+            'weak, visibility("hidden"))) volatile uint32_t sheng_system_sleeping = 0;')
+    for src in (CPU, GPU):
+        ordered(src, 'extern "C" volatile uint32_t sheng_system_sleeping __attribute__((weak_import));')
+    for message in ("WillNotSleep", "HasPoweredOn"):
+        ordered(fragment(SLEEP, f"case kIOMessageSystem{message}:", "break;"),
+                "__atomic_store_n(&sheng_system_sleeping, 0u, __ATOMIC_RELEASE)")
     ordered(fragment(CPU, "void governorThread(", 'extern "C" void sheng_cpufreq_sleep'),
-            "IOLockLock(gLock)", "auto &cur = gCur", "updateL3(ready, screenOff, l3Ready, l3Down)",
+            "IOLockLock(gLock)", "__atomic_load_n(&sheng_system_sleeping, __ATOMIC_ACQUIRE)",
+            "auto &cur = gCur", "updateL3(ready, screenOff, sleeping, l3Ready, l3Down)",
+            "cur[d] = sleeping ? 0u : l.count - 1;", "if (sleeping) {", "want = 0;",
             "IOLockUnlock(gLock)")
     ordered(GPU, "g_dcvs_lock = IOLockAlloc()", "PongAdrenoGmuStartPower(", "if (ps) return;",
             "g_gpu_cur = PongAdrenoPowerLevelCount - power_level;", "g_gpu_vote_dirty = false;",
             "__atomic_store_n(&g_gmu_power_ready, true, __ATOMIC_RELEASE)")
     ordered(fragment(GPU, "static void gpu_dcvs_loop(", "static void start_gpu_dcvs("),
             "IOLockLock(g_dcvs_lock)", "unsigned cur = g_gpu_cur;", "IOLockUnlock(g_dcvs_lock)",
-            "for (;;)", "IOLockLock(g_dcvs_lock)", "cur = g_gpu_cur;", "bool &vote_dirty = g_gpu_vote_dirty;",
+            "for (;;)", "IOLockLock(g_dcvs_lock)", "__atomic_load_n(&sheng_system_sleeping, __ATOMIC_ACQUIRE)",
+            "cur = g_gpu_cur;", "bool &vote_dirty = g_gpu_vote_dirty;",
             "lq_gpu_level_next(", "PongAdrenoGmuVotePerfLevel(&gmu, want, bus)",
             "g_gpu_cur = cur = want;", "IOLockUnlock(g_dcvs_lock)")
     ordered(GPU, 'extern "C" void sheng_gpu_sleep_quiesce(void)',
@@ -43,6 +53,7 @@ def check_sources():
             "g_gpu_cur = 1u;", "g_gpu_vote_dirty = false;", "g_gpu_vote_dirty = true;",
             "IOLockUnlock(g_dcvs_lock)")
     ordered(fragment(SLEEP, "case kIOMessageSystemWillSleep:", "break;"),
+            "__atomic_store_n(&sheng_system_sleeping, 1u, __ATOMIC_RELEASE)",
             "sheng_wifi_sleep_radio(1);", "if (sheng_cpufreq_sleep_quiesce) sheng_cpufreq_sleep_quiesce();",
             "if (sheng_gpu_sleep_quiesce) sheng_gpu_sleep_quiesce();")
 
@@ -84,6 +95,14 @@ int main(void) {
 EPSS = r"""
 #include <cassert>
 #include <cstdint>
+#include "GpuLevelPolicy.h"
+#include "PongAdrenoPower.h"
+#include "PongAdrenoPowerProfile.h"
+#include "../../package/HeatLimit.h"
+volatile uint32_t sleepFlag, *flag = &sleepFlag;
+#define sheng_system_sleeping (*flag)
+uint32_t (*limits)[4] = nullptr;
+#define native_heat_limit_pm (*limits)
 struct IOMemoryMap;
 struct IOLock { bool held; };
 void IOLockLock(IOLock *l) { assert(!l->held); l->held = true; }
@@ -93,11 +112,107 @@ uint32_t regs[5][kWindowSize / 4];
 uint32_t rd32(uintptr_t va, uint32_t reg) { return regs[va][reg / 4]; }
 void wr32(uintptr_t va, uint32_t reg, uint32_t value) {
     assert(gLock->held);
+    if (sheng_system_sleeping) assert(value == 1); // minimum LUT row, including the first write
     regs[va][reg / 4] = value;
 }
 """ + fragment(CPU, "uint32_t lutKHz(", "\n") + "\n" + fragment(
     CPU, "struct Levels {", "// Touches on the screen") + fragment(
-    CPU, 'extern "C" void sheng_cpufreq_sleep_quiesce', 'extern "C" void sheng_cpufreq_poll') + r"""
+    CPU, 'extern "C" void sheng_cpufreq_sleep_quiesce', 'extern "C" void sheng_cpufreq_poll') + fragment(
+    CPU, "volatile uint32_t native_cpufreq_gov", "extern volatile uint32_t native_adreno_method_stats") + r"""
+uint32_t inputs, submits;
+uint32_t userInputs() { return inputs; }
+uint32_t gpuSubmits() { return submits; }
+uint32_t *turnip = &submits, (*m2v)[22][4] = nullptr;
+#define native_liuqin_gpu_submits (*turnip)
+#define native_adreno_method_stats (*m2v)
+
+void cpuSleep() {
+    bool ready[3] = {}, l3Ready = false;
+    unsigned down[3] = {}, quiet[3] = {}, l3Down = 0;
+    unsigned changes[3] = {}, full[3] = {}, late[3] = {};
+    uint64_t khzNs[3] = {}, busyNs[3] = {}, fullVote[3] = {}, fullState[3] = {};
+    uint64_t t = 0, boostEnd = 0, frameEnd = 0;
+    const uint64_t boostAbs = 10, frameAbs = 10, ns = 16000000;
+    uint32_t touches = 0, recent = 0, submits = 0;
+    const bool screenOff = false;
+    for (unsigned va = 1; va <= 4; ++va) {
+        unsigned rows[] = {30, 20, 40, 40};
+        for (unsigned i = 0; i < 4; ++i) regs[va][kRegFreqLut / 4 + i] = (1u << 30) | rows[i];
+    }
+    auto tick = [&] {
+        ++t; ++inputs; ++::submits;
+        uint64_t busy[3] = {1000, 1000, 1000};
+        native_cpufreq_rec rec = {};
+""" + fragment(CPU[CPU.index("void governorThread("):], "        IOLockLock(gLock);",
+               "        __atomic_store_n(&native_cpufreq_sum_ns") + r"""
+        assert(!gLock->held);
+        const unsigned expected = sheng_system_sleeping ? 0 : 2;
+        for (unsigned d = 0; d < 3; ++d)
+            assert(ready[d] && gCur[d] == expected && gDomain[d].voted == gLevels[d].index[expected]);
+        assert(l3Ready && gL3Cur == expected && gL3.voted == gL3Levels.index[expected]);
+        if (sheng_system_sleeping) assert(!rec.flags);
+    };
+    // First-ever vote asleep, then repeat with initialized domains and live boost windows.
+    for (unsigned pass = 0; pass < 3; ++pass) {
+        __atomic_store_n(&sheng_system_sleeping, 1u, __ATOMIC_RELEASE);
+        if (pass == 1) sheng_cpufreq_sleep_quiesce(); // pass 2 samples the flag before quiesce
+        for (int i = 0; i < 5; ++i) tick();
+        __atomic_store_n(&sheng_system_sleeping, 0u, __ATOMIC_RELEASE); // WillNotSleep
+        tick(); tick();
+        assert(boostEnd > t && frameEnd > t);
+    }
+}
+
+IOLock gpuLock, *g_dcvs_lock = &gpuLock;
+bool g_gpu_vote_dirty, g_gmu_power_ready = true, fail;
+unsigned g_gpu_cur = 2, calls, gmu, native_gpu_dcvs[15], native_liuqin_gpu_stats[8];
+constexpr int PongGpuSuccess = 0;
+int PongAdrenoGmuVotePerfLevel(unsigned *, unsigned level, unsigned bus) {
+    assert(gpuLock.held);
+    if (sheng_system_sleeping) assert(level == 1 && bus == 2);
+    ++calls;
+    return fail ? 1 : PongGpuSuccess;
+}
+uint32_t user_inputs() { return inputs; }
+void absolutetime_to_nanoseconds(uint64_t t, uint64_t *ns) { *ns = t; }
+""" + fragment(GPU, 'extern "C" void sheng_gpu_sleep_quiesce', 'extern "C" void liuqin_adreno_start_optional') + r"""
+// GCC -Wextra rejects the enum/unsigned thermal-limit ternary in the kernel source.
+void gpuSleep() {
+    constexpr unsigned PongAdrenoPowerLevelCount = ::PongAdrenoPowerLevelCount;
+    const unsigned floor = 2;
+    const uint64_t ns = 16000000, busy_ns = ns, wake_abs = 50000000, boost_abs = 300000000;
+    uint64_t t = 0, idle_since = 0, touch_end = 0, wake_end = 0, win_mhz = 0;
+    unsigned cur = g_gpu_cur, touches = inputs;
+    bool was_sleeping = false, idle = true;
+    const bool active = true, screen_off = false;
+""" + fragment(GPU, "    uint32_t mhz[PongAdrenoPowerLevelCount", "    IOLockLock(g_dcvs_lock);") + r"""
+    auto tick = [&] {
+        t += ns; ++inputs;
+""" + fragment(GPU[GPU.index("static void gpu_dcvs_loop("):], "        IOLockLock(g_dcvs_lock);",
+               "        if (win_ns >=") + r"""
+        assert(!gpuLock.held && was_sleeping == bool(sheng_system_sleeping));
+    };
+    tick();
+    assert(g_gpu_cur > 1 && touch_end > t && wake_end > t);
+    __atomic_store_n(&sheng_system_sleeping, 1u, __ATOMIC_RELEASE);
+    fail = true;
+    sheng_gpu_sleep_quiesce();
+    assert(g_gpu_vote_dirty);
+    fail = false;
+    for (int i = 0; i < 5; ++i) {
+        tick();
+        assert(g_gpu_cur == 1 && !g_gpu_vote_dirty && idle && !load.run_ns && !load.at);
+    }
+    // A dirty vote must retry even when the cached level already matches.
+    g_gpu_vote_dirty = true;
+    unsigned before = calls;
+    tick();
+    assert(calls == before + 1 && !g_gpu_vote_dirty && g_gpu_cur == 1);
+    __atomic_store_n(&sheng_system_sleeping, 0u, __ATOMIC_RELEASE);
+    tick();
+    assert(!idle && mhz[g_gpu_cur] >= LQ_GPU_INPUT_MHZ);
+}
+
 int main() {
     IOLock lock = {};
     gLock = &lock;
@@ -118,7 +233,7 @@ int main() {
     }
     auto tick = [&](bool off = false) {
         IOLockLock(gLock);
-        updateL3(ready, off, l3Ready, down);
+        updateL3(ready, off, false, l3Ready, down);
         IOLockUnlock(gLock);
         assert(gL3.voted == gL3Levels.index[gL3Cur]);
         assert(rd32(4, kRegL3Vote) == gL3Levels.index[gL3Cur]);
@@ -142,6 +257,8 @@ int main() {
     assert(!lock.held && gL3Cur == 0 && rd32(4, kRegL3Vote) == 1);
     for (unsigned d = 0; d < 3; ++d)
         assert(gCur[d] == 0 && rd32(d + 1, kRegPerfState) == 7);
+    cpuSleep();
+    gpuSleep();
 }
 """
 

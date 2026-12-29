@@ -46,9 +46,9 @@
 
 ### P0　睡眠前降频（`sleep_quiesce`）与 CPU/GPU 调频线程存在竞态
 
-- **问题**：[LiuqinSleep.cpp](../package/LiuqinSleep.cpp#L131-L141) 在 `kIOMessageSystemWillSleep` 置 `sheng_system_sleeping = 1`，关停 Wi-Fi 后调用 `sheng_cpufreq_sleep_quiesce()` 与 `sheng_gpu_sleep_quiesce()` 压低频率。但 [CpuFreqProbe.cpp](../package/CpuFreqProbe.cpp#L312-L410) 的 `governorThread` 和 [PongAdrenoPlatform.cpp](../drivers/LiuqinAdreno/PongAdrenoPlatform.cpp#L700-L788) 的 `gpu_dcvs_loop` **均未检查 `sheng_system_sleeping`**。在系统进入停核前（例如背光淡出未归零，或熄屏期间仍有驱动回调触发负载，而熄屏规则仍允许 E 核升至 `count/2`、P 核升至 `count/3`），调频线程下一拍（16 ms / 128 ms）即可把刚压低的 CPU/L3/GPU 重新拉高。
-- **建议**：两个循环在 `sheng_system_sleeping != 0` 时直接锁定最低档（CPU/L3 为 0 档，GPU 为 1 档）并退避长睡；若触发 `kIOMessageSystemWillNotSleep` 使标志归零，则自然恢复正常调频。
-- **验收**：在 [check-l3-sleep-power.py](../scripts/check-l3-sleep-power.py) 与 [check-screen-off-policy.py](../scripts/check-screen-off-policy.py) 中加入“置 `sheng_system_sleeping=1` 后继续模拟高负载与亮屏标志未归零”的断言，确认不会反升频率。
+- **已修复，主机模拟通过，待真机验证**。
+- [CPU 调频线程](../package/CpuFreqProbe.cpp)和 [GPU 调频线程](../drivers/LiuqinAdreno/PongAdrenoPlatform.cpp)在各自的投票锁内读取 `sheng_system_sleeping`。置位期间，即使背光仍亮且 CPU、GPU 满载，CPU 三个域与 L3 也只投 0 档，GPU 只投 1 档，失败后继续重试。两线程退避至 250 ms。
+- [睡眠回调](../package/LiuqinSleep.cpp)在取消睡眠或唤醒后清零标志，下一拍恢复正常调频。[L3 与睡眠测试](../scripts/check-l3-sleep-power.py)和[熄屏策略测试](../scripts/check-screen-off-policy.py)覆盖亮屏高负载下连续多拍、首次建表、GPU 投票失败以及取消睡眠后的升频。
 
 ### P1　亮屏后重新读取屏幕状态
 

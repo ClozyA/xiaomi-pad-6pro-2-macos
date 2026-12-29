@@ -59,7 +59,7 @@ void windowTest(unsigned before, unsigned load, unsigned reg, unsigned cap,
     constexpr uint64_t ns = 16000000;
     struct { unsigned va; uint32_t preKHz; } w = {};
     struct { unsigned count; uint32_t khz[3]; } l = {3, {600000, 1200000, 2000000}};
-    bool ready[3] = {true,true,true}, framing = false, screenOff = false, boost = false;
+    bool ready[3] = {true,true,true}, framing = false, screenOff = false, sleeping = false, boost = false;
     unsigned cur[3] = {0,before}, quiet[3] = {}, down[3] = {0,3}, changes[3] = {};
     unsigned full[3] = {}, late[3] = {};
     uint64_t busy[3] = {0,load}, busyNs[3] = {}, khzNs[3] = {}, fullVote[3] = {}, fullState[3] = {};

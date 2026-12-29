@@ -21,6 +21,7 @@
 #include "GpuLevelPolicy.h"
 #include "../../package/HeatLimit.h"
 
+extern "C" volatile uint32_t sheng_system_sleeping __attribute__((weak_import));
 extern "C" const uint8_t PongAdrenoGmuFirmware[];
 extern "C" const size_t PongAdrenoGmuFirmwareBytes;
 /* [0]=stage (0=idle,1=db,2=parents,3=clks,4=smmu,5=cp_prep,6=gmu,7=pwr,8=cp_ok,9=pub_ok),
@@ -704,10 +705,10 @@ static void gpu_dcvs_loop(void *, wait_result_t)
     uint64_t win_busy = 0, win_ns = 0, win_mhz = 0;
     uint32_t touches = user_inputs();
     bool idle = false;
-    bool was_screen_off = false;
+    bool was_screen_off = false, was_sleeping = false;
 
     for (;;) {
-        IOSleep(was_screen_off ? 128 : 16);
+        IOSleep(was_sleeping ? 250 : (was_screen_off ? 128 : 16));
         const uint64_t busy = gmu_busy_ticks();
         const uint64_t t = mach_absolute_time();
         uint64_t ns = 0;
@@ -729,12 +730,15 @@ static void gpu_dcvs_loop(void *, wait_result_t)
                             (rd(windows[PongGpuCore], 0x2018u) != rd(windows[PongGpuCore], 0x201cu));
 
         IOLockLock(g_dcvs_lock);
+        const bool sleeping = &sheng_system_sleeping != nullptr &&
+                              __atomic_load_n(&sheng_system_sleeping, __ATOMIC_ACQUIRE);
+        was_sleeping = sleeping;
         cur = g_gpu_cur;
         bool &vote_dirty = g_gpu_vote_dirty;
         win_mhz += ns * mhz[cur];
         unsigned want = cur;
-        if (screen_off) {
-            // Drop to absolute lowest OPP (220 MHz, bus 2) immediately while display is off.
+        if (screen_off || sleeping) {
+            // Keep the lowest OPP even if the panel has not faded yet.
             want = 1;
             idle = true;
             load = {};

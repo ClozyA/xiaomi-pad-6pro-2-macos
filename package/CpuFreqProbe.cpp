@@ -47,6 +47,7 @@
 #include <mach/mach_time.h>
 #include "HeatLimit.h"
 
+extern "C" volatile uint32_t sheng_system_sleeping __attribute__((weak_import));
 extern "C" volatile int32_t native_backlight_stats[8] __attribute__((weak_import));
 
 extern "C" {
@@ -249,12 +250,12 @@ void setL3Level(unsigned at) {
     gL3.votedKHz = gL3Levels.khz[at];
 }
 
-void updateL3(const bool ready[3], bool screenOff, bool &l3Ready, unsigned &l3Down) {
+void updateL3(const bool ready[3], bool screenOff, bool sleeping, bool &l3Ready, unsigned &l3Down) {
     if (!gL3.va || !(rd32(gL3.va, kRegEnable) & 1)) return;
     if (!l3Ready) {
         buildL3Levels();
         if (!gL3Levels.count) return;
-        gL3Cur = gL3Levels.count - 1;
+        gL3Cur = sleeping ? 0u : gL3Levels.count - 1;
         setL3Level(gL3Cur);
         l3Ready = true;
     }
@@ -266,9 +267,9 @@ void updateL3(const bool ready[3], bool screenOff, bool &l3Ready, unsigned &l3Do
         if (ratio > maxRatioPm) maxRatioPm = ratio;
     }
     const unsigned top = gL3Levels.count - 1u;
-    unsigned l3Want = screenOff ? 0u : (maxRatioPm * top + 500u) / 1000u;
+    unsigned l3Want = (screenOff || sleeping) ? 0u : (maxRatioPm * top + 500u) / 1000u;
     if (l3Want > top) l3Want = top;
-    if (screenOff && gL3Cur > l3Want) l3Down = 4;
+    if ((screenOff || sleeping) && gL3Cur > l3Want) l3Down = 4;
     if (l3Want > gL3Cur || (l3Want < gL3Cur && ++l3Down >= 4)) {
         gL3Cur = l3Want;
         l3Down = 0;
@@ -313,27 +314,12 @@ void governorThread(void *, wait_result_t) {
             wasOff = screenOff;
             if (sheng_wifi_awdl_panel_power) sheng_wifi_awdl_panel_power(!screenOff);
         }
-        IOSleep(screenOff ? 128 : 16);
+        const bool sleepPending = &sheng_system_sleeping != nullptr &&
+                                  __atomic_load_n(&sheng_system_sleeping, __ATOMIC_ACQUIRE);
+        IOSleep(sleepPending ? 250 : (screenOff ? 128 : 16));
         const uint64_t t = mach_absolute_time(), dt = t - lastT;
         lastT = t;
         if (!dt) continue;
-        if (!screenOff && boostAbs && userInputs() != touches) {
-            touches = userInputs();
-            if (t >= boostEnd) native_cpufreq_boosts = native_cpufreq_boosts + 1;
-            boostEnd = t + boostAbs;
-        }
-        if (!screenOff && frameAbs && (&native_adreno_method_stats || &native_liuqin_gpu_submits)) {
-            const uint32_t now = gpuSubmits();
-            recent = ((recent << 1) | (now != submits)) & 15;
-            submits = now;
-            if (__builtin_popcount(recent) >= 2) {
-                if (t >= frameEnd) native_cpufreq_frame[0] = native_cpufreq_frame[0] + 1;
-                frameEnd = t + frameAbs;
-            }
-        }
-        const bool framing = !screenOff && (t < frameEnd);
-        if (framing) native_cpufreq_frame[1] = native_cpufreq_frame[1] + 1;
-        const bool boost = !screenOff && (t < boostEnd);
         uint64_t busy[3] = {};   // per mille of the busiest CPU
         for (unsigned c = 0; c < kCpus; ++c) {
             const uint64_t idle = sheng_cpu_idle_mach((int)c), di = idle - lastIdle[c];
@@ -347,13 +333,33 @@ void governorThread(void *, wait_result_t) {
         winNs += ns;
         native_cpufreq_rec rec = {};
         rec.abs = t;
-        rec.flags = (boost ? 1 : 0) | (framing ? 2 : 0);
         IOLockLock(gLock);
+        // Quiesce may have run during the wait or while we sampled CPU load.
+        const bool sleeping = &sheng_system_sleeping != nullptr &&
+                              __atomic_load_n(&sheng_system_sleeping, __ATOMIC_ACQUIRE);
+        if (!screenOff && !sleeping && boostAbs && userInputs() != touches) {
+            touches = userInputs();
+            if (t >= boostEnd) native_cpufreq_boosts = native_cpufreq_boosts + 1;
+            boostEnd = t + boostAbs;
+        }
+        if (!screenOff && !sleeping && frameAbs && (&native_adreno_method_stats || &native_liuqin_gpu_submits)) {
+            const uint32_t now = gpuSubmits();
+            recent = ((recent << 1) | (now != submits)) & 15;
+            submits = now;
+            if (__builtin_popcount(recent) >= 2) {
+                if (t >= frameEnd) native_cpufreq_frame[0] = native_cpufreq_frame[0] + 1;
+                frameEnd = t + frameAbs;
+            }
+        }
+        const bool framing = !screenOff && !sleeping && (t < frameEnd);
+        if (framing) native_cpufreq_frame[1] = native_cpufreq_frame[1] + 1;
+        const bool boost = !screenOff && !sleeping && (t < boostEnd);
+        rec.flags = (boost ? 1 : 0) | (framing ? 2 : 0);
         auto &cur = gCur;
         for (unsigned d = 0; d <= 3; ++d) {
             // Vote L3 last, even when the final CPU domain is disabled.
             if (d == 3) {
-                updateL3(ready, screenOff, l3Ready, l3Down);
+                updateL3(ready, screenOff, sleeping, l3Ready, l3Down);
                 break;
             }
             Window &w = gDomain[d];
@@ -364,7 +370,7 @@ void governorThread(void *, wait_result_t) {
                 buildLevels(d);
                 if (!l.count) continue;
                 w.preKHz = prevStateKHz;
-                cur[d] = l.count - 1;
+                cur[d] = sleeping ? 0u : l.count - 1;
                 native_cpufreq_max[d] = l.khz[l.count - 1] / 1000;
             }
             const unsigned prevCur = cur[d];
@@ -396,7 +402,9 @@ void governorThread(void *, wait_result_t) {
             }
             if (framing)
                 while (want + 1 < l.count && (uint64_t)l.khz[want] * 100 < (uint64_t)l.khz[l.count - 1] * gFramePct) ++want;
-            if (d == 0 && screenOff) {
+            if (sleeping) {
+                want = 0;
+            } else if (d == 0 && screenOff) {
                 if (want > l.count / 2) want = l.count / 2;
             } else if (d > 0) {
                 quiet[d] = busy[d] < 100 ? quiet[d] + 1 : 0;
@@ -408,7 +416,7 @@ void governorThread(void *, wait_result_t) {
                     while (want + 1 < l.count && l.khz[want] * 2 < l.khz[l.count - 1]) ++want;
             }
             if (want > top) want = top;
-            if (prevCur > top || (screenOff && prevCur > want)) down[d] = 4;   // at once
+            if (prevCur > top || ((screenOff || sleeping) && prevCur > want)) down[d] = 4;   // at once
             if (want > cur[d]) {
                 cur[d] = want; down[d] = 0; setLevel(d, want); ++changes[d];
             } else if (want < cur[d]) {

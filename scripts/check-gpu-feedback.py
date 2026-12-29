@@ -74,11 +74,11 @@ auto *turnip = &native_liuqin_gpu_submits;
 """ + section(cpu, 'uint32_t gpuSubmits()', 'void governorThread') + r"""
 void windows(volatile uint32_t &counter) {
     uint32_t native_cpufreq_frame[2]{};
-    const bool screenOff = false;
+    const bool screenOff = false, sleeping = false;
     uint64_t frameAbs = 10, frameEnd = 0;
 """ + section(cpu, 'uint32_t submits =', '\n') + """
     auto sample = [&](uint64_t t) {
-""" + section(cpu, 'if (!screenOff && frameAbs', 'if (framing)') + r"""
+""" + section(cpu, 'if (!screenOff && !sleeping && frameAbs', 'if (framing)') + r"""
         return framing;
     };
     assert(!sample(1));

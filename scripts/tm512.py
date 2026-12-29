@@ -177,7 +177,7 @@ def verify(out, expected, volume, firmware):
     assert firmware in f["pack/start.bin"] and cs not in f["pack/start.bin"]
     assert volume.count(b"touch-fw=1") == 2 and firmware in volume
     installer = files(x)
-    assert firmware in installer.values()
+    assert installer.get("usr/lib/firmware/novatek/liuqin/novatek_nt36532_m81_fw_tm.bin") == firmware
     for name, source in installer_files().items():
         data = installer[name]
         assert data == source, name

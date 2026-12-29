@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: BSD-2-Clause-Patent
 """Host-only recovery tests. All partition I/O goes to a disposable file."""
+import gzip
 import hashlib
 import io
 import os
@@ -24,7 +25,7 @@ if os.name == 'nt':
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'installer/tablet'))
 import setup
-from setup import Refused, seed, system
+from setup import Refused, bootimage, payload, seed, start_image, system
 
 B = system.BLOCK
 SIZE = 2 * B
@@ -40,6 +41,53 @@ PACK = dict(image_bytes=3 * system.MIB, manifest_sha256=hashlib.sha256(MANIFEST)
 SECOND = dict(WINDOW, name='SystemOS', offset=WINDOW['offset'] + SIZE,
               table=dict(WINDOW['table'], offset=WINDOW['table']['offset'] + len(TABLE)),
               source=dict(kind='raw', start=SIZE, size=SIZE))
+
+
+class BootDetection(unittest.TestCase):
+    stage = bytes(56) + b'ARM\x64' + bytes(4096 - 60)
+
+    @staticmethod
+    def boot(kernel):
+        page = bytearray(4096)
+        struct.pack_into('<8sII', page, 0, b'ANDROID!', len(kernel), 7)
+        struct.pack_into('<I', page, 40, 4)
+        return bytes(page) + kernel + b'!' * (-len(kernel) % 4096) + b'ramdisk' + bytes(4089) + b'signature'
+
+    def test_android_round_trip(self):
+        raw = self.stage + b'android'
+        for kernel, calls in ((gzip.compress(raw, mtime=0) + b'tail', 1), (raw, 0)):
+            with self.subTest(gzip=bool(calls)):
+                image = self.boot(kernel)
+                with patch.object(start_image, 'gunzip', wraps=start_image.gunzip) as gunzip:
+                    present = bootimage.Present(image)
+                self.assertEqual(gunzip.call_count, calls)
+                self.assertIsNone(present.parts)
+                self.assertIsNone(present.macos)
+                self.assertEqual(present.android['android'], raw)
+                kept = start_image.boot_parts(gzip.decompress(present.android['keep']))
+                self.assertEqual(kept[1], kernel if calls else bytes(len(kernel)))
+                self.assertEqual(kept[2], bytes(7))
+                menu = start_image.make(self.stage, (b'mac', b'', image[:4096]), present.android,
+                                        about={'version': 'test'})
+                restored = bootimage.Present(menu)
+                self.assertEqual(restored.macos, b'mac')
+                self.assertEqual(restored.android, dict(present.android, page=menu[:4096]))
+                self.assertEqual(restored.about, {'version': 'test'})
+                self.assertEqual(start_image.android_boot(menu), image)
+
+    def test_legacy_macos(self):
+        raw = self.stage.ljust(0x100000, b'\0') + payload.MAGIC
+        present = bootimage.Present(self.boot(gzip.compress(raw, mtime=0)))
+        self.assertIsNone(present.parts)
+        self.assertIsNone(present.android)
+        self.assertEqual(present.macos, raw)
+
+    def test_invalid(self):
+        for image in (b'bad', self.boot(b'unknown'), self.boot(b'\x1f\x8b'), self.boot(self.stage)[:4096]):
+            present = bootimage.Present(image)
+            self.assertIsNone(present.parts)
+            self.assertIsNone(present.android)
+            self.assertIsNone(present.macos)
 
 
 class Archive:

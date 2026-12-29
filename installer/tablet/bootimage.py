@@ -79,20 +79,19 @@ class Present:
     """What the boot partition holds now."""
 
     def __init__(self, image):
-        self.parts = start_image.read(image)
-        self.android, self.macos = None, None
+        self.parts = self.android = self.macos = None
         try:
+            boot = start_image.boot_parts(image)
+            raw = start_image.unpacked_kernel(boot[1])
+            self.parts = start_image.menu_parts(boot, raw)
             if self.parts:
                 self.macos = self.parts['macos']
                 if 'keep' in self.parts:
                     self.android = {name: self.parts[name] for name in ('android', 'ramdisk', 'page', 'keep')}
+            elif raw.find(payload.MAGIC, 0x100000) > 0:
+                self.macos = raw         # an image that only starts macOS, as they were before the installer
             else:
-                kernel = start_image.boot_parts(image)[1]
-                raw = start_image.unpacked_kernel(kernel)
-                if raw.find(payload.MAGIC, 0x100000) > 0:
-                    self.macos = raw         # an image that only starts macOS, as they were before the installer
-                else:
-                    self.android = start_image.android_parts(image)
+                self.android = start_image.android_from_parts(image, boot, raw)
         except (start_image.Bad, Refused) as error:
             print('the boot partition:', error, flush=True)
 

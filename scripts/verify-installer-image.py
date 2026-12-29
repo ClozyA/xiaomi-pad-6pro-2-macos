@@ -140,7 +140,9 @@ def verify(raw, meta, version):
     require(environment["initrd_sha256"] == sha(compressed), "environment.initrd_sha256 mismatch")
     hashes = info["files"]
     require(isinstance(hashes, dict), "invalid pack.json files")
-    for name in ("installer.dtb", "start.bin", "linux.gz"):
+    # Match the tablet's Pack.ready() before checking every declared digest.
+    for name in ("installer.dtb", "start.bin", "linux.gz", "front.bin", "tail.dtb",
+                 "page.bin", "payload.zst", "manifest.bin"):
         require(name in hashes, f"pack.json files missing {name}")
     for name, digest in hashes.items():
         path = "pack/" + name
@@ -151,9 +153,12 @@ def verify(raw, meta, version):
     firmware = ROOT / "firmware/novatek"
     tm = (firmware / "novatek_nt36532_m81_fw_tm.bin").read_bytes()
     csot = (firmware / "novatek_nt36532_m81_fw_csot.bin").read_bytes()
-    for label, data in (("pack/start.bin", files["pack/start.bin"]), ("initrd_env", env)):
-        require(tm in data and csot not in data, f"{label}: expected Tianma firmware only")
+    stage = files["pack/start.bin"]
+    require(tm in stage and csot not in stage, "pack/start.bin: expected Tianma firmware only")
     sources = archive(env, "initrd_env")
+    touch = "usr/lib/firmware/" + PANEL.decode()
+    require(sources.get(touch) == tm, f"initrd_env: {touch} missing or differs from repository")
+    require(csot not in env, "initrd_env: unexpected CSOT firmware")
     for name in ("setup.py", "system.py", "disk.py"):
         path = "opt/installer/installer/tablet/" + name
         expected = (ROOT / "installer/tablet" / name).read_bytes().replace(b"\r\n", b"\n")

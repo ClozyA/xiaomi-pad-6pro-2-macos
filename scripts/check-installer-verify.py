@@ -14,6 +14,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 VERSION = "1.2.3-test"
+TOUCH = "usr/lib/firmware/novatek/liuqin/novatek_nt36532_m81_fw_tm.bin"
 TM = (ROOT / "firmware/novatek/novatek_nt36532_m81_fw_tm.bin").read_bytes()
 CSOT = (ROOT / "firmware/novatek/novatek_nt36532_m81_fw_csot.bin").read_bytes()
 BOARD = tomllib.loads((ROOT / "board.toml").read_text(encoding="utf-8"))
@@ -49,16 +50,22 @@ def dtb(panel):
                        len(strings), len(nodes)) + bytes(16) + nodes + strings
 
 
-def image(*, boot=4, tree="tm", panel="tm", stage=TM, firmware=TM, args=ARGS,
-          disk=None, corrupt=False, environment=None, omit=None, board=None):
-    env = {"usr/lib/firmware/novatek/liuqin/novatek_nt36532_m81_fw_tm.bin": firmware}
+def pack_files(panel="tm", stage=TM):
+    return {"installer.dtb": dtb(panel), "start.bin": b"menu" + stage, "linux.gz": gzip.compress(b"linux"),
+            "front.bin": b"front", "tail.dtb": dtb("tm"), "page.bin": bytes(4096),
+            "payload.zst": b"payload", "manifest.bin": b"manifest"}
+
+
+def image(*, boot=4, tree="tm", panel="tm", stage=TM, firmware=None, args=ARGS,
+          disk=None, corrupt=None, environment=None, omit=None, missing=None, board=None):
+    env = {TOUCH: TM} if firmware is None else dict(firmware)
     for name in ("disk.py", "setup.py", "system.py"):
         source = (ROOT / "installer/tablet" / name).read_bytes().replace(b"\r\n", b"\n")
         if name == "disk.py" and disk:
             source = source.replace(b"124212218", disk)
         env["opt/installer/installer/tablet/" + name] = source
     first = packed(env)
-    files = {"installer.dtb": dtb(panel), "start.bin": b"menu" + stage, "linux.gz": gzip.compress(b"linux")}
+    files = pack_files(panel, stage)
     info = dict(version=VERSION, board=board or BOARD["board"]["description"], kernel_args=args,
                 environment=dict(initrd=len(first), initrd_sha256=sha(first)),
                 files={name: sha(data) for name, data in files.items()})
@@ -66,8 +73,10 @@ def image(*, boot=4, tree="tm", panel="tm", stage=TM, firmware=TM, args=ARGS,
         info["environment"].update(environment)
     if omit:
         del info["files"][omit]
+    if missing:
+        del files[missing]
     if corrupt:
-        files["linux.gz"] += b"!"
+        files[corrupt] += b"!"
     files["pack.json"] = json.dumps(info).encode()
     both = first + packed({"pack/" + name: data for name, data in files.items()})
     kernel, tail = b"kernel", dtb(tree)
@@ -113,15 +122,19 @@ def main():
         check("boot DTB", tree="csot")
         check("pack/installer.dtb: expected Tianma", panel="csot")
         check("pack/start.bin: expected Tianma", stage=CSOT)
-        check("initrd_env: expected Tianma", firmware=TM + CSOT)
+        for firmware in ({}, {"other": TM}, {TOUCH: b"wrong", "other": TM}, {TOUCH: TM + b"!"}):
+            check(f"initrd_env: {TOUCH} missing or differs", firmware=firmware)
+        check("initrd_env: unexpected CSOT", firmware={TOUCH: TM, "other": CSOT})
         check("forbidden touch-fw=0", args=ARGS.replace("touch-fw=1", "touch-fw=0"))
         check("forbidden usb=4", args=ARGS + " usb=4")
         check("forbidden exec-log=1", args=ARGS + " exec-log=1")
         check("expected exactly one gpu-turnip=1", args=ARGS.replace("gpu-turnip=1", "gpu-turnip=10"))
         check(f"expected exactly one {MINIMUM}", args=ARGS + " gpu-dcvs-min=99")
         check("invalid pack.json board", board="liuqin 12GB/256GB")
-        check("pack/linux.gz sha256 mismatch", corrupt=True)
-        check("files missing start.bin", omit="start.bin")
+        for name in pack_files():
+            check(f"files missing {name}", omit=name)
+            check(f"missing pack/{name}", missing=name)
+            check(f"pack/{name} sha256 mismatch", corrupt=name)
         check("environment.initrd size mismatch", environment={"initrd": 1})
         check("environment.initrd_sha256 mismatch", environment={"initrd_sha256": "0" * 64})
         check("disk.py: missing or differs", disk=b"61734906")

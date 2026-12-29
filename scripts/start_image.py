@@ -188,10 +188,16 @@ def android_parts(image):
     """What make() needs of Android's boot image. The bootloader takes the header and the ramdisk from the image it starts, whatever is
     chosen later: this tablet has no init_boot, so the ramdisk Android starts with is the one in here, and the version of its security
     patches is in the header. `keep` is the rest, with zeros for the kernel and the ramdisk where those are in the new image anyway."""
-    page, kernel, ramdisk, *_ = boot_parts(image)
-    if struct.unpack_from('<I', image, 40)[0] < 3:
+    return android_from_parts(image, boot_parts(image))
+
+
+def android_from_parts(image, boot, raw=None):
+    """Reuse the same kernel object for which unpacked_kernel returned raw."""
+    page, kernel, ramdisk, *_ = boot
+    if struct.unpack_from('<I', page, 40)[0] < 3:
         raise Bad("Android's boot image is of an older kind than this tablet has")
-    raw = unpacked_kernel(kernel)
+    if raw is None:
+        raw = unpacked_kernel(kernel)
     blank = bytearray(image)
     if raw is kernel:
         blank[len(page):len(page) + len(kernel)] = bytes(len(kernel))
@@ -268,11 +274,17 @@ def make(stage, macos, android=None, installer=None, about=None, level=6):
 def read(image):
     """The parts of an image make() wrote, or None."""
     try:
-        page, kernel, ramdisk, *_ = boot_parts(image)
-        raw = gunzip(kernel)[0]
+        boot = boot_parts(image)
+        raw = gunzip(boot[1])[0]
     except Bad:
         return None
-    if raw[0x40:0x48] != MAGIC:
+    return menu_parts(boot, raw)
+
+
+def menu_parts(boot, raw):
+    """Only a gzip kernel can be a start image written by make()."""
+    page, kernel, ramdisk, *_ = boot
+    if kernel[:2] != b'\x1f\x8b' or raw[0x40:0x48] != MAGIC:
         return None
     values = list(TABLE.unpack_from(raw, 0x40))
     line, values = values[-1], values[2:-1]

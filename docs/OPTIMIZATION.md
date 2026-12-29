@@ -352,3 +352,11 @@ Select-String -Path ../hz120.log -Pattern 'liuqin-display:'
 - **10.3 缓冲区纹理**。[布局检查](../userland/metal/driver/TextureLayout.h)只接受单张二维图像或单行纹素缓冲区。先扣除偏移和末行有效字节，再用剩余空间判断前面各行能否放下。[C++20 测试](../userland/metal/tests/texture_layout.cpp)覆盖行填充、恰好放满、越界、算术溢出和 32 位行距上限。
 
 以上仅做主机验证，未在平板上执行安装或 GPU 测试。
+
+## Part 11 · 安装包完整性、触控固件路径与启动镜像识别
+
+- **11.1 必需文件**。[发行校验脚本](../scripts/verify-installer-image.py)按平板端 `Pack.ready()` 的要求检查全部 8 个文件。每个文件都要在 `pack.json` 中声明，且归档中的内容必须与 SHA-256 摘要一致。额外声明的文件也会校验。
+- **11.2 天马固件**。解析 `initrd_env` 的 CPIO 后，逐字节比对 `usr/lib/firmware/novatek/liuqin/novatek_nt36532_m81_fw_tm.bin` 与仓库固件。其他位置的正确副本无法替代该文件。发行校验仍排除环境和启动阶段中的 CSOT 固件。[合成镜像测试](../scripts/check-installer-verify.py)覆盖 v2、v4 和文件缺失、损坏、错放等情况。
+- **11.3 Android 内核**。`Present` 复用同一次解析和解压的结果。识别普通 gzip Android 镜像时，`gunzip()` 调用从 3 次降到 1 次。压缩内核在 `keep` 中保留原始字节，未压缩内核对应区域填零。[恢复测试](../scripts/check-installer-recovery.py)统计调用次数，经过启动菜单重建后逐字节比对原镜像，并检查旧版 macOS 和无效输入。
+
+以上仅做主机验证，未在平板上测试或测量启动耗时。

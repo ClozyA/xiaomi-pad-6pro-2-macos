@@ -9,7 +9,10 @@
  * writes one of them. It keeps to ordinary power (about 15 to 18 W) until this side has done what Xiaomi's system does: shown both fuel
  * gauges and the adapter to be Xiaomi's by a challenge, and set "PD verified". That permission is given here only while the connector's
  * temperature reaches the firmware as well (which protects the connector by it but cannot measure it), the battery is not hot and the
- * system is awake; it is taken back when one of these ends.
+ * system is awake; it is taken back when one of these ends. The firmware looks at the permission only when a fast charge begins: one that
+ * runs goes on without it (seen on the tablet: 3.4 A for 90 s and more). So a fast charge is stopped as well, by suspending the input for
+ * a second ("input suspend", as Xiaomi's kernel has it), after which the firmware begins anew and finds no permission. The charge pumps'
+ * current tells whether that worked. If it did not after three times, the input stays suspended until the reason has gone.
  *
  * Chargers of other makers: one with a programmable contract (USB PD's PPS) gets the permission too when it does not answer Xiaomi's
  * challenge, for as long as that contract stands. Xiaomi's system does not go that far; the Linux port of this tablet does. The firmware
@@ -30,6 +33,10 @@ enum {
     ChargePump1Current, ChargePump2Current, ChargePumpVoltage, ChargePumpBatteryVoltage,
     ChargePortState, ChargeVdmVersion, ChargeVdmVoltage, ChargeVdmTemperature, ChargeDiagnosticCount
 };
+/* The end of a fast charge: the input is to be suspended, is suspended, is to be given back; the pumps are to be looked at. */
+enum {ChargeStopNone, ChargeStopSuspend, ChargeStopHeld, ChargeStopResume, ChargeStopCheck};
+/* Which chargers may charge fast: Xiaomi's; any with PPS, after a try at Xiaomi's challenge; the same without that try, to test PPS. */
+enum {ChargeXiaomiOnly, ChargeAnyPps, ChargePpsUntried};
 /* Why fast charging is not permitted now. */
 enum {
     ChargeNoSupply = 1, ChargeGaugesOpen = 2, ChargeAdapterOpen = 4, ChargeConnectorUnknown = 8, ChargeBatteryUnknown = 16,
@@ -50,7 +57,8 @@ typedef struct {
     int32_t result, last_result, host_ready;
     uint8_t online, enabled, slave, tries, seed_index, vdm_command, diagnostic_cursor, diagnostic_due, cancelled;
     uint8_t purpose, contract_step, attempts, parked, matched;
-    uint8_t allow_standard, standard;   /* other makers' PPS chargers: whether they may, and whether this is one with its contract */
+    uint8_t allow_standard, standard;   /* other makers' PPS chargers: ChargeXiaomiOnly and so on, and whether this is one with its contract */
+    uint8_t host_asked;           /* the owner has asked for the data role in this try */
     int32_t adapter_result;       /* how the last try at Xiaomi's challenge ended */
     uint8_t challenge[32], expected[32];
     /* the permission */
@@ -60,6 +68,10 @@ typedef struct {
     int32_t connector_tenths, battery_hundredths;
     uint64_t write_due_ms, connector_ms, battery_ms;   /* when the firmware last took a temperature; when the battery's was last read */
     uint8_t battery_hot, connector_hot, asleep;
+    /* the end of a fast charge that has lost its permission */
+    uint8_t running, stop, stop_tries;   /* a fast charge may run; ChargeStopNone and so on; how often it was stopped in vain */
+    uint32_t stops;
+    uint64_t stop_due_ms;
     uint8_t leaving;              /* switched off: only the end of the permission is still to be written */
 } ShengChargeAuth;
 
@@ -77,6 +89,8 @@ void sheng_charge_auth_observe(ShengChargeAuth *, int online, uint64_t now_ms);
 void sheng_charge_auth_connector(ShengChargeAuth *, int32_t tenths);
 void sheng_charge_auth_battery(ShengChargeAuth *, int32_t hundredths, uint64_t now_ms);
 void sheng_charge_auth_sleep(ShengChargeAuth *, int asleep);
+/* Whether the firmware may charge fast, or is still being kept from it: before the system sleeps this must have ended. */
+int sheng_charge_auth_active(const ShengChargeAuth *);
 /* What the firmware reads back as "PD verified", as part of a refresh. */
 void sheng_charge_auth_readback(ShengChargeAuth *, int32_t value);
 /* All requests share the battery manager's serialized GLINK queue. A due change of the permission and a new connector temperature go

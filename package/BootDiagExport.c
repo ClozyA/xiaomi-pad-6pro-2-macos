@@ -359,10 +359,12 @@ SYSCTL_PROC(_kern, OID_AUTO, unixnu_fp_calls, CTLTYPE_STRING | CTLFLAG_RD | CTLF
 extern volatile int32_t native_battery_stats[16] __attribute__((weak_import));
 extern volatile int32_t native_battery_raw[10] __attribute__((weak_import));
 extern volatile int32_t native_charger_stats[16] __attribute__((weak_import));
-extern volatile int32_t native_charger_auth_stats[40] __attribute__((weak_import));
+extern volatile int32_t native_charger_auth_stats[42] __attribute__((weak_import));
+extern volatile uint32_t native_usb_stats[54] __attribute__((weak_import));
+extern volatile uint32_t native_ucsi_role_stats[4] __attribute__((weak_import));
 static int unixnu_charger_diag SYSCTL_HANDLER_ARGS {
 #pragma unused(oidp, arg1, arg2)
-  char text[1280];
+  char text[1408];
   size_t at = 0;
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wformat-nonliteral"
@@ -398,7 +400,7 @@ static int unixnu_charger_diag SYSCTL_HANDLER_ARGS {
     static const char f_pump[] BDE_DC =
       "charger-pumps: ok=%d/%d bus_current=%d/%d bus_voltage=%d battery_voltage=%d\n";
     static const char f_guard[] BDE_DC =
-      "charger-guard: permitted=%d blocked=%x connector=%d adc=%d fed=%d tries=%d battery=%d given=%d\n";
+      "charger-guard: permitted=%d blocked=%x connector=%d adc=%d fed=%d tries=%d battery=%d given=%d stop=%d stopped=%d\n";
     const volatile int32_t *a = native_charger_auth_stats;
     int n = snprintf(text + at, sizeof text - at, f_auth,
                      a[0], a[1], a[2], a[3], a[4], a[5], a[6], a[7], a[8], a[9], a[10], a[11], a[12], a[13]);
@@ -409,7 +411,15 @@ static int unixnu_charger_diag SYSCTL_HANDLER_ARGS {
     n = snprintf(text + at, sizeof text - at, f_pump,
                  a[22], a[23], a[24], a[25], a[26], a[27]);
     if (n > 0) at += (size_t)n < sizeof text - at ? (size_t)n : sizeof text - at - 1;
-    n = snprintf(text + at, sizeof text - at, f_guard, a[32], a[33], a[34], a[35], a[36], a[37], a[38], a[39]);
+    n = snprintf(text + at, sizeof text - at, f_guard, a[32], a[33], a[34], a[35], a[36], a[37], a[38], a[39], a[40], a[41]);
+    if (n > 0) at += (size_t)n < sizeof text - at ? (size_t)n : sizeof text - at - 1;
+  }
+  // QcomUcsi.h: the port manager, and what became of the host data role that Xiaomi's chargers are asked for.
+  if (&native_usb_stats && &native_ucsi_role_stats) {
+    static const char f_role[] BDE_DC =
+      "charger-role: ucsi=%x status=%x cci=%x changes=%x connections=%u asked=%u busy=%u why=%x\n";
+    const volatile uint32_t *u = native_usb_stats, *r = native_ucsi_role_stats;
+    int n = snprintf(text + at, sizeof text - at, f_role, u[40], u[41], u[42], u[43], r[0], r[1], r[2], r[3]);
     if (n > 0) at += (size_t)n < sizeof text - at ? (size_t)n : sizeof text - at - 1;
   }
 #pragma clang diagnostic pop
@@ -815,7 +825,7 @@ static int unixnu_fast_charge SYSCTL_HANDLER_ARGS {
   if (auth) return auth;
   return sheng_battery_fast_charge(1, value) < 0 ? EINVAL : 0;
 }
-static const char d_fast_charge[] BDE_DC = "Fast charging until the next restart (0=off, 1=on, 2=Xiaomi's chargers only)";
+static const char d_fast_charge[] BDE_DC = "Fast charging until the next restart (0=off, 1=on, 2=Xiaomi's chargers only, 3=PPS without Xiaomi's handshake)";
 SYSCTL_PROC(_kern, OID_AUTO, fastcharge, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, NULL, 0, unixnu_fast_charge, "I",
             d_fast_charge);
 

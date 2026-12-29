@@ -44,7 +44,7 @@ extern "C" int sheng_buttons_sleep_check(void);
 extern "C" volatile uint32_t native_keyboard_lid_closed;   // ButtonProbe.cpp: the lid as macOS was last told
 extern "C" void boot_reset_watchdog_ping(void);
 extern "C" void sheng_wifi_awdl_sleep_quiesce(void);   // WifiAwdl.cpp
-extern "C" void sheng_battery_sleep(int sleeping);   // ShengBattery.cpp: waits up to 0.5 s for the end of fast charging
+extern "C" void sheng_battery_sleep(int sleeping);   // ShengBattery.cpp: waits up to 3 s for the end of fast charging
 extern "C" void sheng_wifi_sleep_radio(int sleeping);   // WifiNet.cpp: waits up to 2 s for the radio to go off
 extern "C" {
 // Read by BootLog.c and BootDiagExport.c: [0] stage (1 probing, 2 registered, negatives: the step that failed), [1] waits prepared,

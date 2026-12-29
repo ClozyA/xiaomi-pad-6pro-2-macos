@@ -2,7 +2,8 @@
 """Host checks of fast charging: package/ShengChargeAuth.c against a model of liuqin's charger firmware with Xiaomi's gauges and adapter
 (property numbers of Xiaomi's kernel source) and with chargers of other makers, the properties package/ShengBattmgr.c reads, and package/ConnectorTemp.h against a model of
 the PMIC's converter. What must hold: fast charging is permitted only after both gauges answered right, to a charger that did so too or that has a PPS contract, and while the
-connector's temperature reaches the firmware, the battery is not hot and the system is awake; and nothing sets a voltage or a current."""
+connector's temperature reaches the firmware, the battery is not hot and the system is awake; a fast charge that runs, which the firmware
+does not end when it loses the permission, is stopped as well, and the input is given back afterwards; and nothing sets a voltage or a current."""
 import ctypes
 import hashlib
 import hmac
@@ -63,7 +64,7 @@ void auth_init(void (*random)(void *, uint32_t), void (*hmac)(const uint8_t *, u
 }
 void auth_switch(void (*random)(void *, uint32_t), void (*hmac)(const uint8_t *, uint32_t, const uint8_t *, uint32_t, uint8_t *), int mode, uint64_t now) {
     const ShengChargeCrypto crypto = {random, hmac};
-    sheng_charge_auth_switch(&a, &crypto, mode != 0, mode == 1, now);
+    sheng_charge_auth_switch(&a, &crypto, mode != 0, mode == 1 ? ChargeAnyPps : mode == 3 ? ChargePpsUntried : ChargeXiaomiOnly, now);
 }
 int auth_enabled(void) {return a.enabled;}
 void auth_observe(int online, uint64_t now) {sheng_charge_auth_observe(&a, online, now);}
@@ -84,7 +85,10 @@ int auth_written(void) {return a.written;}
 uint32_t auth_blocked(void) {return a.blocked;}
 int auth_attempts(void) {return a.attempts;}
 int auth_standard(void) {return a.standard;}
-int auth_host_wait(void) {return a.state == ChargeHostRole;}
+int auth_host_wait(void) {const int first = !a.host_asked; if (a.state != ChargeHostRole) return 0; a.host_asked = 1; return 1 + first;}
+int auth_active(void) {return sheng_charge_auth_active(&a);}
+int auth_retries(void) {return (int)a.retries;}
+int auth_last(void) {return a.last_result;}
 int auth_finished(void) {return a.state == ChargeDone || a.state == ChargeFailed;}
 int auth_failed(void) {return a.state == ChargeFailed;}
 /* The board's properties one slow refresh asks for, in order. */
@@ -115,8 +119,8 @@ TABLES = {name: [bytes.fromhex(x) for x in re.findall(r'"([0-9a-f]+)"', body)]
           for name, body in re.findall(r'(\w+)\[\] = \{(.*?)\};', SOURCE, re.S) if '"' in body}
 GAUGE_KEY, SEEDS, ADAPTER_KEYS = TABLES['gauge_keys'][0], TABLES['session_seeds'], TABLES['adapter_keys']
 # Numbers of Xiaomi's kernel source for this tablet, written out here on their own.
-DIGEST, CONNECTOR, AUTHENTIC, REAL_TYPE, VDM, PORT, ADAPTER_ID, SVID, PERMIT, PDO2, VDM_STATE, SLAVE = 1, 2, 3, 6, 7, 16, 17, 18, 19, 20, 21, 139
-MAY_WRITE = {DIGEST, CONNECTOR, AUTHENTIC, SLAVE, PERMIT} | {VDM + i for i in range(1, 8)}
+DIGEST, CONNECTOR, AUTHENTIC, REAL_TYPE, VDM, PORT, ADAPTER_ID, SVID, PERMIT, PDO2, VDM_STATE, PUMP, SUSPEND, SLAVE = 1, 2, 3, 6, 7, 16, 17, 18, 19, 20, 21, 24, 37, 139
+MAY_WRITE = {DIGEST, CONNECTOR, AUTHENTIC, SLAVE, PERMIT, SUSPEND} | {VDM + i for i in range(1, 8)}
 
 
 def words(data):
@@ -131,12 +135,14 @@ class Tablet:
         self.supply = dict(real=8, port=31, pdo2=0x9c, svid=0x2717, genuine=True, contract_ms=0, host=1) | supply
         self.gauges = [GAUGE_KEY, TABLES['gauge_keys'][1]]
         self.props, self.log, self.problems, self.challenge, self.permit = {AUTHENTIC: 0, SLAVE: 0}, [], [], None, None
-        self.connector, self.battery, self.refuse, self.silent, self.host_asked = 300, 3000, {}, {}, 0
+        self.connector, self.battery, self.refuse, self.silent, self.host_asked, self.host_since = 300, 3000, {}, {}, 0, 0
         self.attached_ms = self.last_battery = 0
+        self.fast = False                                  # begins with the permission and a contract; only no input ends it
+        self.stubborn, self.dark = 0, False                # how many times suspending does not end it; whether "no supply" is read meanwhile
         lib.auth_init(*(crypto if enabled else (type(crypto[0])(), type(crypto[1])())), standard)
 
     def attach(self, on=True):
-        self.online, self.attached_ms = on, self.now
+        self.online, self.attached_ms, self.fast = on, self.now, False
         self.props[PERMIT] = 1 if self.permit else 0      # the firmware keeps what was written
         self.lib.auth_reconnect(self.now)                  # UCSI: another connection
         self.lib.auth_observe(int(on), self.now)
@@ -167,12 +173,21 @@ class Tablet:
                 self.props[prop] = value
                 if prop == PERMIT:
                     self.permit = value
+                if prop == SUSPEND:
+                    if value not in (0, 1):
+                        self.problems.append(f'suspend {value}')
+                    if value and self.stubborn:
+                        self.stubborn -= 1
+                    elif value:
+                        self.fast = False
+                    if self.dark:
+                        self.lib.auth_observe(int(self.online and not value), self.now)
             if prop == DIGEST:
                 self.challenge = (frame[48], frame[16:48])
                 return frame
             if VDM < prop <= VDM + 7:
                 command = prop - VDM
-                if not self.supply['host'] or self.supply['svid'] != 0x2717:
+                if self.supply['host'] == 0 or self.supply['svid'] != 0x2717:
                     return scalar()       # no answer from this adapter: the state stays
                 if command == 4:
                     self.seed = SEEDS.index(words(frame[16:32]))
@@ -193,13 +208,16 @@ class Tablet:
             return frame[:12] + struct.pack('<I', prop) + words(digest[:16])
         there = self.online and self.now - self.attached_ms >= self.supply['contract_ms']
         live = {REAL_TYPE: self.supply['real'] if there else 0, PORT: self.supply['port'] if there else 25,
-                PDO2: self.supply['pdo2'] if there else 0, SVID: self.supply['svid'] if there else 0, ADAPTER_ID: 0xa661}
+                PDO2: self.supply['pdo2'] if there else 0, PUMP: 1400 if self.fast else 39, SVID: self.supply['svid'] if there else 0, ADAPTER_ID: 0xa661}
         return scalar(live[prop] if prop in live else self.props.get(prop, 0))
 
     def run(self, ms, observe=True):
         lib, out = self.lib, (ctypes.c_uint8 * 52)()
         end, tick, stuck = self.now + ms, self.now, 0
         while self.now < end:
+            contract = self.online and self.now - self.attached_ms >= self.supply['contract_ms']
+            if self.permit and contract and not self.props.get(SUSPEND) and self.supply['real'] == 8:
+                self.fast = True
             if self.now >= tick:
                 tick += 1000
                 if self.online and self.connector is not None:
@@ -212,9 +230,13 @@ class Tablet:
                         lib.auth_observe(int(self.online), self.now)
             n = lib.auth_guard(self.now, out)
             if not n:
-                if lib.auth_host_wait():
-                    self.host_asked += 1
-                    lib.auth_host(1 if self.supply['host'] else -95)
+                if wants := lib.auth_host_wait():
+                    self.host_asked += wants == 2
+                    host = self.supply['host']
+                    self.host_since = self.now if wants == 2 else self.host_since
+                    if callable(host):      # by the try's number and how long it has been waited for
+                        host = host(self.host_asked, self.now - self.host_since)
+                    lib.auth_host(1 if host == 1 else host if host is not None and host < 0 else 0 if host is None else -95)
                 n = lib.auth_next(self.now, out)
             if n:
                 reply = self.answer(bytes(out[:n]))
@@ -278,29 +300,49 @@ def main():
         check(given < 12000, f'permitted after {given} ms')
 
         # What takes the permission back, and what brings it back.
-        t.battery = 4500; t.run(11000); check(t.permit == 0 and lib.auth_blocked() == 32, 'battery at 45 degrees')
-        t.battery = 4300; t.run(11000); check(t.permit == 0, 'battery at 43 degrees after 45')
+        check(t.fast and not t.writes(SUSPEND), 'a fast charge runs')
+        t.battery = 4500; t.run(11000); check(t.permit == 0 and lib.auth_blocked() == 32 and not t.fast, 'battery at 45 degrees')
+        check(t.writes(SUSPEND) == [1, 0], f'stopped by one short suspend: {t.writes(SUSPEND)}')
+        held = [when for when, p, _ in t.log if p == SUSPEND]; check(1000 <= held[1] - held[0] <= 1100, f'for {held[1] - held[0]} ms')
+        t.battery = 4300; t.run(11000); check(t.permit == 0 and t.writes(SUSPEND) == [1, 0], 'battery at 43 degrees after 45')
         t.battery = 4200; t.run(11000); check(t.permit == 1, 'battery cooled to 42 degrees')
-        t.connector = 650; t.run(2100); check(t.permit == 0 and lib.auth_blocked() == 64, 'connector at 65 degrees')
+        t.connector = 650; t.run(2300); check(t.permit == 0 and lib.auth_blocked() == 64 and not t.fast, 'connector at 65 degrees')
         check(t.props[CONNECTOR] == 650, 'the firmware has the temperature that stopped it')
-        t.connector = 500; t.run(2100); check(t.permit == 1, 'connector cooled to 50 degrees')
+        t.connector = 500; t.run(5000); check(t.permit == 1 and t.fast, 'connector cooled to 50 degrees')
         t.connector = -55; t.run(2100); check(t.props[CONNECTOR] == -55 and t.permit == 1, 'a temperature below zero')
         t.connector = None; t.run(9000); check(t.permit == 1, 'the connector unread for 9 s')
-        t.run(3000); check(t.permit == 0 and lib.auth_blocked() == 8, 'the connector unread for longer')
-        t.connector = 300; t.run(2100); check(t.permit == 1, 'the connector read again')
-        t.refuse = {CONNECTOR: 1000}; t.run(12500); check(t.permit == 0, 'the firmware refuses the temperature')
-        t.refuse = {}; t.run(2100); check(t.permit == 1, 'and takes it again')
-        t.battery = None; t.run(80000); check(t.permit == 0 and lib.auth_blocked() == 16, 'the battery unread')
+        t.run(3000); check(t.permit == 0 and lib.auth_blocked() == 8 and not t.fast, 'the connector unread for longer')
+        t.connector = 300; t.run(5000); check(t.permit == 1, 'the connector read again')
+        t.refuse = {CONNECTOR: 1000}; t.run(12500); check(t.permit == 0 and not t.fast, 'the firmware refuses the temperature')
+        t.refuse = {}; t.run(5000); check(t.permit == 1, 'and takes it again')
+        t.battery = None; t.run(80000); check(t.permit == 0 and lib.auth_blocked() == 16 and not t.fast, 'the battery unread')
         t.battery = 3000; t.run(2100); check(t.permit == 1, 'the battery read again')
-        lib.auth_sleep(1); t.run(20); check(t.permit == 0 and lib.auth_blocked() == 128, 'before the system sleeps')
-        lib.auth_sleep(0); t.run(2100); check(t.permit == 1, 'after the wake')
-        lib.auth_battery(4500, t.now); t.refuse = {PERMIT: 2}; t.run(5000)
-        check(t.permit == 0, 'a refused withdrawal is repeated')
+        check(lib.auth_active(), 'a permission to be taken back before a sleep')
+        lib.auth_sleep(1); t.run(20); check(t.permit == 0 and lib.auth_blocked() == 128 and lib.auth_active(), 'before the system sleeps')
+        t.run(1100); check(not t.fast and not lib.auth_active() and t.writes(SUSPEND)[-2:] == [1, 0], 'stopped, and the system may sleep')
+        lib.auth_sleep(0); t.run(5000); check(t.permit == 1 and t.fast, 'after the wake')
+        t.battery = 4500; t.last_battery = 0; t.refuse = {PERMIT: 2}; t.run(5000)
+        check(t.permit == 0 and not t.fast, 'a refused withdrawal is repeated')
         t.battery = 3000; t.last_battery = 0; t.silent = {PERMIT: 1}; t.run(9000); check(t.permit == 1, 'an unanswered permission is repeated')
         check(t.host_asked == 1, 'one change of the data role for all of this')
         t.attach(False); t.run(1000); check(t.permit == 0, 'unplugged')
         t.supply['svid'] = 0; t.supply['real'] = 2; before = len(t.log); t.attach(); t.run(30000)
         check(t.permit == 0 and 1 not in [v for _, p, v in t.log[before:] if p == PERMIT], 'an ordinary charger after it')
+
+        # The data role: slow, refused once, never settled.
+        t = tablet(host=lambda n, ms: 1 if ms >= 3000 else None); t.attach(); t.run(20000)
+        check(t.permit == 1 and 1 in t.writes(VDM + 6) and lib.auth_attempts() == 1, 'the data role after 3 s')
+        t = tablet(host=lambda n, ms: 1 if n > 1 else -95); t.attach(); t.run(20000)
+        check(t.permit == 1 and 1 in t.writes(VDM + 6) and lib.auth_attempts() == 2, 'the data role refused once: asked for again')
+        t = tablet(host=lambda n, ms: None, standard=0); t.attach(); t.run(60000)
+        check(t.permit == 0 and lib.auth_attempts() == 3 and t.host_asked == 3 and lib.auth_retries() == 2, 'a data role that never comes')
+        # Without a try at Xiaomi's challenge: any charger by its PPS contract alone, and none by a fixed one.
+        t = tablet(standard=2); t.attach(); t.run(12000)
+        check(t.permit == 1 and not t.host_asked and not any(VDM < p <= VDM + 7 for _, p, _ in t.log) and lib.auth_standard(),
+              f'by PPS alone: {[(w, p, v) for w, p, v in t.log if p != CONNECTOR]}')
+        t = tablet(standard=2, real=6); t.attach(); t.run(30000); check(t.permit == 0 and not t.host_asked, 'by PPS alone, a fixed contract')
+        t = tablet(); t.attach(); t.run(20000); t.switch(crypto, 3); t.run(100); check(t.permit == 0, 'switched to PPS alone')
+        t.run(10000); check(t.permit == 1 and lib.auth_standard() and t.host_asked == 1, 'and permitted again by it')
 
         # Contracts that come late, also after this side has stopped asking.
         for late in (3000, 30000):
@@ -352,12 +394,43 @@ def main():
         t = tablet(enabled=False); t.attach(); t.run(20000); check(not t.log, 'switched off, nothing is written')
         t.switch(crypto, 0); t.run(5000); check(not t.log, 'off once more')
         t.switch(crypto, 1); t.run(20000); check(t.writes(PERMIT) == [0, 1], 'switched on with a charger connected')
-        t.switch(crypto, 0); t.run(100); check(t.permit == 0 and not lib.auth_enabled(), 'switched off')
+        t.switch(crypto, 0); t.run(100); check(t.permit == 0 and not t.fast and lib.auth_enabled(), 'switched off, the input suspended')
+        t.run(5000); check(t.props[SUSPEND] == 0 and not lib.auth_enabled(), 'and given back')
         wrote = len(t.log); t.run(20000); t.attach(False); t.run(2000); t.attach(); t.run(20000)
         check(len(t.log) == wrote, 'and nothing is written after it')
         t.switch(crypto, 2); t.run(20000); check(t.permit == 1, 'on for Xiaomi\'s chargers')
         t.refuse = {PERMIT: 3}; t.switch(crypto, 0); t.run(1500); t.attach(False); t.run(300); t.attach(); t.run(12000)
         check(t.permit == 0 and not lib.auth_enabled(), 'switched off against refusals, the cable moved meanwhile')
+        # A fast charge that suspending does not end at once: tried three times, then held for as long as it is hot.
+        t = tablet(); t.attach(); t.run(20000); t.stubborn = 2; t.battery = 4500; t.run(25000)
+        check(not t.fast and t.writes(SUSPEND) == [1, 0] * 3, f'the third time ends it: {t.writes(SUSPEND)}')
+        t = tablet(); t.attach(); t.run(20000); t.stubborn = 3; t.battery = 4500; t.run(60000)
+        check(t.writes(SUSPEND) == [1, 0] * 3 + [1], f'then the input stays suspended: {t.writes(SUSPEND)}')
+        t.battery = 4100; t.run(20000); check(t.props[SUSPEND] == 0 and t.permit == 1 and t.fast, 'until it has cooled')
+        t = tablet(); t.attach(); t.run(20000); t.stubborn = 99; t.switch(crypto, 0); t.run(60000)
+        check(t.fast and lib.auth_enabled() and t.props[SUSPEND] == 0 and len(t.writes(SUSPEND)) == 6, 'switched off in vain: watched on')
+        fed = t.log[-1]; check(fed[1] == CONNECTOR and t.now - fed[0] < 2000, 'the firmware still gets the connector\'s temperature')
+        t.stubborn = 0; t.connector = 660; t.run(5000); check(not t.fast, 'and a hot connector stops it')
+        t = tablet(); t.attach(); t.run(20000); t.stubborn = 99; t.switch(crypto, 0); t.run(60000); t.attach(False); t.run(3000)
+        check(not lib.auth_enabled() and not t.permit, 'or the end of the supply')
+        # Suspended, the firmware may read "no supply"; the cable may be pulled at every step of it; a refusal and a lost answer.
+        t = tablet(); t.dark = True; t.attach(); t.run(20000); t.battery = 4500; t.run(20000)
+        check(not t.fast and t.props[SUSPEND] == 0 and t.permit == 0, 'no supply while suspended')
+        t.battery = 4000; t.run(40000); check(t.permit == 1 and t.fast, 'and it goes on afterwards')
+        for ms in range(0, 6000, 170):
+            t = tablet(); t.attach(); t.run(20000); t.connector = 700; t.run(ms); t.attach(False); t.run(3000)
+            check(not t.permit and not t.props.get(SUSPEND) and not t.fast, f'unplugged {ms} ms after it got hot')
+            t.connector = 300; t.attach(); t.run(25000); check(t.permit == 1 and t.fast and not t.props.get(SUSPEND), f'and plugged in again, {ms}')
+        for fault in ('refuse', 'silent'):
+            for count in (1, 3):
+                t = tablet(); t.attach(); t.run(20000); setattr(t, fault, {SUSPEND: count, PUMP: 1}); t.connector = 700; t.run(25000)
+                check(not t.fast and t.props[SUSPEND] == 0, f'{fault} {count}: {t.writes(SUSPEND)}')
+        # Each of the reasons ends a fast charge soon after it has come up, and the input never stays suspended for longer than the hold.
+        t = tablet(); t.attach(); t.run(20000)
+        for _ in range(5):
+            lib.auth_sleep(1); t.run(1500); check(not t.fast and not t.props[SUSPEND], 'asleep'); lib.auth_sleep(0); t.run(12000)
+            check(t.fast, 'awake')
+
         t = tablet(svid=0); t.attach(); t.run(20000); check(t.permit == 1, 'a PPS charger')
         t.switch(crypto, 2); t.run(20000); check(t.permit == 0, 'which Xiaomi\'s alone leaves out')
         t.switch(crypto, 1); t.run(20000); check(t.permit == 1, 'and 1 takes in again')
@@ -366,6 +439,8 @@ def main():
             check(t.permit == 0 and not lib.auth_enabled(), f'switched off after {ms} ms')
             t.switch(crypto, 1); t.run(20000); check(t.permit == 1, f'and on again after {ms} ms')
         for t in tablets:
+            on = [when for when, p, v in t.log if p == SUSPEND and v]
+            check(all(b - a >= 1000 for a, b in zip(on, on[1:])), 'the input is not suspended again at once')
             check(not t.problems, f'{t.supply}: {sorted(set(t.problems))}')
 
         properties = (ctypes.c_uint8 * 32)()

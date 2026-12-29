@@ -18,9 +18,15 @@ on:
         type: choice
         options: ["19", "15", "9"]
         default: "19"
+      pack_run_id:
+        description: Optional previous workflow run ID to reuse its tm512-pack artifact (skips macOS job)
+        type: string
+        required: false
+        default: ""
 
 permissions:
   contents: read
+  actions: read
 
 concurrency:
   group: tm512-installer-${{ github.ref }}
@@ -32,6 +38,7 @@ env:
 jobs:
   build-pack:
     name: Build macOS pack (${{ inputs.version }})
+    if: ${{ inputs.pack_run_id == '' }}
     runs-on: macos-26
     timeout-minutes: 360
     defaults:
@@ -128,6 +135,64 @@ jobs:
           bash source/scripts/build-mac.sh images
           df -h "$GITHUB_WORKSPACE"
 
+      - name: Reuse verified 26C5035r APFS data seed from upstream 0.1.7 (saves ~50 min)
+        run: |
+          set -euo pipefail
+          PROJ="$GITHUB_WORKSPACE"
+          T="$PROJ/tools"
+          export PATH="$T/bin:$T/env/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+          mkdir -p "$PROJ/pack/seed"
+          curl -fsSL --retry 3 \
+            "https://github.com/fangjiejiee/xiaomi-pad-6pro-2-macos/releases/download/0.1.7/installer.img" \
+            -o "$PROJ/pack/upstream-0.1.7.img"
+          python3 - "$PROJ/source/scripts" "$PROJ/pack/upstream-0.1.7.img" "$PROJ/pack/seed" <<'PY'
+          import hashlib, json, pathlib, subprocess, sys
+
+          scripts_dir, img_path, out_dir = sys.argv[1], pathlib.Path(sys.argv[2]), pathlib.Path(sys.argv[3])
+          sys.path.insert(0, scripts_dir)
+          import start_image as si
+
+          EXPECTED = "e57333ea9df575922e7e0fdbd32bee7e646c2f23baf12a49920da04c2b7cce79"
+          raw = img_path.read_bytes()
+          got = hashlib.sha256(raw).hexdigest()
+          assert got == EXPECTED, f"upstream 0.1.7 sha256 mismatch: {got}"
+
+          _, _, both, _, _ = si.boot_parts(raw)
+          split = both.find(bytes.fromhex("28b52ffd"), 1)
+          while split > 0:
+              r = subprocess.run(["zstd", "-qcd"], input=both[:split], capture_output=True)
+              if r.returncode == 0:
+                  break
+              split = both.find(bytes.fromhex("28b52ffd"), split + 1)
+          assert split > 0, "failed to split initrd/pack streams"
+          pack_cpio = subprocess.run(["zstd", "-qcd"], input=both[split:], capture_output=True, check=True).stdout
+
+          i, extracted = 0, {}
+          while i < len(pack_cpio):
+              assert pack_cpio[i:i + 6] == b"070701"
+              size = int(pack_cpio[i + 54:i + 62], 16)
+              n = int(pack_cpio[i + 94:i + 102], 16)
+              name = pack_cpio[i + 110:i + 109 + n].decode()
+              i = (i + 110 + n + 3) & ~3
+              body = pack_cpio[i:i + size]
+              i = (i + size + 3) & ~3
+              if name in ("pack/seed/seed.dbr", "pack/seed/sizes.bin", "pack/seed/sizes.json"):
+                  fname = name.rsplit("/", 1)[1]
+                  (out_dir / fname).write_bytes(body)
+                  extracted[fname] = hashlib.sha256(body).hexdigest()
+              if name == "TRAILER!!!":
+                  break
+
+          assert set(extracted) == {"seed.dbr", "sizes.bin", "sizes.json"}, f"missing seed files: {extracted}"
+          sizes = json.loads((out_dir / "sizes.json").read_text())
+          assert sizes["seed"] == extracted["seed.dbr"], "seed.dbr sha256 mismatch"
+          assert len(sizes["sizes"]) == 115, f"unexpected size table count: {len(sizes['sizes'])}"
+          print("Reused verified 0.1.7 pack/seed:", extracted)
+          PY
+          cp "$PROJ/pack/seed/seed.dbr" "$PROJ/pack/blank.dbr"
+          rm -f "$PROJ/pack/upstream-0.1.7.img"
+          ls -lh "$PROJ/pack/seed"
+
       - name: Prepare verified root hashes and SHNGROOT manifest
         run: |
           set -euo pipefail
@@ -135,7 +200,6 @@ jobs:
           DEVICE="$PROJ/source"
           T="$PROJ/tools"
           WORK="$PROJ/UniXNU/out/liuqin/macos-27.3-26C5035r/liuqin_macos"
-          IMAGE="$PROJ/UniXNU/out/ipsw/26C5035r/141-22233-021.dmg"
 
           export RUSTUP_HOME="$T/rustup" CARGO_HOME="$T/cargo" UNIXNU_UEFI="$PROJ/uefi-sheng" CLANG_BIN="$T/uefi-toolchain/"
           export PATH="$T/bin:$T/env/bin:$T/cargo/bin:$T/mtools/bin:$T/platform-tools:/usr/bin:/bin:/usr/sbin:/sbin"
@@ -143,17 +207,8 @@ jobs:
           export UNIXNU_KERNELCACHE="$PROJ/UniXNU/out/ipsw/26C5035r/kernelcache.decompressed"
           export UNIXNU_DEVICE="$DEVICE"
 
-          UUID=$(sed -n 's/^CONFIG_XNU_OWNER_DATA_VOLUME_UUID="\([0-9A-F-]*\)"$/\1/p' "$DEVICE/configs/liuqin_macos_defconfig")
-          [ ${#UUID} -eq 36 ] || { echo "error: missing Data volume UUID" >&2; exit 1; }
-
-          mkdir -p "$PROJ/pack"
-          sudo /usr/bin/env PYTHONDONTWRITEBYTECODE=1 "$T/env/bin/python3" \
-            "$PROJ/UniXNU/scripts/make-macos-data-seed.py" "$IMAGE" "$PROJ/pack/blank.dbr" \
-            --gib 200 --volume-uuid "$UUID" --skip-setup
-          sudo chown "$(id -u):$(id -g)" "$PROJ/pack/blank.dbr"
-
           cd "$DEVICE"
-          UNIXNU_DATA_RAMDISK="$PROJ/pack/blank.dbr" python3 scripts/prepare-macos-install.py --page-size 16k
+          UNIXNU_DATA_RAMDISK="$PROJ/pack/seed/seed.dbr" python3 scripts/prepare-macos-install.py --page-size 16k
           python3 scripts/build-userdata-macos.py --page-size 16k
 
           # make-installer-pack.py only reads the first 4096-byte SHNGROOT manifest block of userdata-root.img
@@ -236,6 +291,7 @@ jobs:
   build-installer:
     name: Assemble installer.img (${{ inputs.version }})
     needs: build-pack
+    if: ${{ !failure() && !cancelled() && (needs.build-pack.result == 'success' || inputs.pack_run_id != '') }}
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
@@ -247,14 +303,24 @@ jobs:
       - name: Install Linux installer build dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            gcc-aarch64-linux-gnu clang lld llvm device-tree-compiler zstd make python3-fonttools
+          sudo apt-get install -y \
+            gcc-aarch64-linux-gnu libc6-dev-arm64-cross clang lld llvm device-tree-compiler zstd make python3-fonttools
 
-      - name: Download macOS pack artifact
+      - name: Download macOS pack artifact (current run)
+        if: ${{ inputs.pack_run_id == '' }}
         uses: actions/download-artifact@v4
         with:
           name: tm512-pack-${{ inputs.version }}
           path: _stage
+
+      - name: Download macOS pack artifact (reused run)
+        if: ${{ inputs.pack_run_id != '' }}
+        uses: actions/download-artifact@v4
+        with:
+          name: tm512-pack-${{ inputs.version }}
+          path: _stage
+          run-id: ${{ inputs.pack_run_id }}
+          github-token: ${{ github.token }}
 
       - name: Cache installer inputs
         uses: actions/cache@v4

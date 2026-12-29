@@ -191,6 +191,16 @@
 - 0.1.17 上读到的计数（开机以来，包括两次失败的登录）：FairPlayIOKit 被调用 10 次，全部成功；加密驱动没有拒绝任何一次；`dt_miss` 只留最近 64 条，登录那时的已经被盖掉，要在登录后一分钟内读。
 - 启动后先看：登录密码、睡眠后的锁屏、系统设置里要管理员密码的地方，都要和以前一样能用。
 
+### 0.1.19 上再登录（2026-12-29 23:52 +08）
+
+- 去掉 `aks-sls=3` 没有用：同一步，同样是两次 `Failed to initialize context: -44006`，最后 `Code=400`。参数在 0.1.20 里加回去了。密码和验证码这一段照样通过，机主收到过苹果发的 6 位验证码。
+- 这一次每 5 秒读一次计数。登录期间 FairPlayIOKit 一次也没有被调用，内核日志里没有拒绝的记录。
+- 那半分钟里在设备树上找不到的属性：`mlb-serial-number`、`syscfg-v2-data`、`ean-storage-present`、`product-id`、`housing-color`、`device-colors`、`region-info`，还有 `mac-address-wifi0`，后者两次，和失败的次数一样，也在同一个 5 秒里。
+- `mac-address-wifi0` 是平板自己的 Wi-Fi 地址，系统（MobileGestalt）从这里读。sheng 的 Wi-Fi 驱动从 2026-10-24（`f3d251e`）起就在 macOS 上登记它，两次写明登录成功的版本里都有；一加平板的加载程序也写。我们的驱动只在 iPadOS 上登记，macOS 上漏掉了。这是目前找到的第一处两个能登录的项目都有、我们没有的东西。
+- 已改（`LiuqinWifiPlatform.cpp`）：macOS 上登记 `en0` 正在用的那个地址，没有另编。电脑上的检查 `scripts/check-wifi-published-address.py` 通过，没有编译进镜像，没有在平板上试过。是不是 `-44006` 的原因要再登录一次才知道。
+- 启动后先看：`ioreg -p IODeviceTree -n chosen` 里有 `mac-address-wifi0`，和 `en0` 的地址一样；已存的 Wi-Fi 能自动连上，再连一个新的网络；`en0` 的名字没有变。
+- `mlb-serial-number` 等出厂编号照旧不补。
+
 ## 0.1.17 输完密码后黑的 8 秒（2026-12-29）
 
 - 102.0 秒登录，登录页留到约 116 秒，桌面 117.5 秒出现，这时 1440 个取样点里有 715 个是黑的，刚好不到一半，所以旧规则放行了。壁纸 125.5 秒才画好，中间就是机主看到的 8 秒。

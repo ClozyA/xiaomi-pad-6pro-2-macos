@@ -55,6 +55,8 @@ volatile uint32_t native_cpufreq_stage;
 volatile uint32_t native_cpufreq_gov[9];
 // Mode 4, per domain the sum of MHz x ns since the governor started, the ns it covers, and the highest level in MHz (LiuqinStatus.cpp)
 volatile uint64_t native_cpufreq_sum[3], native_cpufreq_sum_ns;
+// Domain state MHz x ns, falling back to the vote when the register reads zero.
+volatile uint64_t native_cpufreq_state_sum[3];
 volatile uint32_t native_cpufreq_max[3];
 // Mode 4: touch boosts started since boot
 volatile uint32_t native_cpufreq_boosts;
@@ -62,7 +64,7 @@ volatile uint32_t native_cpufreq_boosts;
 volatile uint32_t native_cpufreq_frame[2];
 // Mode 4, per domain: busy windows (busiest CPU >= 50 %), throttled ones among them, lowest domain state (MHz) in a throttled one
 volatile uint32_t native_cpufreq_throttle[9];
-// Mode 4, per domain over the last 10 s: windows whose busiest CPU was at least 90 % busy, those of them voted below the highest level,
+// Mode 4, per domain over the last 10 s: windows whose busiest CPU was at least 90 % busy, those of them voted below the allowed level,
 // the running frequency in them as a percentage of the vote
 volatile uint32_t native_cpufreq_ramp[9];
 // Mode 4, one record per 16 ms window while the diagnostic export holds a ring (BootDiagExport.c kernel.cpufreq.bin): the window's end
@@ -303,34 +305,39 @@ void governorThread(void *, wait_result_t) {
             Window &w = gDomain[d];
             if (!w.va || !(rd32(w.va, kRegEnable) & 1)) continue;
             Levels &l = gLevels[d];
+            const uint32_t prevStateKHz = (rd32(w.va, kRegDomainState) & 0xff) * kXoKHz;
             if (!ready[d]) {
                 buildLevels(d);
                 if (!l.count) continue;
-                w.preKHz = (rd32(w.va, kRegDomainState) & 0xff) * kXoKHz;
+                w.preKHz = prevStateKHz;
                 cur[d] = l.count - 1;
-                setLevel(d, cur[d]);
                 native_cpufreq_max[d] = l.khz[l.count - 1] / 1000;
+            }
+            const unsigned prevCur = cur[d];
+            if (!ready[d]) {
+                setLevel(d, prevCur);
                 ready[d] = true;
             }
+            const unsigned top = &native_heat_limit_pm
+                ? heat_limit_top(l.khz, 0, l.count - 1, native_heat_limit_pm[d]) : l.count - 1;
             unsigned want = l.count - 1;
             if (busy[d] < 900) {
-                const uint64_t need = l.khz[cur[d]] * busy[d] * 125 / 100000;
+                const uint64_t need = l.khz[prevCur] * busy[d] * 125 / 100000;
                 want = 0;
                 while (want + 1 < l.count && l.khz[want] < need) ++want;
             }
-            if (busy[d] >= 500 && cur[d] < l.count) {
-                const uint32_t stateKHz = (rd32(w.va, kRegDomainState) & 0xff) * kXoKHz;
+            if (busy[d] >= 500 && prevCur < l.count) {
                 volatile uint32_t *th = &native_cpufreq_throttle[d * 3];
                 th[0] = th[0] + 1;
-                if (stateKHz && stateKHz * 5 < l.khz[cur[d]] * 4) {
+                if (prevStateKHz && prevStateKHz * 5 < l.khz[prevCur] * 4) {
                     th[1] = th[1] + 1;
-                    if (!th[2] || stateKHz / 1000 < th[2]) th[2] = stateKHz / 1000;
+                    if (!th[2] || prevStateKHz / 1000 < th[2]) th[2] = prevStateKHz / 1000;
                 }
-                if (busy[d] >= 900 && stateKHz) {
+                if (busy[d] >= 900 && prevStateKHz) {
                     ++full[d];
-                    if (cur[d] + 1 < l.count) ++late[d];
-                    fullVote[d] += l.khz[cur[d]] / 1000;
-                    fullState[d] += stateKHz / 1000;
+                    if (prevCur < top) ++late[d];
+                    fullVote[d] += l.khz[prevCur] / 1000;
+                    fullState[d] += prevStateKHz / 1000;
                 }
             }
             if (framing)
@@ -344,11 +351,8 @@ void governorThread(void *, wait_result_t) {
                 else if (quiet[d] < 12)
                     while (want + 1 < l.count && l.khz[want] * 2 < l.khz[l.count - 1]) ++want;
             }
-            if (&native_heat_limit_pm) {
-                const unsigned top = heat_limit_top(l.khz, 0, l.count - 1, native_heat_limit_pm[d]);
-                if (want > top) want = top;
-                if (cur[d] > top) down[d] = 4;   // at once
-            }
+            if (want > top) want = top;
+            if (prevCur > top) down[d] = 4;   // at once
             if (want > cur[d]) {
                 cur[d] = want; down[d] = 0; setLevel(d, want); ++changes[d];
             } else if (want < cur[d]) {
@@ -356,18 +360,23 @@ void governorThread(void *, wait_result_t) {
             } else {
                 down[d] = 0;
             }
-            khzNs[d] += (uint64_t)l.khz[cur[d]] / 1000 * ns;
-            native_cpufreq_sum[d] = native_cpufreq_sum[d] + (uint64_t)l.khz[cur[d]] / 1000 * ns;
+            // The new vote applies to the next window.
+            const uint64_t voteNs = (uint64_t)l.khz[prevCur] / 1000 * ns;
+            const uint64_t stateNs = (uint64_t)(prevStateKHz ? prevStateKHz : l.khz[prevCur]) / 1000 * ns;
+            khzNs[d] += voteNs;
+            __atomic_fetch_add(&native_cpufreq_sum[d], voteNs, __ATOMIC_RELAXED);
+            __atomic_fetch_add(&native_cpufreq_state_sum[d], stateNs, __ATOMIC_RELAXED);
             busyNs[d] += busy[d] * ns / 10;
-            rec.vote_mhz[d] = (uint16_t)(l.khz[cur[d]] / 1000);
-            rec.state_mhz[d] = (uint16_t)((rd32(w.va, kRegDomainState) & 0xff) * kXoKHz / 1000);
+            rec.vote_mhz[d] = (uint16_t)(l.khz[prevCur] / 1000);
+            rec.state_mhz[d] = (uint16_t)(prevStateKHz / 1000);
             rec.busy_pm[d] = (uint16_t)busy[d];
         }
         IOLockUnlock(gLock);
         __atomic_store_n(&native_cpufreq_sum_ns, native_cpufreq_sum_ns + ns, __ATOMIC_RELEASE);
         if (native_cpufreq_rec *ring = native_cpufreq_ring) {
-            const uint32_t n = __atomic_fetch_add(&native_cpufreq_count, 1u, __ATOMIC_RELAXED);
+            const uint32_t n = __atomic_load_n(&native_cpufreq_count, __ATOMIC_RELAXED);
             ring[n & (kCpuFreqRing - 1)] = rec;
+            __atomic_store_n(&native_cpufreq_count, n + 1u, __ATOMIC_RELEASE);
         }
         if (winNs >= 10000000000ull) {
             for (unsigned d = 0; d < 3; ++d) {

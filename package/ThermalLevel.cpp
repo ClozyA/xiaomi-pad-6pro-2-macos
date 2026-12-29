@@ -37,6 +37,7 @@ extern "C" {
 // ThermalProbe.cpp: [0] stage (2: sampled), [1] samples; the hottest sensor of each group at the last sample.
 extern volatile uint32_t native_thermal_info[9] __attribute__((weak_import));
 extern volatile int32_t native_thermal_now[THERMAL_GROUPS] __attribute__((weak_import));
+bool sheng_thermal_snapshot(int32_t out[THERMAL_GROUPS]) __attribute__((weak_import));
 void sheng_thermal_sample(void) __attribute__((weak_import));
 int proc_selfpid(void);
 // This file's classes: the build takes the initializer out of __mod_init_func, the probe runs it.
@@ -67,7 +68,13 @@ unsigned currentLevel() {
         sheng_thermal_sample();
         sampled = native_thermal_info[0] == 2;
         samples = native_thermal_info[1];
-        if (sampled) for (unsigned g = 0; g < THERMAL_GROUPS; ++g) groups[g] = native_thermal_now[g];
+        if (sampled) {
+            if (sheng_thermal_snapshot) {
+                if (!sheng_thermal_snapshot(groups)) return gLevel.level;
+            } else {
+                for (unsigned g = 0; g < THERMAL_GROUPS; ++g) groups[g] = native_thermal_now[g];
+            }
+        }
     }
     return thermal_level_step(&gLevel, groups, sampled, samples);
 }

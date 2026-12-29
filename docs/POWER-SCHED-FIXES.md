@@ -82,3 +82,11 @@ Windows Python 3.13 + MinGW 下，`scripts/check-gpu-feedback.py` 通过。`scri
 SM8475 的 CPU0–3 属于 E 核。P 核集合为 `0xF0`，其中 CPU4–6 是同一频域的 A710 Gold（`0x70`），CPU7 是 X2 Prime（`0x80`）。角色 2 和 RT 应优先选择空闲 Gold，仅 CPU7 空闲时选 CPU7。两处停车判断均要求推荐的 P 核有 1–3 个且不含 CPU6，四核全推荐时不触发停车策略。
 
 `python scripts/check-sched-topology.py` 检查两个补丁的 hunk 行数和衔接，并编译提取的 C 代码，遍历 16 种 P 核组合。尚未上机验证。
+
+## 07 · 频率遥测修正、并发快照安全与诊断字段补齐
+
+CPUFreq 按刚结束窗口的投票档位和调档前的硬件读数记账。原 `cpu{i}-mhz` 保留投票均值，`cpu{i}-actual-mhz` 给出硬件状态均值。寄存器读零时，均值沿用该窗口的投票，环形记录保留原始零值。满载时已达到温控或低电量模式允许的最高档，不计升频延迟。
+
+温度读者按序列号校验整组快照，重试 64 次仍冲突就跳过本次更新。CPUFreq 先写完整记录再以 release 发布计数，启动诊断以 acquire 读取。新增 `heat-cpu0` 至 `heat-cpu2`（有效上限，千分比）和 `power-mode`（1 为低电量模式）。GPU 扩展字段缺失时显示 `-`，保留 MiPadTools 的 `busy` 百分比格式。
+
+Windows Python 3.13 + MinGW 下，`scripts/check-telemetry-sync.py` 读取温度快照和环形缓冲区尾记录各 100 万次，均无错配。MinGW 缺少 ASan、UBSan 库，`scripts/check-status.py` 去掉这两个编译选项并使用临时 .exe 后通过 142 项检查。尚未上机验证。

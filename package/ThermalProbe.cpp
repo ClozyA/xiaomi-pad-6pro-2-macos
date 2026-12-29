@@ -63,6 +63,7 @@ volatile int32_t native_thermal_limit[3][8];
 uint64_t sheng_cpu_idle_mach(int cpu) __attribute__((weak_import));
 void sheng_thermal_probe(void);
 void sheng_thermal_sample(void);
+bool sheng_thermal_snapshot(int32_t out[THERMAL_GROUPS]);
 unsigned sheng_thermal_row(unsigned index, char *row, unsigned size);
 }
 
@@ -83,6 +84,7 @@ struct Window {IOMemoryMap *map; volatile uint32_t *va;};
 Window gTm[THERMAL_CONTROLLERS], gSrot[THERMAL_CONTROLLERS], gDomain[3], gGicd;
 uint32_t gCtrl[THERMAL_CONTROLLERS];
 bool gReady;
+static volatile uint32_t gTempSeq = 0;
 volatile uint8_t gBusy;                 // one sampler at a time: a second caller leaves the values of the one in progress
 unsigned gPeriodMs;
 uint64_t gLastAbs, gLastIdle[kCpus];
@@ -120,8 +122,12 @@ void sampleTemperatures() {
     }
     int32_t now[THERMAL_GROUPS];
     thermal_groups(mc, now);
+    // gBusy serializes writers. Only the group copy needs to exclude readers.
+    __atomic_fetch_add(&gTempSeq, 1u, __ATOMIC_ACQ_REL);
+    for (unsigned g = 0; g < THERMAL_GROUPS; ++g)
+        __atomic_store_n(&native_thermal_now[g], now[g], __ATOMIC_RELAXED);
+    __atomic_fetch_add(&gTempSeq, 1u, __ATOMIC_RELEASE);
     for (unsigned g = 0; g < THERMAL_GROUPS; ++g) {
-        native_thermal_now[g] = now[g];
         if (now[g] != THERMAL_NONE && (native_thermal_peak[g] == THERMAL_NONE || now[g] > native_thermal_peak[g])) native_thermal_peak[g] = now[g];
     }
 }
@@ -199,8 +205,9 @@ void heatThread(void *, wait_result_t) {
             IOLog("liuqin heat: Low Power Mode %s\n", saver ? "on" : "off");
         }
         bool now = false;
-        int32_t mc[4];
-        for (unsigned i = 0; i < 4; ++i) mc[i] = native_thermal_now[group[i]];
+        int32_t groups[THERMAL_GROUPS], mc[4];
+        if (!sheng_thermal_snapshot(groups)) continue;
+        for (unsigned i = 0; i < 4; ++i) mc[i] = groups[group[i]];
         for (unsigned i = 0; i < 4; ++i) {
             heat_limit_next(&limit[i], i < 3 ? HEAT_CPU_MC : HEAT_GPU_MC, heat_limit_by(i, mc));
             native_heat_limit_pm[i] = saver && heat_limit_saver(i) < limit[i].pm ? heat_limit_saver(i) : limit[i].pm;
@@ -210,9 +217,8 @@ void heatThread(void *, wait_result_t) {
         if (now == limited && (!now || ++looks < 60000 / HEAT_PERIOD_MS)) continue;
         limited = now;
         looks = 0;
-        IOLog("liuqin heat: %d %d %d mC, GPU %d mC: limits %u %u %u and %u per mille\n", native_thermal_now[group[0]],
-              native_thermal_now[group[1]], native_thermal_now[group[2]], native_thermal_now[group[3]], limit[0].pm, limit[1].pm,
-              limit[2].pm, limit[3].pm);
+        IOLog("liuqin heat: %d %d %d mC, GPU %d mC: limits %u %u %u and %u per mille\n", mc[0], mc[1], mc[2], mc[3],
+              limit[0].pm, limit[1].pm, limit[2].pm, limit[3].pm);
     }
 }
 
@@ -230,6 +236,18 @@ void samplerThread(void *, wait_result_t) {
 }
 
 }  // namespace
+
+extern "C" bool sheng_thermal_snapshot(int32_t out[THERMAL_GROUPS]) {
+    for (unsigned attempt = 0; attempt < 64; ++attempt) {
+        const uint32_t s1 = __atomic_load_n(&gTempSeq, __ATOMIC_ACQUIRE);
+        if (s1 & 1u) continue;
+        for (unsigned g = 0; g < THERMAL_GROUPS; ++g)
+            out[g] = __atomic_load_n(&native_thermal_now[g], __ATOMIC_RELAXED);
+        __atomic_thread_fence(__ATOMIC_ACQUIRE);
+        if (s1 == __atomic_load_n(&gTempSeq, __ATOMIC_RELAXED)) return true;
+    }
+    return false;
+}
 
 extern "C" void sheng_thermal_sample(void) {
     if (!gReady || __atomic_test_and_set(&gBusy, __ATOMIC_ACQUIRE)) return;
@@ -288,7 +306,8 @@ extern "C" unsigned sheng_thermal_row(unsigned index, char *row, unsigned size) 
     if (!gReady || !row || size < 2) return 0;
     if (index == 0) {
         int32_t now[THERMAL_GROUPS], peak[THERMAL_GROUPS];
-        for (unsigned g = 0; g < THERMAL_GROUPS; ++g) {now[g] = native_thermal_now[g]; peak[g] = native_thermal_peak[g];}
+        if (!sheng_thermal_snapshot(now)) return 0;
+        for (unsigned g = 0; g < THERMAL_GROUPS; ++g) peak[g] = native_thermal_peak[g];
         return thermal_row_groups(row, size, native_thermal_info[1], now, peak);
     }
     if (index == 1) {

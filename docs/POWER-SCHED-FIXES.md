@@ -68,3 +68,11 @@ Gold 和 Prime 都有读数时取较高温度。任一组失联时，两组保�
 启用 `thermal=1` 且 `heat-limit` 开启（默认）时，若 TM/SROT 映射或温控线程启动失败，沿用 `heat_limit_saver(i)` 的固定上限。小核保留 100%，Gold、Prime、GPU 分别限制为 65%、60%、45%。`thermal=0` 或 `heat-limit=0` 时不改写上限。
 
 Windows Python 3.13 + MinGW 下，`python scripts/check-heat-limit.py` 的 C11 和 C++17 各通过 456 项检查。96°C 与 70°C 邻组降到 400‰ 后，热组失联 100 轮仍保持 400‰，两组恢复到 70°C 后用 48 轮回到 1000‰。另用临时桩模拟初始化，54 种组合通过。尚未上机验证。
+
+## 05 · 打通 TurnipMetal 提交计数与调度器渲染反馈
+
+TurnipMetal 仅在提交成功且 `ibs > 0` 时递增独立计数。WindowServer 的提交也计入 CPU 帧频率下限，但只有普通客户端会调用 `sheng_sched_note_gpu_client_thread()`，避免将合成器从角色 2 误标为角色 3。失败和纯同步提交均不触发反馈。
+
+CPUFreq 合计 TurnipMetal 和 m2v 方法 5、19、21 的提交次数，最近 4 个采样窗口中至少 2 个有提交时维持频率下限。m2v 统计数组的声明与弱定义统一为 `[22][4]`。
+
+Windows Python 3.13 + MinGW 下，`scripts/check-gpu-feedback.py` 通过。`scripts/check-gpu-core.py` 因 MinGW 缺少 `GpuHost.h` 所需的 `sys/mman.h` 未能编译。尚未上机验证。

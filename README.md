@@ -185,7 +185,7 @@ macOS 自己的“软件更新”装不上，请在系统设置里关掉自动�
 
 | 日期 | 变化 |
 | --- | --- |
-| 2026-12-29 | [0.1.20](https://github.com/fangjiejiee/xiaomi-pad-6pro-2-macos/releases/tag/0.1.20)：输完密码不再黑屏，从登录到壁纸画好由约 23 秒缩短到约 6 秒；忙的时候内存跑得更快。可以在系统设置里改用户名和密码，登录页有屏幕键盘。安装程序会自动检测机型，支持社区适配的 8 GB 内存和天马屏，安装时可以自己设账户、语言和地区，或者只装 macOS |
+| 2026-12-30 | [0.1.20](https://github.com/fangjiejiee/xiaomi-pad-6pro-2-macos/releases/tag/0.1.20)：输完密码不再黑屏，从登录到壁纸画好由约 23 秒缩短到约 6 秒；忙的时候内存跑得更快。可以在系统设置里改用户名和密码，登录页有屏幕键盘。安装程序会自动检测机型，支持社区适配的 8 GB 内存和天马屏，安装时可以自己设账户、语言和地区，或者只装 macOS |
 | 2026-12-28 | [0.1.7](https://github.com/fangjiejiee/xiaomi-pad-6pro-2-macos/releases/tag/0.1.7)：修好安装程序里 Wi‑Fi 识别不全、macOS 里搜不到手机热点的问题 |
 | 2026-12-28 | [0.1.6](https://github.com/fangjiejiee/xiaomi-pad-6pro-2-macos/releases/tag/0.1.6)：没有活动时隐藏灵动岛的黑胶囊；让出 HyperOS 3 底层固件占用的内存 |
 | 2026-12-28 | [0.1.5](https://github.com/fangjiejiee/xiaomi-pad-6pro-2-macos/releases/tag/0.1.5)：进 macOS 后也能搜到 2.4 GHz 的 12、13 频道的 Wi‑Fi |

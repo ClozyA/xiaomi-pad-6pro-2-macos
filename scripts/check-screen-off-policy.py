@@ -272,6 +272,77 @@ void testInputWake() {
     gpu.acknowledge();
 }
 
+void testLaunch() {
+    InputWake cpu{}, gpu{};
+    cpu.configure(1, 300, 1200, 150);
+    gpu.configure(1, 300, 1200, 80);
+    uint64_t end = 0;
+    elapsed = 100;
+    cpu.launch(); // background launch, no report
+    assert(!cpu.pending);
+    cpu.notify(); gpu.notify();
+    cpu.acknowledge(); gpu.acknowledge();
+    cpu.wait(400); gpu.wait(400);
+    elapsed = 460;
+    cpu.launch();
+    assert(cpu.pending && !gpu.pending);
+    cpu.acknowledge();
+    cpu.extend(462, true, end);
+    assert(end == 610 && cpu.extensions == 1);
+    elapsed = 710;
+    cpu.launch(); // a second client cannot extend the same report
+    assert(!cpu.pending);
+    gpu.launch();
+    gpu.wait(400); // signal before registration
+    gpu.acknowledge();
+    gpu.extend(712, true, end);
+    assert(end == 790 && gpu.extensions == 1);
+
+    elapsed = 800;
+    cpu.notify(); cpu.acknowledge();
+    cpu.wait(1100);
+    elapsed = 1040;
+    cpu.launch(); // coalesce into the ongoing boost without waking twice
+    assert(!cpu.pending);
+    end = 1100;
+    cpu.extend(1050, true, end);
+    assert(end == 1190 && cpu.extensions == 2);
+    elapsed = 1200;
+    cpu.notify(); cpu.acknowledge();
+    elapsed = 2400;
+    cpu.launch(); // expired at the boundary
+    assert(!cpu.pending);
+    cpu.notify(); cpu.acknowledge();
+    elapsed = 2800;
+    cpu.launch();
+    cpu.extend(2801, false, end); // quiesce wins over a racing launch
+    cpu.acknowledge();
+    cpu.extend(2802, true, end);
+    assert(!end && cpu.extensions == 2);
+    stats[2] = 0;
+    cpu.notify();
+    stats[2] = 1;
+    cpu.launch();
+    assert(!cpu.pending);
+
+    for (unsigned window : {0u, 1200u}) {
+        InputWake shortBoost{};
+        shortBoost.configure(1, 50, window, 150);
+        elapsed = 3000;
+        shortBoost.notify(); shortBoost.acknowledge();
+        elapsed = 3100;
+        shortBoost.launch();
+        shortBoost.extend(3101, true, end);
+        assert(end == (window ? 3150u : 0u));
+    }
+    for (unsigned enabled : {0u, 1u}) {
+        InputWake disabled{};
+        disabled.configure(enabled, enabled ? 0 : 300, 1200, 150);
+        disabled.notify(); disabled.launch();
+        assert(!disabled.pending && !disabled.launchUntil);
+    }
+}
+
 int main() {
     cycle(dark);
     assert(elapsed == 16 && cur[0] == 6 && cur[1] == 4 && cur[2] == 4);
@@ -296,6 +367,7 @@ int main() {
     assert(elapsed == 128 && notifications.size() == 9 && notifications.back() == 0);
     light();
     testInputWake();
+    testLaunch();
     for (unsigned hz : {60u, 120u, 144u}) {
         refresh = {hz, false};
         for (unsigned n = 0; n < 5; ++n) cycle(nullptr);

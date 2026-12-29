@@ -48,6 +48,7 @@
 #include <kern/sched_prim.h>
 #include <mach/mach_time.h>
 #include "HeatLimit.h"
+#include "ShengPowerPolicy.h"
 
 extern "C" volatile uint32_t sheng_system_sleeping __attribute__((weak_import));
 extern "C" volatile int32_t native_backlight_stats[16] __attribute__((weak_import));
@@ -95,6 +96,12 @@ enum {kCpuFreqRing = 32768};   // BootDiagExport.c CpuFreqRing
 static InputWake gInputWake;
 extern "C" void sheng_cpufreq_input_wake(void) {
     gInputWake.notify();
+}
+extern "C" void liuqin_cpu_launch(void) {
+    if (sheng_power_read_mode() != SHENG_PM_LOW_POWER) gInputWake.launch();
+}
+extern "C" uint32_t liuqin_cpu_launch_count(void) {
+    return __atomic_load_n(&gInputWake.extensions, __ATOMIC_RELAXED);
 }
 
 static uint32_t gPanelWake;
@@ -346,7 +353,12 @@ void governorThread(void *, wait_result_t) {
     unsigned inputWake = 1;
     PE_parse_boot_argn("cpufreq-input-wake", &inputWake, sizeof(inputWake));
     uint32_t touches = userInputs();
-    gInputWake.configure(inputWake, boostAbs);
+    unsigned launch = 1;
+    PE_parse_boot_argn("app-boost", &launch, sizeof(launch));
+    uint64_t window = 0, pulse = 0;
+    nanoseconds_to_absolutetime(1200000000ull, &window);
+    nanoseconds_to_absolutetime(150000000ull, &pulse);
+    gInputWake.configure(inputWake, boostAbs, launch ? window : 0, pulse);
     uint64_t frameAbs = 0, frameEnd = 0;
     nanoseconds_to_absolutetime((uint64_t)gFrameMs * 1000000, &frameAbs);
     const auto refresh = liuqin::refresh(PE_boot_args());
@@ -392,6 +404,7 @@ void governorThread(void *, wait_result_t) {
             if (t >= boostEnd) native_cpufreq_boosts = native_cpufreq_boosts + 1;
             boostEnd = t + boostAbs;
         }
+        gInputWake.extend(t, !screenOff && !sleeping, boostEnd);
         if (!screenOff && !sleeping && frameAbs && (&native_adreno_method_stats || &native_liuqin_gpu_submits)) {
             const uint32_t now = gpuSubmits();
             recent = ((recent << 1) | (now != submits)) & 15;

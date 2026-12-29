@@ -109,6 +109,17 @@ EPSS = r"""
 #include "../../package/HeatLimit.h"
 volatile uint32_t sleepFlag, *flag = &sleepFlag;
 #define sheng_system_sleeping (*flag)
+using event_t = void *;
+constexpr int THREAD_UNINT = 0, NSEC_PER_MSEC = 1000000, THREAD_CONTINUE_NULL = 0;
+void thread_wakeup(event_t) {}
+void assert_wait_timeout(event_t, int, unsigned, int) {}
+void IOSleep(unsigned) {}
+void thread_block(int) {}
+uint64_t mach_absolute_time() { return 1; }
+int32_t (*light)[16] = nullptr;
+#define native_backlight_stats (*light)
+#include "../../package/InputWake.h"
+InputWake gInputWake{};
 uint32_t (*limits)[4] = nullptr;
 #define native_heat_limit_pm (*limits)
 struct IOMemoryMap;
@@ -116,6 +127,7 @@ struct IOLock { bool held; };
 void IOLockLock(IOLock *l) { assert(!l->held); l->held = true; }
 void IOLockUnlock(IOLock *l) { assert(l->held); l->held = false; }
 """ + fragment(CPU, "constexpr unsigned kDomainCpus", "uint32_t rd32(") + r"""
+static_assert(kL3Base == 0x17d90000);
 uint32_t regs[5][kWindowSize / 4];
 uint32_t rd32(uintptr_t va, uint32_t reg) { return regs[va][reg / 4]; }
 void wr32(uintptr_t va, uint32_t reg, uint32_t value) {

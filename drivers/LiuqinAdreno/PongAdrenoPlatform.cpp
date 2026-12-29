@@ -21,6 +21,7 @@
 #include "PongAdrenoCp.h"
 #include "GpuLevelPolicy.h"
 #include "../../package/HeatLimit.h"
+#include "../../package/ShengPowerPolicy.h"
 
 extern "C" volatile uint32_t sheng_system_sleeping __attribute__((weak_import));
 extern "C" const uint8_t PongAdrenoGmuFirmware[];
@@ -44,6 +45,12 @@ extern volatile int32_t native_backlight_stats[16] __attribute__((weak_import));
 static InputWake gInputWake;
 extern "C" void sheng_gpu_dcvs_input_wake(void) {
     gInputWake.notify();
+}
+extern "C" void liuqin_gpu_launch(void) {
+    if (sheng_power_read_mode() != SHENG_PM_LOW_POWER) gInputWake.launch();
+}
+extern "C" uint32_t liuqin_gpu_launch_count(void) {
+    return __atomic_load_n(&gInputWake.extensions, __ATOMIC_RELAXED);
 }
 
 namespace {
@@ -715,7 +722,12 @@ static void gpu_dcvs_loop(void *, wait_result_t)
     unsigned inputWake = 1;
     PE_parse_boot_argn("gpu-dcvs-input-wake", &inputWake, sizeof(inputWake));
     uint32_t touches = user_inputs();
-    gInputWake.configure(inputWake, boost_abs);
+    unsigned launch = 1;
+    PE_parse_boot_argn("app-boost", &launch, sizeof(launch));
+    uint64_t window = 0, pulse = 0;
+    nanoseconds_to_absolutetime(1200000000ull, &window);
+    nanoseconds_to_absolutetime(80000000ull, &pulse);
+    gInputWake.configure(inputWake, boost_abs, launch ? window : 0, pulse);
     bool idle = false;
     const auto refresh = liuqin::refresh(PE_boot_args());
     bool pacing = false;
@@ -753,6 +765,7 @@ static void gpu_dcvs_loop(void *, wait_result_t)
         bool &vote_dirty = g_gpu_vote_dirty;
         win_mhz += ns * mhz[cur];
         unsigned want = cur;
+        gInputWake.extend(t, !screen_off && !sleeping, touch_end);
         if (screen_off || sleeping) {
             // Keep the lowest OPP even if the panel has not faded yet.
             want = 1;

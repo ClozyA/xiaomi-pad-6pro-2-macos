@@ -48,15 +48,33 @@ using IOReturn = int;
 constexpr int kIOReturnSuccess = 0;
 """ + section(client, 'volatile uint32_t native_liuqin_gpu_submits =', '\n') + r"""
 unsigned notes = 0;
+uint32_t first_info_, first_work_, opens, draws;
+void liuqin_cpu_launch() { ++opens; }
+void liuqin_gpu_launch() { ++draws; }
 void (*sheng_sched_note_gpu_client_thread)() = [] { ++notes; };
 struct Connection { bool render_server; };
+struct Page { uint64_t getAddress() { return 123; } };
 struct Device {
     int result;
+    void info(Connection *, GpuInfo *out) { *out = {}; }
     int submit(Connection *, const void *, unsigned, uint64_t *value) {
         *value = 42;
         return result;
     }
 };
+void connect(bool render_server_) {
+    Device device{};
+    Connection connection{render_server_};
+    Page page;
+    auto *gDevice = &device;
+    auto *connection_ = &connection;
+    auto *page_ = &page;
+    auto reply = [](const GpuInfo &info) { assert(info.page == 123); };
+    switch(GpuMethodInfo) {
+""" + section(client, 'case GpuMethodInfo:', 'case GpuMethodBoCreate:') + r"""
+    default: assert(false);
+    }
+}
 int send(uint16_t ibs, bool compositor, int result = 0) {
     Device device{result};
     auto *gDevice = &device;
@@ -203,12 +221,23 @@ void present() {
 int main() {
     lookup();
     adreno::present();
+    connect(true);
+    assert(!opens && !first_info_);
+    connect(false);
+    connect(false);
+    assert(opens == 1);
+    assert(send(1, true) == 0 && !draws && !first_work_);
+    assert(send(0, false) == 0 && !draws && !first_work_);
+    assert(send(1, false, 7) == 7 && !draws && !first_work_);
+    native_liuqin_gpu_submits = 0;
     assert(send(1, false) == 0 && native_liuqin_gpu_submits == 1 && notes == 1);
+    assert(draws == 1);
     assert(send(1, true) == 0 && native_liuqin_gpu_submits == 2 && notes == 1);
     assert(send(0, false) == 0 && native_liuqin_gpu_submits == 2 && notes == 1);
     assert(send(1, false, 7) == 7 && native_liuqin_gpu_submits == 2 && notes == 1);
     sheng_sched_note_gpu_client_thread = nullptr;
     assert(send(1, false) == 0 && native_liuqin_gpu_submits == 3 && notes == 1);
+    assert(draws == 1);
     m2v = nullptr;
     windows(native_liuqin_gpu_submits);
     turnip = nullptr;

@@ -46,8 +46,9 @@ python3 scripts/build-installer.py --pack pack/0.1.5 --edk2 UniXNU/out/feeds/mu_
 | 路径 | 内容 |
 | --- | --- |
 | `firmware/StartStage/` | 开机选择页。它是启动分区里最先运行的代码，决定进 macOS、安卓还是安装程序 |
-| `installer/tablet/` | 平板上的安装程序：分区表、从 Apple 下载和解密、核对、数据卷、启动镜像、Wi‑Fi |
+| `installer/tablet/` | 平板上的安装程序：分区表、从 Apple 下载和解密、核对、数据卷、启动镜像、Wi‑Fi；`seedcfg.py` 在设置非默认账户或地区时改写数据卷种子 |
 | `installer/ui/` | 触屏界面 |
+| `installer/apfs.ko` | 按安装程序内核（`6.17.0-rc1-liuqin-next20261112b-gc25f056e0c20`）编译的 [linux-apfs-rw](https://github.com/linux-apfs/linux-apfs-rw) 模块（提交 `03187127`，另打 `installer/patches/linux-apfs-rw-empty-free-queue.patch`），用来挂载并改写数据卷种子 |
 | `installer/init`、`installer/inputs.toml` | 安装环境的第一个程序、外部文件的版本和校验值 |
 | `scripts/start_image.py` | 把选择页、macOS、安卓和安装程序放进一个启动镜像，也能从里面取回安卓的镜像 |
 

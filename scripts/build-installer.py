@@ -168,6 +168,8 @@ def root(work, files, edk2, ubuntu_ramdisk):
             shutil.copy(REPO / name, target)
     shutil.copy(REPO / 'installer/udhcpc.script', top / 'etc/udhcpc.script')
     (top / 'etc/udhcpc.script').chmod(0o755)
+    # APFS read-write module for this kernel: the installer changes the data seed when the account or region is not the default.
+    shutil.copy(REPO / 'installer/apfs.ko', top / 'opt/installer/installer/apfs.ko')
     shutil.copy(REPO / 'installer/init', top / 'init')
     (top / 'init').chmod(0o755)
     # The interface, its letters, and the compressor of the firmware's payload.

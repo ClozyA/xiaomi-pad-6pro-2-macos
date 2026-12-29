@@ -84,6 +84,15 @@ def finger():
             time.sleep(0.25)
             event((3, 0x39, -1), (1, 330, 0))
 import apple, setup, net
+_TEST_TYPES = {'用户名': 'tester', '密码': 'pass', '确认密码': 'pass'}
+_ask = setup.Ui.ask
+def _asked(self, page, **fields):
+    if page == 'type' and fields.get('title') in _TEST_TYPES:
+        self.show(page, **fields)
+        time.sleep(0.2)
+        return {'text': _TEST_TYPES[fields['title']]}
+    return _ask(self, page, **fields)
+setup.Ui.ask = _asked
 apple.official = lambda url: url
 if os.path.exists('/latest'):
     setup.LATEST = open('/latest').read()
@@ -211,10 +220,11 @@ class Tablet:
                 expect(self.changed.wait(max(0.1, end - time.monotonic())) or time.monotonic() < end, f'no page "{title}" after {seconds} s; there is {self.page}')
         return self.page
 
-    def tap(self, word):
+    def tap(self, word, render=True):
         """Touch the word: the finger is reported in the panel's own, upright frame."""
         time.sleep(1.5)
-        self.where.stdin.write(json.dumps(self.page, ensure_ascii=False) + '\n' + json.dumps({'where': word}, ensure_ascii=False) + '\n')
+        page = json.dumps(self.page, ensure_ascii=False) + '\n' if render else ''
+        self.where.stdin.write(page + json.dumps({'where': word}, ensure_ascii=False) + '\n')
         at = json.loads(self.where.stdout.readline())
         expect(at['x'] >= 0, f'"{word}" is not on the page {self.page["title"]}')
         x, y = panel_place(at['x'], at['y'])
@@ -336,6 +346,16 @@ def disks(work):
     return [*out, '-netdev', 'user,id=net', '-device', 'virtio-net-pci,netdev=net']
 
 
+def enter_settings(tablet, region='美国（英语）', user='tester', password='pass'):
+    """Walk the language/region and account pages with the same custom account."""
+    tablet.wait('语言和地区')
+    tablet.tap(region)
+    tablet.wait('macOS 管理员')
+    tablet.tap('自己设置用户名和密码')
+    for title in ('用户名', '密码', '确认密码'):
+        tablet.wait(title)
+
+
 def in_the_download(tablet, work, percent):
     """Wait until more than PERCENT is fetched and the installer has noted a first piece as written, from which it can go on."""
     while True:
@@ -348,7 +368,7 @@ def in_the_download(tablet, work, percent):
         time.sleep(0.1)
 
 
-def install(args, work):
+def install(args, work, single=False):
     image = args.installer.read_bytes()
     _, kernel, initrd, _, _ = start_image.boot_parts(image)
     pack = work / 'pack'
@@ -378,10 +398,11 @@ def install(args, work):
         tablet.picture('1-home')
         tablet.tap('安装 macOS')
         tablet.wait('给安卓留多少空间')
-        tablet.tap('32 GB')
+        tablet.tap('0 GB' if single else '32 GB')
         time.sleep(1)
         tablet.picture('2-share')
         tablet.tap('下一步')
+        enter_settings(tablet)
         tablet.wait('最后确认')
         tablet.picture('3-confirm')
         tablet.tap('清空并安装')
@@ -392,6 +413,7 @@ def install(args, work):
         page = tablet.wait('你想做什么', 60)
         expect(page['items'][0]['id'] == 'continue', f'after the download was stopped the choices are {page["items"]}')
         tablet.tap('继续安装')
+        enter_settings(tablet)
         tablet.wait('正在安装 macOS')
         in_the_download(tablet, work, 30)
     finally:
@@ -406,6 +428,7 @@ def install(args, work):
         expect(page['items'][0]['id'] == 'continue', f'the choices are {page["items"]}')
         tablet.picture('5-continue')
         tablet.tap('继续安装')
+        enter_settings(tablet)
         tablet.wait('装好了', 1500)
         tablet.picture('6-done')
         tablet.tap('重新启动')
@@ -415,22 +438,24 @@ def install(args, work):
     print('PASS: the installer went through all its pages, and went on after it was switched off')
 
 
-def look(args, work, other=False):
+def look(args, work, other=False, single=False):
     """What the installation, or the update to the OTHER version, left on the storage, read here."""
     pack, android, plains = work / 'pack', (work / 'android.img').read_bytes(), plain_system(other)
     info = {'system': check.pack_of('', plains, KEY)[0]}
     storage = disk.Storage(work / 'ufs.img')
-    expect(0 <= storage.userdata.bytes - (32 << 30) < disk.ALIGN * 4096 and storage.tail == ['userdata', 'macos'], 'the partitions are not as chosen')
+    if single:
+        expect(storage.tail == ['macos'] and storage.userdata is None and storage.macos.last == storage.table.last_usable and
+               storage.macos.first % disk.ALIGN == 0, 'the single-system partition layout is wrong')
+    else:
+        expect(0 <= storage.userdata.bytes - (32 << 30) < disk.ALIGN * 4096 and storage.tail == ['userdata', 'macos'], 'the partitions are not as chosen')
     with open(work / 'ufs.img', 'rb') as file:
-        for name in ('userdata', 'metadata'):
+        for name in (('metadata',) if single else ('userdata', 'metadata')):
             file.seek(storage.table.part(name).first * 4096)
             expect(not any(file.read(8192)), f"Android's old {name} is still there")
         for window in info['system']['windows']:
             file.seek(storage.macos.first * 4096 + window['offset'])
             expect(file.read(window['size']) == plains[window['name']][0], f'{window["name"]} differs')
-    blob, size, identity = seed.for_size(pack / 'pack/seed', system.largest_seed(storage.macos.bytes, info['system']['image_bytes']))
-    said = check.reader(work, args.core)(work / 'ufs.img', size, identity)
-    expect(said == f'first={storage.macos.first} manifest=0 windows=3 objects=3 room=1 store=ready present=0', f'the kernel reads the storage as: {said}')
+    _, size, _ = seed.for_size(pack / 'pack/seed', system.largest_seed(storage.macos.bytes, info['system']['image_bytes']))
     table = disk.Table(work / 'boot-unit.img')
     with open(work / 'boot-unit.img', 'rb') as file:
         file.seek(table.part('boot_a').first * 4096)
@@ -438,9 +463,17 @@ def look(args, work, other=False):
         file.seek(table.part('boot_b').first * 4096)
         image = file.read(start_image.PARTITION)
     present = bootimage.Present(image)
-    expect(start_image.android_boot(image) == android, "Android's boot image cannot be given back")
+    if single:
+        expect(present.android is None and not start_image.read(image).get('android'), 'the single-system boot image still has Android')
+    else:
+        expect(start_image.android_boot(image) == android, "Android's boot image cannot be given back")
     got, number = present.volume()
-    expect(got == blob and number == bootimage.new_number('0123abcd'), 'the boot image has another seed or number')
+    got_size, got_pages = seed.pages_of(got)
+    expect(got_size == size, 'the boot image has a seed for another data size')
+    identity = seed.identity(got_size, got_pages)
+    said = check.reader(work, args.core)(work / 'ufs.img', got_size, identity)
+    expect(said == f'first={storage.macos.first} manifest=0 windows=3 objects=3 room=1 store=ready present=0', f'the kernel reads the storage as: {said}')
+    expect(number == bootimage.new_number('0123abcd'), 'the boot image has another device number')
     volume = payload.Fat(payload.decode(payload.split(present.macos)[1]))
     print(f'PASS: {"updated" if other else "installed"}; {len(image.rstrip(bytes(1)))} of {start_image.PARTITION} bytes of the boot partition used, data disk {size >> 30} GiB, '
           f'kernel {hashlib.sha256(volume.read("EFI/UniXNU/Payloads/kernel.macho")).hexdigest()[:16]}, version {present.about["version"]}')
@@ -580,7 +613,12 @@ def main():
     args.work.mkdir(parents=True, exist_ok=True)
     for step in args.steps:
         print(step + ':', flush=True)
-        {'install': install, 'look': look, 'asked': asked, 'online': online, 'restore': restore}[step](args, args.work.resolve())
+        if step in ('install', 'install-single'):
+            install(args, args.work.resolve(), single=step == 'install-single')
+        elif step in ('look', 'look-single'):
+            look(args, args.work.resolve(), single=step == 'look-single')
+        else:
+            {'asked': asked, 'online': online, 'restore': restore}[step](args, args.work.resolve())
 
 
 if __name__ == '__main__':

@@ -135,25 +135,36 @@ class Storage:
         names = [p.name for p in self.table.parts]
         need(names[:len(BEFORE)] == BEFORE, 'the partitions are not those of a Xiaomi Pad 6 Pro')
         self.tail = names[len(BEFORE):]
-        need(self.tail in (['userdata'], ['userdata', 'macos']),
-             'behind the system partitions there is ' + (', '.join(self.tail) or 'nothing') + '; only userdata, or userdata and macos, is supported. '
+        need(self.tail in (['userdata'], ['userdata', 'macos'], ['macos']),
+             'behind the system partitions there is ' + (', '.join(self.tail) or 'nothing') + '; only userdata, macos, or both, are supported. '
              'If Ubuntu is installed, give its space back with its own installer first')
         self.userdata, self.macos = self.table.part('userdata'), self.table.part('macos')
-        if not self.macos:
+        if self.macos:
+            need(self.macos.last == self.table.last_usable, 'macos does not reach the end of the storage')
+        if self.userdata and not self.macos:
             need(self.userdata.last == self.table.last_usable, 'userdata does not reach the end of the storage')
 
     @property
     def room(self):
-        """Whole GiB that Android and macOS share."""
-        return (self.table.last_usable + 1 - self.userdata.first) * SECTOR // GIB
+        """Whole GiB that Android and macOS share (or macOS has alone)."""
+        first = (self.userdata or self.macos).first
+        return (self.table.last_usable + 1 - first) * SECTOR // GIB
 
     def shared(self, android_gib):
-        """The entries with ANDROID_GIB for userdata and the rest for macos."""
+        """The entries with ANDROID_GIB for userdata and the rest for macos; 0 removes userdata for macOS only."""
         data = self.userdata
-        start = -(-(data.first + android_gib * GIB // SECTOR) // ALIGN) * ALIGN
-        need(android_gib >= LEAST_ANDROID and start + ALIGN < self.table.last_usable, 'this size for Android does not fit')
+        need(data is not None, 'there is no userdata partition to resize')
+        need(android_gib == 0 or android_gib >= LEAST_ANDROID, 'this size for Android does not fit')
+        if android_gib == 0:
+            start = -(-data.first // ALIGN) * ALIGN
+        else:
+            start = -(-(data.first + android_gib * GIB // SECTOR) // ALIGN) * ALIGN
+        need(start + ALIGN < self.table.last_usable, 'this size for Android does not fit')
         entries = bytearray(self.table.entries)
-        ENTRY.pack_into(entries, 128 * data.index, data.kind, data.guid, data.first, start - 1, data.flags, 'userdata'.encode('utf-16-le'))
+        if android_gib == 0:
+            entries[128 * data.index:128 * data.index + 128] = bytes(128)
+        else:
+            ENTRY.pack_into(entries, 128 * data.index, data.kind, data.guid, data.first, start - 1, data.flags, 'userdata'.encode('utf-16-le'))
         if self.macos:
             index = self.macos.index
         else:
@@ -165,6 +176,7 @@ class Storage:
 
     def whole(self):
         """The entries with everything back to userdata."""
+        need(self.userdata is not None, 'there is no Android data partition to give back')
         entries = bytearray(self.table.entries)
         data = self.userdata
         ENTRY.pack_into(entries, 128 * data.index, data.kind, data.guid, data.first, self.table.last_usable, data.flags, 'userdata'.encode('utf-16-le'))

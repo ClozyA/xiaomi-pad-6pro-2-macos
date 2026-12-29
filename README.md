@@ -8,7 +8,7 @@
 
 ![macOS](https://img.shields.io/badge/macOS-27.3_beta-lightgrey) ![设备](https://img.shields.io/badge/liuqin-12_GB_%2B_256_GB-orange) [![许可](https://img.shields.io/badge/license-BSD--2--Clause--Patent-blue)](LICENSE)
 
-[支持状态](#支持状态) · [安装](#安装) · [关于 Mac & Android 双系统](#关于-mac--android-双系统) · [关于更新](#关于更新) · [赞助](#赞助) · [更新历史](#更新历史) · [鸣谢](#鸣谢)
+[支持状态](#支持状态) · [支持的机型](#支持的机型) · [安装](#安装) · [关于 Mac & Android 双系统](#关于-mac--android-双系统) · [关于更新](#关于更新) · [赞助](#赞助) · [更新历史](#更新历史) · [鸣谢](#鸣谢)
 
 </div>
 
@@ -16,7 +16,7 @@
 
 ✅ 支持　🟡 部分支持　❌ 暂不支持
 
-以下都来自同一台平板（12 GB + 256 GB，华星屏），先从电脑临时启动过 35 次，再用安装包装好、自己开机；别的容量和屏幕没有试过。记录在 [reports/ram-starts.md](reports/ram-starts.md) 和 [reports/installer-runs.md](reports/installer-runs.md)。
+以下都来自同一台平板（12 GB + 256 GB，华星屏），先从电脑临时启动过 35 次，再用安装包装好、自己开机。别的内存、容量和屏幕见[支持的机型](#支持的机型)。记录在 [reports/ram-starts.md](reports/ram-starts.md) 和 [reports/installer-runs.md](reports/installer-runs.md)。
 
 ### 系统与性能
 
@@ -70,6 +70,23 @@
 | 🟡 | 视频 | 只有软件解码，在线视频会占用较多处理器 |
 | ❌ | 摄像头、手电筒 | |
 
+## 支持的机型
+
+小米平板 6 Pro 有几种内存、存储和屏幕。安装程序在安装和更新之前会自己检测平板，有对应的版本才继续；没有就提示，什么都不写。
+
+| 内存 | 存储 | 屏幕 | 状态 |
+| --- | --- | --- | --- |
+| 12 GB | 256 GB | 华星屏 | ✅ 项目自己的平板，实机测试 |
+| 12 GB | 其他容量 | 华星屏 | 🟡 **社区适配** |
+| 12 GB | 不限 | 天马屏 | 🟡 **社区适配**，[@ClozyA](https://github.com/ClozyA) 的 512 GB 平板用自己改的 0.1.7 进过桌面 |
+| 8 GB | 不限 | 天马屏 | 🟡 **社区适配**，[@Dimerry](https://github.com/Dimerry) 在自己的 128 GB 平板上用过自己构建的镜像。安装包里带了 8 GB 版本才能装 |
+| 8 GB | 不限 | 华星屏 | 🟡 **社区适配**，[@qyxxw998](https://github.com/qyxxw998) 的 256 GB 平板走到了下载快完成的时候，还没有确认进过桌面。安装包里带了 8 GB 版本才能装 |
+| 其他内存、没见过的屏幕 | | | ❌ 安装程序会提示并停下 |
+
+**社区适配**的意思是：由贡献者按自己的平板写成，项目作者没有这种平板，没有测试过。可能有功能不正常，也可能进不了 macOS。安装程序会先说明，由你决定要不要继续。请先备份，准备好小米的官方线刷包；试过以后欢迎提 Issue 说说结果。
+
+0.1.10 和更早的安装包没有这个检测，只适合 12 GB 华星屏。
+
 ## 安装
 
 ### 让 AI 助手引导安装或升级
@@ -82,7 +99,7 @@
 
 ### 准备
 
-- 小米平板 6 Pro（`liuqin`，23046RP50C）**12 GB 内存**、华星屏，已解锁 Bootloader；8 GB + 128 GB、天马屏可在构建时用 `LIUQIN_RAM_GB=8` 选择（见[构建说明](docs/BUILD.md#板级配置)）
+- 小米平板 6 Pro（`liuqin`，23046RP50C），已解锁 Bootloader；内存和屏幕见[支持的机型](#支持的机型)
 - 一台装有 Google [Platform-Tools](https://developer.android.com/tools/releases/platform-tools)（`fastboot`）的电脑，Windows、macOS 或 Linux 都可以；一根 USB-C 数据线
 - 能上网的 Wi‑Fi：平板从 Apple 的服务器下载约 14 GB 系统文件
 - 充电器；先备份平板上的全部数据，安装会清空它
@@ -198,6 +215,7 @@ macOS 自己的“软件更新”装不上，请在系统设置里关掉自动�
 | [UniXNU/UniXNU-sheng](https://github.com/UniXNU/UniXNU-sheng) | 小米平板 6S Pro 的移植，音频、电池、Wi-Fi 接口等许多部分以它为底 |
 | [Dimerry/UniXNU-liuqin](https://github.com/Dimerry/UniXNU-liuqin) | 小米平板 6 Pro 的移植，本仓库从它开始 |
 | [jcs66/UniXNU-liuqin-ipados27](https://github.com/jcs66/UniXNU-liuqin-ipados27) | 同型号平板的移植：存储、USB、Wi-Fi 底层和睡眠唤醒的实机参数 |
+| [Dimerry](https://github.com/Dimerry)、[ClozyA](https://github.com/ClozyA)、[qyxxw998](https://github.com/qyxxw998) | 本仓库的社区适配：8 GB 内存的布局、天马屏、其他容量 |
 | [1696108518/UniXNU-liuqin-ipados27](https://github.com/1696108518/UniXNU-liuqin-ipados27) | 同型号平板的移植：12 GB 型号的内存布局 |
 | [verssionhack/unixnu-liuqin](https://github.com/verssionhack/unixnu-liuqin) | 同型号平板的移植，参考了它的实机结果 |
 | [yzddmr6/onepluspad-2pro-macos](https://github.com/yzddmr6/onepluspad-2pro-macos) | 一加平板 2 Pro 的移植：TurnipMetal 显卡驱动、弹出式屏幕键盘、内存和睡眠的做法，以及在平板上安装和更新的方式。本页的结构也参照它的首页 |
@@ -236,7 +254,3 @@ macOS 自己的“软件更新”装不上，请在系统设置里关掉自动�
 - 本项目与 Apple、小米、Qualcomm 都没有关联，也没有得到它们的认可。macOS 是 Apple Inc. 的商标。使用 Apple 的软件须遵守它的许可协议，是否符合由你自己确认。
 
 </details>
-
-## 可选的天马屏 512 GB 适配
-
-12 GB / 512 GB 天马屏用户可参考 [TM512 本地重打包说明](docs/TM512.md)。工具限定 0.1.7 安装包，不改变默认构建。已有一台设备进入桌面，尚未验证真机完整还原。

@@ -4,10 +4,11 @@
 
   check-installer.py [--seed FOLDER] [--core UNIXNU]
 
-A network, a proxy and the newest release found; the partition table shared and given back; a system image downloaded, interrupted, continued and damaged; the data seed of every size; files
+A network, a proxy and the newest release found; the tablets told apart, and a pack with builds for two of them; the partition table shared and given back; a system image downloaded, interrupted, continued and damaged; the data seed of every size; files
 replaced in the payload. What the installer writes is then read by the kernel's own code (RootLayout.h, PersistOverlay.h).
 Needs clang++, mtools, dosfstools, python3-cryptography and liblzfse1; --seed is the folder make-installer-seed.py wrote."""
 import argparse
+import gzip
 import hashlib
 import hmac
 import http.server
@@ -28,7 +29,9 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(REPO / 'installer/tablet'), str(REPO / 'scripts')]
 import apple  # noqa: E402
+import bootimage  # noqa: E402
 import disk   # noqa: E402
+import model  # noqa: E402
 import net  # noqa: E402
 import payload  # noqa: E402
 import seed   # noqa: E402
@@ -36,6 +39,8 @@ import setup  # noqa: E402
 import system  # noqa: E402
 
 GIB, MIB, BLOCK = 1 << 30, 1 << 20, 4096
+PANEL = 'msm_drm.dsi_display0=qcom,mdss_dsi_{}_dualdsi_dsc_lcd_video:'      # as the bootloader gives it
+CSOT, TIANMA = 'm81_42_02_0b', 'm81_36_02_0a'
 
 
 def expect(condition, message):
@@ -404,6 +409,229 @@ def volumes(folder):
         print('PASS: the payload is compressed, found and unpacked')
 
 
+def tablets():
+    """What the installer takes a tablet for, and what it refuses."""
+    both, own = dict(memory=[12, 8], touch=[0, 1]), model.BEFORE
+    storages = {30491642: 128, 61731834: 256, 124000000: 512}      # the last 4 KiB block a partition may have
+    for memory, known in ((11188688, 12), (11828188, 12), (7340032, 8), (7864320, 8), (15728640, None), (5767168, None), (3932160, None)):
+        for blocks, size in storages.items():
+            for name, touch in ((CSOT, 0), (TIANMA, 1), ('m82_38_0c_0a', None), ('', None)):
+                line = 'console=tty0 ' + (PANEL.format(name) if name else '') + ' androidboot.slot_suffix=_b'
+                one = model.Model(memory << 10, blocks * BLOCK, line)
+                case = f'{memory} KiB, {size} GB, panel "{name}": {one}'
+                expect((one.memory, one.storage, one.touch) == (known, size, touch), case)
+                expect(one.community == ((known, size, touch) != (12, 256, 0)), case)
+                expect(bool(one.lacks(both)) == (known is None or touch is None), case)
+                expect(bool(one.lacks(own)) == (known != 12 or touch != 0), case)
+                expect(f'{size} GB 存储' in str(one) and ('没见过' in str(one) or '读不到' in str(one)) == bool(one.lacks(both)), case)
+    # The name in every way it comes: quoted, as bootconfig, with the test's suffix, and none that only looks like one.
+    for text in (f'x="1" msm_drm.dsi_display0="qcom,mdss_dsi_{TIANMA}_dualdsi_dsc_lcd_video:" y', f'msm_drm.dsi_display0 = "qcom,mdss_dsi_{TIANMA}_dualdsi_dsc_lcd_video"'):
+        expect(model.Model(12 * GIB, 256 * 10 ** 9, text).touch == 1, text)
+    expect(model.Model(12 * GIB, 256 * 10 ** 9, f'something={CSOT}').touch is None, 'a panel out of nowhere')
+    with tempfile.TemporaryDirectory() as folder:      # the bootloader's line behind the end of the installer's own
+        places = [Path(folder, name) for name in ('cmdline', 'bootargs', 'missing')]
+        places[0].write_bytes(b'console=tty0\n')
+        places[1].write_bytes(b'console=tty0\0 ' + PANEL.format(CSOT).encode() + b' androidboot.slot_suffix=_a\0')
+        found = model.said(places)
+        expect(model.Model(12 * GIB, 256 * 10 ** 9, found).touch == 0 and setup.words(found) == {'androidboot.slot_suffix': '_a'}, f'what was said: {found!r}')
+    print('PASS: memory, storage and panel are told apart; a tablet that is not known is refused')
+
+
+def module(name):
+    import importlib.util
+    spec = importlib.util.spec_from_file_location(name.replace('-', '_'), REPO / f'scripts/{name}.py')
+    found = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(found)
+    return found
+
+
+def lzfse(data):
+    import ctypes
+    lib = ctypes.CDLL('liblzfse.so.1')
+    lib.lzfse_encode_buffer.restype = ctypes.c_size_t
+    out = ctypes.create_string_buffer(len(data) + 4096)
+    size = lib.lzfse_encode_buffer(out, ctypes.c_size_t(len(out)), data, ctypes.c_size_t(len(data)), None)
+    return ctypes.string_at(out, size)
+
+
+def finished_build(folder, seed_, kernel, arguments):
+    """The folder of an image packaged for the installer, as scripts/build-mac.sh leaves it, with a small volume."""
+    payloads = folder / 'stage/EFI/UniXNU/Payloads'
+    payloads.mkdir(parents=True)
+    tree = b'unique-chip-id'.ljust(32, b'\0') + struct.pack('<IQ', 8, 2) + b'random-seed'.ljust(32, b'\0') + struct.pack('<I', 64) + bytes(64)
+    for name, data in {'kernel.macho': kernel, 'scratch-data.img': seed_, 'kernel.macho.adt': tree, 'kernel.args': arguments}.items():
+        (payloads / name).write_bytes(data)
+    env = dict(os.environ, MTOOLS_SKIP_CHECK='1')
+    subprocess.run(['mformat', '-C', '-F', '-T', str(40 * 2048), '-v', 'UNIXNU', '-i', folder / 'payload.img', '::'], check=True, env=env)
+    subprocess.run(['mcopy', '-i', folder / 'payload.img', '-s', '-Q', folder / 'stage/EFI', '::/'], check=True, env=env)
+    volume = (folder / 'payload.img').read_bytes()
+    (folder / 'payload.json').write_text(json.dumps(dict(payload_sha256=hashlib.sha256(volume).hexdigest(), kernel_args=arguments.decode())))
+    front = (bytes(56) + b'ARM\x64' + arguments).ljust(0x180000, b'\7')
+    packed = struct.pack('<8sQII', payload.MAGIC, len(volume), payload.CHUNK, 40) + bytes(8 * 40)      # nothing here unpacks it
+    raw, tail, head = payload.join(front, packed), b'\xd0\x0d\xfe\xed' + arguments, bytearray(4096)
+    kernel_part = gzip.compress(raw, 1) + tail
+    struct.pack_into('<8s4I', head, 0, b'ANDROID!', len(kernel_part), 0, 0, 1584)
+    struct.pack_into('<I', head, 40, 4)
+    (folder / 'boot.img').write_bytes(bytes(head) + kernel_part + bytes(-len(kernel_part) % 4096))
+    return volume
+
+
+def variants(folder):
+    """A pack with builds for two sizes of memory: added by make-installer-pack.py, taken out again as on the tablet."""
+    maker = module('make-installer-pack')
+    random_ = random.Random(3)
+    apples = b''.join(random_.randbytes(3000) + bytes(1000) for _ in range(2000))
+    kernels = {memory: apples[:4_000_000] + b'for %d GB' % memory + apples[4_000_000:] for memory in (12, 8)}
+    seed_, wanted = random_.randbytes(5000), {}
+    (folder / 'seed').mkdir()
+    (folder / 'seed/sizes.json').write_text(json.dumps(dict(seed=hashlib.sha256(seed_).hexdigest())))
+    (folder / 'kernelcache').write_bytes(apples)
+    member = b'0\x84\0\0\0\0\x16\x04IM4P' + lzfse(apples) + b'more'
+    pack = folder / 'pack'
+    pack.mkdir()
+    for memory, kernel in kernels.items():
+        base = folder / f'base-{memory}'
+        base.mkdir()
+        finished_build(base, seed_, kernel, b'smp=1 touch-fw=%d memory=%d' % (memory == 8, memory))
+        about, volume, parts = maker.build_of(base, folder / 'seed')
+        expect(payload.Fat(volume).read(payload.SEED) == b'', 'the seed was left in the pack')
+        wanted[memory] = dict(parts, volume=volume)
+        if memory == 12:
+            maker.difference(volume, folder / 'kernelcache', pack / 'payload.zst')
+            for name, data in parts.items():
+                (pack / name).write_bytes(data)
+            for name in ('manifest.bin', 'start.bin', 'linux.gz', 'installer.dtb', 'touch-0.bin', 'touch-1.bin'):
+                (pack / name).write_bytes(name.encode())
+            (pack / 'seed').mkdir()
+            (pack / 'seed/sizes.json').write_bytes((folder / 'seed/sizes.json').read_bytes())
+            info = dict(version='1.2.3', memory=12, system={}, payload_sha256=hashlib.sha256(volume).hexdigest(),
+                        kernelcache=dict(start=7, size=len(member), method=0, plain=len(apples), sha256=hashlib.sha256(apples).hexdigest()),
+                        files={p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in pack.iterdir() if p.is_file()})
+            (pack / 'pack.json').write_text(json.dumps(info))
+            alone = bootimage.Pack(pack)
+            alone.ready()
+            expect(alone.models == dict(memory=[12], touch=[0, 1]), f'one build is for {alone.models}')
+            refused(lambda: alone.choose(8), 'a build that is not there was chosen')
+            refused(lambda: maker.add(pack, base, folder / 'seed', folder / 'kernelcache', 12), 'the same size was added twice', SystemExit)
+        else:
+            maker.add(pack, base, folder / 'seed', folder / 'kernelcache', 8)
+    one = bootimage.Pack(pack)
+    one.ready()
+    expect(one.models == dict(memory=[12, 8], touch=[0, 1]), f'the builds are for {one.models}')
+    for memory in (12, 8, 12):
+        one.choose(memory)
+        with tempfile.TemporaryDirectory() as scratch:
+            volume = one.volume(lambda start, size: member if (start, size) == (7, len(member)) else b'', scratch)
+        expect(volume == wanted[memory]['volume'], f'the payload for {memory} GB')
+        expect(all(one.part(name) == wanted[memory][name] for name in ('front.bin', 'tail.dtb', 'page.bin')), f'the firmware for {memory} GB')
+        expect(payload.Fat(volume).read('EFI/UniXNU/Payloads/kernel.macho') == kernels[memory], f'the kernel for {memory} GB')
+        for touch in (0, 1):
+            changed = payload.Fat(bootimage.touch_argument(volume, touch)).read('EFI/UniXNU/Payloads/kernel.args')
+            expect(changed == b'smp=1 touch-fw=%d memory=%d' % (touch, memory), f'the arguments are {changed}')
+    small = (pack / 'memory-8/payload.zst').stat().st_size
+    expect(small < 100_000, f'the second build takes {small} bytes')
+    (pack / 'memory-8/front.bin').write_bytes(b'damaged')
+    refused(one.ready, 'a damaged second build was accepted')
+    (pack / 'pack.json').write_text(json.dumps(dict(one.info, files={k: v for k, v in one.info['files'].items() if k != 'memory-8/tail.dtb'})))
+    refused(bootimage.Pack(pack).ready, 'a second build with a part missing was accepted')
+    print('PASS: a build for 8 GB beside the one for 12 GB; each comes out as it went in, with the arguments for either panel')
+
+
+def panels(folder):
+    """The panel's touch firmware, put into the start page and named in Linux's device tree."""
+    firmwares = [(REPO / f'firmware/novatek/novatek_nt36532_m81_fw_{name}.bin').read_bytes() for name in bootimage.TOUCH_NAMES]
+    for have in (0, 1):
+        stage = os.urandom(5000) + firmwares[have] + os.urandom(3000)
+        for touch in (0, 1):
+            expect(bootimage.touch_stage(stage, firmwares, touch) == stage[:5000] + firmwares[touch] + stage[-3000:], 'the start page')
+        source = f'/dts-v1/; / {{ chosen {{ }}; spi {{ touch@0 {{ reg = <0>; firmware-name = "{bootimage.TOUCH.format(bootimage.TOUCH_NAMES[have])}"; irq = <7>; }}; }}; }};'
+        tree = subprocess.run(['dtc', '-q', '-I', 'dts', '-O', 'dtb'], input=source.encode(), capture_output=True, check=True).stdout
+        for touch in (0, 1):
+            made = bootimage.touch_tree(tree, touch)
+            text = subprocess.run(['dtc', '-q', '-I', 'dtb', '-O', 'dts'], input=made, capture_output=True, check=True).stdout.decode()
+            expect(len(made) == len(tree) and f'firmware-name = "{bootimage.TOUCH.format(bootimage.TOUCH_NAMES[touch])}";' in text and 'irq = <0x07>;' in text, text)
+    refused(lambda: bootimage.touch_stage(b'nothing', firmwares, 0), 'a start page without a touch firmware was accepted')
+    refused(lambda: bootimage.touch_tree(b'nothing', 0), 'a device tree without a touch firmware was accepted')
+    refused(lambda: bootimage.touch_argument(b'touch-fw=0 touch-fw=1', 0), 'two touch firmwares at once were accepted')
+    print("PASS: each panel's touch firmware goes into the start page and Linux's device tree")
+
+
+def pages():
+    """What the installer says on a tablet it has nothing for, and on one that contributors adapted, before it asks for anything else."""
+    class Ui:
+        def __init__(self, *answers):
+            self.answers, self.seen = list(answers), []
+
+        def choose(self, title, text='', items=(), **more):
+            self.seen.append((title, text, [item['id'] for item in items], more.get('note', '')))
+            answer = self.answers.pop(0)
+            if answer == 'back':
+                raise setup.Back
+            return answer
+
+    class Pack:
+        version, info, chosen = '1.2.3', dict(name='macOS'), None
+
+        def __init__(self, memory):
+            self.models = dict(memory=memory, touch=[0, 1])
+
+        def choose(self, memory):
+            self.chosen = memory
+
+    class Tablet:
+        def __init__(self, memory, storage, panel):
+            self.model = model.Model(memory * GIB - GIB // 2, storage * 10 ** 9, PANEL.format(panel) if panel else '')
+            self.battery = lambda: None
+            self.present = type('', (), dict(macos=None, android=b'x', about={}))
+            self.storage = type('', (), dict(macos=None))
+
+    def home(memory, storage, panel, *answers, builds=(12,)):
+        ui, pack = Ui(*answers), Pack(list(builds))
+        one = setup.Installer(ui, Tablet(memory, storage, panel), pack)
+        one.unfinished = lambda: False
+        return one, ui, pack
+    for tablet, builds in (((8, 128, TIANMA), (12,)), ((16, 512, CSOT), (12, 8)), ((12, 256, 'm99_00_00_00'), (12,)), ((12, 256, ''), (12,))):
+        one, ui, pack = home(*tablet, 'power', builds=builds)
+        one.power = lambda: None
+        one.home()
+        title, text, items, note = ui.seen[0]
+        expect(title == '没有适合这台平板的版本' and items == ['power'] and '不能安装或更新' in text and str(one.tablet.model) in text, f'{tablet}: {ui.seen}')
+        for step in (one.install, one.go_on, one.update):
+            refused(step, f'{tablet} was not refused')
+        expect(len(ui.seen) == 1 and pack.chosen is None and one.asked() is None, f'{tablet}: {ui.seen}')
+    for tablet, builds, community in (((12, 256, CSOT), (12,), False), ((12, 512, TIANMA), (12,), True), ((12, 512, CSOT), (12,), True),
+                                      ((8, 128, TIANMA), (12, 8), True), ((8, 256, CSOT), (12, 8), True)):
+        one, ui, pack = home(*tablet, 'power', builds=builds)
+        one.power = lambda: None
+        one.home()
+        expect('install' in ui.seen[0][2] and ('社区适配' in ui.seen[0][3]) == community, f'{tablet}: {ui.seen}')
+        for answer in ('back', 'go'):
+            one, ui, pack = home(*tablet, *([answer] if community else []), builds=builds)
+
+            def after():
+                raise KeyboardInterrupt      # the next thing after this page
+            one.ready = after
+            try:
+                one.install()
+            except setup.Back:
+                ended = 'went back'
+            except KeyboardInterrupt:
+                ended = 'went on'
+            expect(ended == ('went back' if community and answer == 'back' else 'went on') and pack.chosen == tablet[0], f'{tablet}, {answer}: {ended}')
+            expect([title for title, *_ in ui.seen] == (['社区适配的版本'] if community else []), f'{tablet}: {ui.seen}')
+    # The newest release says what it is for before it is downloaded; one that does not say it is for 12 GB and the CSOT panel.
+    for tablet, models, title in (((12, 256, CSOT), None, '有新版本 1.3.0'), ((12, 512, TIANMA), None, '新版本不适合这台平板'), ((8, 128, TIANMA), None, '新版本不适合这台平板'),
+                                  ((8, 128, TIANMA), dict(memory=[12, 8], touch=[0, 1]), '有新版本 1.3.0'), ((8, 128, TIANMA), dict(memory=[12], touch=[0, 1]), '新版本不适合这台平板'),
+                                  ((12, 512, TIANMA), dict(memory=[12], touch=[0, 1]), '有新版本 1.3.0')):
+        one, ui, _ = home(*tablet, 'back')
+        ui.show = lambda *_, **__: None
+        one.network, one.image = lambda: None, lambda *_: (_ for _ in ()).throw(AssertionError('downloaded'))
+        one.web = lambda *_, models=models: json.dumps(dict(version='1.3.0', size=5, sha256='', **(dict(models=models) if models else {}))).encode()
+        refused(one.newer, f'{tablet} went on', setup.Back)
+        expect([seen[0] for seen in ui.seen] == [title], f'{tablet}, {models}: {ui.seen}')
+    print('PASS: a tablet without a build is told so and nothing goes on; one that contributors adapted is called that first')
+
+
 def networks():
     """A network with the internet behind it, one that shows its own sign-in page first, and one with nothing."""
     class Answer(http.server.BaseHTTPRequestHandler):
@@ -617,7 +845,12 @@ def main():
         crowded()
         passwords()
         releases(folder)
+        tablets()
+        pages()
+        panels(folder)
         partitions(folder)
+        (folder / 'variants').mkdir()
+        variants(folder / 'variants')
         volumes(folder)
         systems(folder, args.core, args.seed)
         if args.seed:

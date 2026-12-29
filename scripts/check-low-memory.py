@@ -50,9 +50,11 @@ def handed_out():
 
 def main():
     ranges, errors, used = handed_out(), [], set()
-    if not ranges:
-        print('no memory below 4 GiB is handed out: the low bank stays with firmware, display and DXE carveouts')
+    if not ranges and RAM == '8':      # its memory map keeps all of the low bank
+        print('no memory below 4 GiB is handed out')
         return
+    if not ranges:
+        sys.exit('no memory below 4 GiB is handed out: the memory map or board.toml was not understood')
     for folder in SOURCES:
         for path in sorted((ROOT / folder).rglob('*')):
             name = path.relative_to(ROOT).as_posix()

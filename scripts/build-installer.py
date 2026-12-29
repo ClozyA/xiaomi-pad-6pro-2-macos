@@ -31,6 +31,9 @@ REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO / 'scripts'))
 import start_image  # noqa: E402
 
+sys.path.insert(0, str(REPO / 'installer/tablet'))
+import bootimage  # noqa: E402
+
 CROSS = 'aarch64-linux-gnu-'
 # From the Ubuntu port's own command line, without its debugging: the clocks the bootloader left on stay on, the sensors' processor stays off.
 # That kernel gives the screen to its log unless it is told otherwise; the installer draws on /dev/fb0.
@@ -312,7 +315,12 @@ def finish(args, pack, page, kernel, image, tree, files, record):
     info['environment'] = dict(image=len(image), initrd=len(initrd), initrd_sha256=sha(initrd), cmdline=LINE)
     if record:
         info['compiled'] = record
-    for name in ('linux.gz', 'installer.dtb', 'start.bin'):
+    info.setdefault('memory', 12)      # a pack made before there were others
+    # The panels' touch firmwares: the installer puts the one of its tablet into the start page.
+    touch = [f'touch-{index}.bin' for index in range(len(bootimage.TOUCH_NAMES))]
+    for name, of in zip(touch, bootimage.TOUCH_NAMES):
+        (pack / name).write_bytes((REPO / f'firmware/novatek/novatek_nt36532_m81_fw_{of}.bin').read_bytes())
+    for name in ('linux.gz', 'installer.dtb', 'start.bin', *touch):
         info['files'][name] = sha((pack / name).read_bytes())
     (pack / 'pack.json').write_text(json.dumps(info, indent=1, sort_keys=True) + '\n')
     both = initrd + packed(cpio(pack.parent), args.level)
@@ -325,7 +333,7 @@ def finish(args, pack, page, kernel, image, tree, files, record):
     if start_image.boot_parts(out)[1:4] != (kernel, both, tree):
         raise SystemExit('the image does not read back as it was put together')
     args.output.write_bytes(out)
-    about = dict(version=info['version'], size=len(out), sha256=sha(out), changes=args.changes)
+    about = dict(version=info['version'], size=len(out), sha256=sha(out), changes=args.changes, models=bootimage.models_of(info))
     args.output.with_suffix('.json').write_text(json.dumps(about, indent=1, ensure_ascii=False) + '\n')
     print(f'{args.output}: {len(out)} bytes, sha256 {about["sha256"]}\n  Linux {len(kernel)}, its files {len(initrd)}, the pack {len(both) - len(initrd)}')
 

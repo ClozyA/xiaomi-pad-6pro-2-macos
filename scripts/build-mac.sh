@@ -12,7 +12,8 @@
 #   scripts/build-mac.sh pack VERSION          pack/VERSION, what scripts/build-installer.py puts into installer.img; after the step system;
 #                                              the first time it asks for this Mac's password
 #
-# Set LIUQIN_RAM_GB=8 for the 8 GB + 128 GB Tianma tablet (default: the 12 GB + 256 GB CSOT tablet).
+# LIUQIN_RAM_GB=8 in front of a step builds for the 8 GB tablet (default: 12 GB). pack then adds that build to the pack/VERSION there is, so
+# that one installer.img has both and the tablet takes its own; boot and system take the 128 GB storage and the Tianma panel with it.
 # Everything goes into the folder that holds this checkout. Nothing here touches the tablet, and nothing outside that folder is
 # written, except disk images in the system's temporary folder. What it makes holds Apple's files and your account: keep it to yourself.
 set -euo pipefail
@@ -214,7 +215,11 @@ boot() {
 pack() {   # with an account of nobody's (admin, admin) and a placeholder for the device number, which the installer replaces
   local version=${1:?a version, such as 0.1.0} P="$PROJ/pack" image="$PROJ/UniXNU/out/ipsw/26C5035r/141-22233-021.dmg"
   [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || die "three numbers with dots between them: $version"
-  [ ! -e "$P/$version" ] || die "pack/$version exists already; take another version"
+  if [ "$(ram_gb)" = 12 ]; then [ ! -e "$P/$version" ] || die "pack/$version exists already; take another version"
+  else
+    [ -f "$P/$version/pack.json" ] || die "make pack $version for 12 GB first; the build for $(ram_gb) GB is added to it"
+    [ ! -e "$P/$version/memory-$(ram_gb)" ] || die "pack/$version has a build for $(ram_gb) GB already"
+  fi
   [ -f "$image" ] || die "run the step images first"
   [ -f "$WORK/userdata/userdata-root.json" ] || die "run the step system first"
   mkdir -p "$P"
@@ -226,6 +231,10 @@ pack() {   # with an account of nobody's (admin, admin) and a placeholder for th
   export LIUQIN_VERSION="$version"
   package "$P/seed/seed.dbr" 0000000000000002
   rm -rf "$P/base"; mkdir "$P/base"; cp "$WORK/boot/boot.img" "$WORK/boot/boot.json" "$WORK/payload/payload.img" "$WORK/payload/payload.json" "$P/base/"
+  if [ "$(ram_gb)" != 12 ]; then
+    LIUQIN_RAM_GB="$(ram_gb)" python3 "$DEVICE/scripts/make-installer-pack.py" --add-to "$P/$version" --base "$P/base" --seed "$P/seed" --kernelcache "$UNIXNU_KERNELCACHE"
+    echo "ready: $P/$version, now also for $(ram_gb) GB"; return
+  fi
   python3 "$DEVICE/scripts/make-installer-pack.py" "$WORK" --base "$P/base" --seed "$P/seed" --kernelcache "$UNIXNU_KERNELCACHE" --ipsw "$IPSW" --version "$version" "$P/$version"
   echo "ready: $P/$version"
 }
@@ -244,5 +253,5 @@ case "${1:-}" in
   tools|sources|images|driver|system) [ $# = 1 ] || die "$1 takes nothing else"; "$1"; echo "STEP $1 DONE" ;;
   boot) shift; boot "$@"; echo "STEP boot DONE" ;;
   pack) [ $# = 2 ] || die "pack takes a version"; pack "$2"; echo "STEP pack DONE" ;;
-  *) sed -n '2,17s/^# \{0,1\}//p' "${BASH_SOURCE[0]}"; exit 2 ;;
+  *) sed -n '2,18s/^# \{0,1\}//p' "${BASH_SOURCE[0]}"; exit 2 ;;
 esac

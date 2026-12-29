@@ -4,8 +4,9 @@
 
   setup.py [--pack FOLDER]     the pack of installer.img; without one it can look for a newer installer, or give Android everything back
 
-Nothing is written before the page that says what is lost was confirmed. The order of the writing is such that the tablet always starts
-something: the boot partition is last, and macOS has no manifest until all of it was read back."""
+Nothing is written before the page that says what is lost was confirmed, nor on a tablet the pack has no macOS for (model.py). The order of
+the writing is such that the tablet always starts something: the boot partition is last, and macOS has no manifest until all of it was read
+back."""
 import argparse
 import ctypes
 import hashlib
@@ -28,6 +29,7 @@ sys.path[:0] = [str(HERE), str(HERE.parents[1] / 'scripts')]
 import apple  # noqa: E402
 import bootimage  # noqa: E402
 import disk  # noqa: E402
+import model  # noqa: E402
 import net  # noqa: E402
 import payload  # noqa: E402
 import seed  # noqa: E402
@@ -119,16 +121,11 @@ class Work:
                      stop=self.at == self.load)
 
 
-def words():
-    """What the bootloader said: on the command line, or put into the device tree by the start page."""
+def words(text):
+    """Android's settings in what the bootloader said."""
     found = {}
-    for path in ('/proc/cmdline', '/proc/device-tree/chosen/liuqin,abl-bootargs', '/proc/device-tree/chosen/liuqin,abl-bootconfig'):
-        try:
-            text = Path(path).read_bytes().replace(b'\0', b' ').decode('utf-8', 'replace')
-        except OSError:
-            continue
-        for key, value in re.findall(r'(androidboot\.[\w.]+)\s*=\s*"?([^\s"]*)', text):
-            found.setdefault(key, value)
+    for key, value in re.findall(r'(androidboot\.[\w.]+)\s*=\s*"?([^\s"]*)', text):
+        found.setdefault(key, value)
     return found
 
 
@@ -146,7 +143,8 @@ def number_of(version):
 
 class Tablet:
     def __init__(self):
-        self.words, self.nodes = words(), {}
+        said = model.said()
+        self.words, self.nodes = words(said), {}
         self.changed = set()      # what was written since the start: 'storage', 'boot'
         for _ in range(60):
             self.nodes = disk.nodes()
@@ -165,7 +163,16 @@ class Tablet:
         self.slot = 'boot' + suffix
         with open(self.nodes[self.slot][0], 'rb') as boot:
             self.present = bootimage.Present(boot.read())
-        self.memory = int(re.search(r'MemTotal:\s+(\d+)', Path('/proc/meminfo').read_text())[1]) << 10
+        memory = int(re.search(r'MemTotal:\s+(\d+)', Path('/proc/meminfo').read_text())[1]) << 10
+        self.model = model.Model(memory, self.storage.table.last_usable * disk.SECTOR, said)
+        if not self.model.panel and self.present.macos:      # what works there now goes on working
+            try:
+                self.model.touch = self.present.touch()
+            except (Refused, subprocess.SubprocessError, OSError) as error:
+                print('no touch firmware in the boot partition:', error, flush=True)
+        # Nothing here names this one tablet: no serial number.
+        kind = re.findall(r'(?:hwid\.\w+|androidboot\.(?:hwversion|hwlevel|hardware\.sku))\s*=\s*"?[^\s"]*', said)
+        print(f'tablet: {self.model}; panel "{self.model.panel}", memory {memory}, last sector {self.storage.table.last_usable};', *kind, flush=True)
 
     def open_storage(self):
         """Read the table again; the nodes follow it."""
@@ -259,6 +266,7 @@ class Installer:
     def __init__(self, ui, tablet, pack):
         self.ui, self.tablet, self.pack, self.wifi = ui, tablet, pack, None
         self.online = False
+        self.told = False      # that this tablet's build is the work of contributors
         self.files, self.places = {}, {}      # of the newest release: name -> address, and where that led
 
     # ---- pages
@@ -278,7 +286,10 @@ class Installer:
         present, storage = tablet.present, tablet.storage
         installed = present.macos is not None and tablet.mounted_macos()
         items = []
-        if pack:
+        lacks = pack and tablet.model.lacks(pack.models)
+        if lacks:
+            text = f'这台平板是 {tablet.model}。\n这个安装程序{lacks}，所以不能安装或更新 macOS。平板上什么都没有改。'
+        elif pack:
             unfinished = self.unfinished()
             if installed:
                 version = present.about.get('version')
@@ -296,15 +307,18 @@ class Installer:
         if present.android and (storage.macos or present.macos):
             items.append(dict(id='android', kind='danger', title='恢复安卓', text='删除 macOS 和它的全部文件，把空间都还给安卓。安卓也会像新的一样重新开始。'))
         items.append(dict(id='power', title='重新启动或关机', text='什么都不改。'))
-        text = 'macOS 和安卓都在这台平板上。' if installed and present.android else 'macOS 已经装在这台平板上。' if installed else \
+        text = text if lacks else 'macOS 和安卓都在这台平板上。' if installed and present.android else 'macOS 已经装在这台平板上。' if installed else \
             '平板的存储会分成两份，安卓和 macOS 各用一份，每次开机都可以选进哪个。'
-        choice = self.ui.choose('你想做什么？', text, items, note=f'安装程序 {pack.version if pack else present.about.get("version", "")}')
+        note = f'安装程序 {pack.version if pack else present.about.get("version", "")}  ·  {tablet.model}' + ('（社区适配）' if tablet.model.community and not lacks else '')
+        choice = self.ui.choose('没有适合这台平板的版本' if lacks else '你想做什么？', text, items, note=note)
         {'update': self.update, 'continue': self.go_on, 'install': self.install, 'online': self.newer, 'android': self.android, 'power': self.power}[choice]()
 
     def asked(self):
         """What wished() says, without the first page."""
         if not self.pack:
             self.newer()
+        elif self.tablet.model.lacks(self.pack.models):      # the first page says so
+            return
         elif self.tablet.present.macos is not None and self.tablet.mounted_macos():
             target = system.System(self.tablet.macos_device, self.pack.system)
             try:
@@ -400,9 +414,20 @@ class Installer:
 
     # ---- what must hold before anything is written
 
+    def fitting(self):
+        """The pack's build for this tablet, or an end. One that contributors adapted is called that before anything else is asked."""
+        kind = self.tablet.model
+        lacks = kind.lacks(self.pack.models)
+        need(not lacks, f'{kind}：{lacks}')
+        self.pack.choose(kind.memory)
+        if kind.community and not self.told:
+            self.ui.choose('社区适配的版本', f'这台平板是 {kind}。\n这种配置由社区贡献者适配。项目作者没有这样的平板，没有实机测试过，可能有功能不正常，也可能进不了 macOS。\n'
+                           '请先备份，并准备好小米的官方线刷包。',
+                           [dict(id='go', title='我知道了，继续'), dict(id='back', kind='main', title='先不继续')], back=True)
+            self.told = True
+
     def ready(self, android=True):
         tablet = self.tablet
-        need(tablet.memory >= 6 * GIB, 'only the 8 GB and 12 GB models are supported')
         apple.ready()
         payload.ready()
         if self.pack:
@@ -453,6 +478,7 @@ class Installer:
 
     def install(self):
         tablet, storage = self.tablet, self.tablet.storage
+        self.fitting()
         self.ready()
         room = storage.room
         least_macos = -(-(self.pack.system['image_bytes'] + system.RESERVE) // GIB) + 1 + LEAST_MACOS
@@ -467,6 +493,7 @@ class Installer:
         self.do_install(answer['value'])
 
     def go_on(self):
+        self.fitting()
         self.ready()
         self.network()
         if self.own_data():      # an update that stopped: the user's files are still there
@@ -550,8 +577,9 @@ class Installer:
                 got[0] += more
                 work.report(got[0], size * 3)
             volume = self.pack.volume(lambda start, length: self.fetch(start, length, count), folder)
-        installer = bootimage.environment(self.pack, INITRD.read_bytes()) if INITRD.exists() else None
-        return bootimage.build(self.pack, volume, blob, number, self.tablet.present.android, installer,
+        touch = self.tablet.model.touch
+        installer = bootimage.environment(self.pack, INITRD.read_bytes(), touch) if INITRD.exists() else None
+        return bootimage.build(self.pack, volume, blob, number, self.tablet.present.android, installer, touch,
                                lambda done, total: work.report(total + 2 * done, 3 * total))
 
     def write_boot(self, image, work):
@@ -566,6 +594,7 @@ class Installer:
         work.report(1, 1, force=True)
 
     def update(self):
+        self.fitting()
         self.ready(android=False)
         self.network()
         self.do_update()
@@ -645,6 +674,10 @@ class Installer:
                 self.network()
         if not newer:
             self.message('已经是最新版本', f'现在是 {have}。', back=True)
+            return
+        lacks = self.tablet.model.lacks(info.get('models') or model.BEFORE)
+        if lacks:
+            self.message('新版本不适合这台平板', f'有新版本 {version}，但是{lacks}。\n这台平板是 {self.tablet.model}。没有下载，平板上什么都没有改。', back=True)
             return
         self.ui.choose(f'有新版本 {version}', info.get('changes', ''), [dict(id='go', kind='main', title='下载并更新', text=f'下载 {size / 1e6:.0f} MB，接着更新。你的文件、软件和设置都保留。')], back=True)
         work = Work(self.ui, '正在下载新版本', ['下载安装程序'], [1], 0, self.stop, '断网会自动重试。')

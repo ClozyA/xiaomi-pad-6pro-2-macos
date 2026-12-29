@@ -3,15 +3,17 @@
 """The whole installer.img in a virtual tablet: its own Linux, its own interface on a panel of the tablet's size, touched by a finger, a storage
 with the factory's partitions, and a small server in Apple's place.
 
-  check-installer-vm.py INSTALLER --ui HOST_UI --font FONT --core UNIXNU [--work FOLDER] [install|look|asked|online|restore ...]
+  check-installer-vm.py INSTALLER --ui HOST_UI --font FONT [--core UNIXNU] [--work FOLDER] [--memory 8] [--panel tm] [fits|install|look|asked|online|restore ...]
 
+fits      installer.img is started on tablets with other memory and another panel: it is refused, or called one that contributors adapted
 install   installer.img is started, Android gets 32 GB, macOS is installed
           (the tablet is switched off in the middle of the download, and goes on)
-look      the storage and the boot partition it left are checked here
+look      the storage and the boot partition it left are checked here; without --core not with the kernel's own code
 asked     the boot partition it wrote is started, with macOS having asked for an update: start page, real Linux; it finds a newer installer,
           fetches it and updates macOS without another question
 online    the same with the installer chosen by its key, and a newer version of macOS itself
 restore   from the start page again; there Android gets everything back
+--memory and --panel are the virtual tablet's; other than 12 and csot it is one that contributors adapted, and INSTALLER needs a build for it.
 The system is a small one; Apple's kernel, the payload and the boot image are the real ones, so this takes several minutes.
 HOST_UI is the interface built for this computer (installer/ui/Makefile), which tells where a word is on a page."""
 import argparse
@@ -59,6 +61,8 @@ import ctypes, fcntl, json, os, struct, sys, threading, time
 sys.path[:0] = ['/opt/installer/installer/tablet', '/opt/installer/scripts']
 line = open('/dev/ttyAMA0', 'r+b', buffering=0)
 import tty; tty.setraw(line.fileno())
+import hashlib
+touch = hashlib.sha256(open('/usr/lib/firmware/novatek/liuqin/novatek_nt36532_m81_fw_csot.bin', 'rb').read()).hexdigest()
 def say(kind, value): line.write((json.dumps({kind: value}, ensure_ascii=False) + '\n').encode())
 def panel(name, width, height, kind):
     ui = os.open('/dev/uinput', os.O_WRONLY)
@@ -94,7 +98,7 @@ net.reach = lambda: None
 show = setup.Ui.show
 def shown(self, page, **fields):
     show(self, page, **fields)
-    say('page', dict(fields, page=page, status=self.status))
+    say('page', dict(fields, page=page, status=self.status, touch=touch))
 setup.Ui.show = shown
 restart = setup.restart
 def told(how=''):
@@ -114,7 +118,7 @@ except BaseException as error:
 '''.replace('WIDTH', str(WIDTH)).replace('HEIGHT', str(HEIGHT))
 
 
-def tree(work, line, initrd_room=False):
+def tree(work, line):
     """QEMU's own device tree with the tablet's panel."""
     raw = work / 'virt.dtb'
     subprocess.run(['qemu-system-aarch64', *MACHINE, '-machine', f'dumpdtb={raw}'], check=True, capture_output=True)
@@ -133,6 +137,8 @@ def tree(work, line, initrd_room=False):
 
 MACHINE = ['-machine', 'virt,gic-version=3', '-cpu', 'cortex-a76', '-smp', '4', '-m', '12G', '-display', 'none']
 LINE = 'console=tty0 retain_initrd panic=5 vt.global_cursor_default=0 consoleblank=0'
+PANELS = dict(csot=check.CSOT, tm=check.TIANMA)
+SAID = ' androidboot.slot_suffix=_b androidboot.serialno=0123abcd '
 
 
 def boot_disk(path, android):
@@ -348,7 +354,8 @@ def in_the_download(tablet, work, percent):
         time.sleep(0.1)
 
 
-def install(args, work):
+def prepare(args, work, blocks=61731840):
+    """A tablet from the factory and installer.img with the test's files in it."""
     image = args.installer.read_bytes()
     _, kernel, initrd, _, _ = start_image.boot_parts(image)
     pack = work / 'pack'
@@ -356,12 +363,11 @@ def install(args, work):
     pack.mkdir()
     builder.unpack_cpio(subprocess.run(['zstd', '-dcq'], input=initrd, capture_output=True, check=True).stdout, pack, lambda name: name.startswith('pack/'))
     info, manifest, place = small_system(json.loads((pack / 'pack/pack.json').read_text()), work)
-    Server.slow = 1      # there must be time to switch the tablet off in the middle
     (work / 'kernel').write_bytes(start_image.gunzip(kernel)[0])
     (work / 'initrd').write_bytes(with_wrapper(initrd, {'pack/pack.json': json.dumps(info).encode(), 'pack/manifest.bin': manifest, 'latest': place.encode()}))
     android = android_image()
     (work / 'android.img').write_bytes(android)
-    check.factory(work / 'ufs.img')
+    check.factory(work / 'ufs.img', blocks)
     with open(work / 'ufs.img', 'r+b') as storage:   # Android's data, which must be gone afterwards
         table = disk.Table(work / 'ufs.img')
         for name in ('userdata', 'metadata'):
@@ -370,13 +376,57 @@ def install(args, work):
     boot_disk(work / 'boot-unit.img', android)
     first = disk.Table(work / 'ufs.img').entries
     (work / 'factory.gpt').write_bytes(first)
-    (work / 'tablet.dtb').write_bytes(tree(work, LINE + ' androidboot.slot_suffix=_b androidboot.serialno=0123abcd'))
-    arguments = ['-kernel', str(work / 'kernel'), '-initrd', str(work / 'initrd'), '-dtb', str(work / 'tablet.dtb'), *disks(work)]
+    return info, android, ['-kernel', str(work / 'kernel'), '-initrd', str(work / 'initrd'), '-dtb', str(work / 'tablet.dtb'), *disks(work)]
+
+
+def fits(args, work):
+    """Which tablets the installer goes on with. Nothing may be written on any of them."""
+    touch = {name: hashlib.sha256((REPO / f'firmware/novatek/novatek_nt36532_m81_fw_{name}.bin').read_bytes()).hexdigest() for name in bootimage.TOUCH_NAMES}
+    own = MACHINE[:]
+    for number, (memory, blocks, panel) in enumerate(((8, 30491648, check.TIANMA), (12, 124000000, check.TIANMA), (12, 61731840, 'm99_00_00_00'))):
+        info, android, arguments = prepare(args, work, blocks)
+        there = memory in bootimage.models_of(info)['memory'] and panel in (check.CSOT, check.TIANMA)
+        MACHINE[:] = [f'{memory}G' if word == own[own.index('-m') + 1] else word for word in own]
+        (work / 'tablet.dtb').write_bytes(tree(work, LINE + SAID + check.PANEL.format(panel)))
+        before = disk.Table(work / 'ufs.img').entries
+        tablet = Tablet(work, arguments, args.ui, args.font)
+        try:
+            page = tablet.wait('你想做什么' if there else '没有适合这台平板的版本', 240)
+            expect(page['touch'] == touch['tm' if panel == check.TIANMA else 'csot'], "Linux has the other panel's touch firmware")
+            tablet.picture(f'0-fits-{number}')
+            if there:
+                expect('社区适配' in page['note'], page['note'])
+                tablet.tap('安装 macOS')
+                tablet.wait('社区适配的版本')
+                tablet.picture(f'0-fits-{number}-community')
+                tablet.tap('我知道了，继续')
+                tablet.wait('给安卓留多少空间')
+            else:
+                expect([item['id'] for item in page['items']] == ['power'], f'the choices are {page["items"]}')
+        finally:
+            tablet.stop()
+        expect(disk.Table(work / 'ufs.img').entries == before and android in (work / 'boot-unit.img').read_bytes(), 'something was written')
+        MACHINE[:] = own
+        print(f'PASS: {memory} GB, {blocks * 4096 // 10 ** 9} GB, {panel}: {"adapted by contributors" if there else "refused"}')
+
+
+def community(args, tablet):
+    """The page before everything else on a tablet that the project itself does not have."""
+    if (args.memory, args.panel) != (12, 'csot'):
+        tablet.wait('社区适配的版本')
+        tablet.tap('我知道了，继续')
+
+
+def install(args, work):
+    _, android, arguments = prepare(args, work)
+    Server.slow = 1      # there must be time to switch the tablet off in the middle
+    (work / 'tablet.dtb').write_bytes(tree(work, LINE + SAID + check.PANEL.format(PANELS[args.panel])))
     tablet = Tablet(work, arguments, args.ui, args.font)
     try:
         tablet.wait('你想做什么', 240)
         tablet.picture('1-home')
         tablet.tap('安装 macOS')
+        community(args, tablet)
         tablet.wait('给安卓留多少空间')
         tablet.tap('32 GB')
         time.sleep(1)
@@ -392,6 +442,7 @@ def install(args, work):
         page = tablet.wait('你想做什么', 60)
         expect(page['items'][0]['id'] == 'continue', f'after the download was stopped the choices are {page["items"]}')
         tablet.tap('继续安装')
+        community(args, tablet)
         tablet.wait('正在安装 macOS')
         in_the_download(tablet, work, 30)
     finally:
@@ -406,6 +457,7 @@ def install(args, work):
         expect(page['items'][0]['id'] == 'continue', f'the choices are {page["items"]}')
         tablet.picture('5-continue')
         tablet.tap('继续安装')
+        community(args, tablet)
         tablet.wait('装好了', 1500)
         tablet.picture('6-done')
         tablet.tap('重新启动')
@@ -429,8 +481,11 @@ def look(args, work, other=False):
             file.seek(storage.macos.first * 4096 + window['offset'])
             expect(file.read(window['size']) == plains[window['name']][0], f'{window["name"]} differs')
     blob, size, identity = seed.for_size(pack / 'pack/seed', system.largest_seed(storage.macos.bytes, info['system']['image_bytes']))
-    said = check.reader(work, args.core)(work / 'ufs.img', size, identity)
-    expect(said == f'first={storage.macos.first} manifest=0 windows=3 objects=3 room=1 store=ready present=0', f'the kernel reads the storage as: {said}')
+    if args.core:
+        said = check.reader(work, args.core)(work / 'ufs.img', size, identity)
+        expect(said == f'first={storage.macos.first} manifest=0 windows=3 objects=3 room=1 store=ready present=0', f'the kernel reads the storage as: {said}')
+    else:
+        print("  (not read with the kernel's own code: no --core)")
     table = disk.Table(work / 'boot-unit.img')
     with open(work / 'boot-unit.img', 'rb') as file:
         file.seek(table.part('boot_a').first * 4096)
@@ -442,6 +497,17 @@ def look(args, work, other=False):
     got, number = present.volume()
     expect(got == blob and number == bootimage.new_number('0123abcd'), 'the boot image has another seed or number')
     volume = payload.Fat(payload.decode(payload.split(present.macos)[1]))
+    touch = list(PANELS).index(args.panel)
+    expect(present.touch() == touch, "macOS has the other panel's touch firmware")
+    build = bootimage.Pack(pack / 'pack')
+    build.choose(args.memory)
+    expect(payload.split(present.macos)[0][24:] == build.part('front.bin')[24:], 'the firmware is not the one for this memory')
+    parts = start_image.read(image)
+    firmwares = [(REPO / f'firmware/novatek/novatek_nt36532_m81_fw_{name}.bin').read_bytes() for name in bootimage.TOUCH_NAMES]
+    expect([start_image.gunzip(start_image.boot_parts(image)[1])[0].count(firmware) for firmware in firmwares] == [int(index == touch) for index in range(2)],
+           "the start page has the other panel's touch firmware")
+    expect([parts['dtb'].count(bootimage.TOUCH.format(name).encode() + b'\0') for name in bootimage.TOUCH_NAMES] == [int(index == touch) for index in range(2)],
+           "the installer of the start page has the other panel's touch firmware")
     print(f'PASS: {"updated" if other else "installed"}; {len(image.rstrip(bytes(1)))} of {start_image.PARTITION} bytes of the boot partition used, data disk {size >> 30} GiB, '
           f'kernel {hashlib.sha256(volume.read("EFI/UniXNU/Payloads/kernel.macho")).hexdigest()[:16]}, version {present.about["version"]}')
 
@@ -453,8 +519,9 @@ def plain_file(archive, wanted):
         return (Path(folder) / wanted).read_bytes()
 
 
-def from_start_page(args, work, more, asked=False):
-    """The tablet with its written boot image, at the start page, where the installer was chosen, or ASKED for by macOS before."""
+def from_start_page(args, work, more, asked=False, line=''):
+    """The tablet with its written boot image, at the start page, where the installer was chosen, or ASKED for by macOS before. LINE is the
+    bootloader's."""
     table = disk.Table(work / 'boot-unit.img')
     with open(work / 'boot-unit.img', 'rb') as file:
         file.seek(table.part('boot_b').first * 4096)
@@ -475,7 +542,7 @@ def from_start_page(args, work, more, asked=False):
     config = 'androidboot.slot_suffix = "_b"\nandroidboot.serialno = "0123abcd"\n'.encode()
     ramdisk = b'ANDROIDRD' + bytes(4096) + config + struct.pack('<II', len(config), sum(config)) + b'#BOOTCONFIG\n'
     (work / 'given.rd').write_bytes(ramdisk)
-    given.write_text(stages.TREE.format(line='', end=0xb6000000 + len(ramdisk)).replace('<0 0x80000000 0 0x60000000>', '<0 0x40000000 3 0x00000000>'))
+    given.write_text(stages.TREE.format(line=line, end=0xb6000000 + len(ramdisk)).replace('<0 0x80000000 0 0x60000000>', f'<0 0x40000000 {args.memory // 4} 0x00000000>'))
     subprocess.run(['dtc', '-q', '-I', 'dts', '-O', 'dtb', given, '-o', work / 'given.dtb'], check=True)
     (work / 'loader.S').write_text(stages.LOADER % 0xa8000000)
     subprocess.run(['clang', '--target=aarch64-none-elf', '-c', 'loader.S', '-o', 'loader.o'], cwd=work, check=True)
@@ -517,8 +584,9 @@ def online(args, work, other=True):
     newer = b''.join(part + bytes(-len(part) % 4096) for part in (bytes(head), kernel, both, dtb))
     # GitHub's interface; once it only says that it was asked too often, and the website has to do.
     release = dict(message='rate limit') if other else dict(assets=[dict(name=n, url=place + n) for n in ('installer.img', 'installer.json')])
-    Server.files = {'release': json.dumps(release).encode(), 'installer.img': newer, 'installer.json': json.dumps(dict(version=version, size=len(newer), sha256=hashlib.sha256(newer).hexdigest(), changes='测试')).encode()}
-    tablet = from_start_page(args, work, {'latest': place.encode()}, not other)
+    Server.files = {'release': json.dumps(release).encode(), 'installer.img': newer, 'installer.json': json.dumps(dict(version=version, size=len(newer), sha256=hashlib.sha256(newer).hexdigest(), changes='测试',
+                                                                                                                        models=bootimage.models_of(info))).encode()}
+    tablet = from_start_page(args, work, {'latest': place.encode()}, not other, ' ' + check.PANEL.format(PANELS[args.panel]))
     try:
         if other:
             tablet.wait('你想做什么', 240)
@@ -532,6 +600,7 @@ def online(args, work, other=True):
             expect(page['items'][0]['id'] == 'update', f'the choices are {page["items"]}')
             tablet.picture('8-update')
             tablet.tap('更新 macOS')
+        community(args, tablet)
         tablet.wait('更新好了', 1500)
         tablet.tap('重新启动')
         tablet.end()
@@ -546,11 +615,13 @@ def online(args, work, other=True):
 
 
 def restore(args, work):
-    """The start page of the written boot image, with the installer chosen, then Android gets everything back."""
+    """The start page of the written boot image, with the installer chosen, then Android gets everything back. The bootloader does not name the
+    panel here: the installer goes by what macOS has."""
     tablet = from_start_page(args, work, {})
     try:
         page = tablet.wait('你想做什么', 240)
         expect([item['id'] for item in page['items']] == ['online', 'android', 'power'], f'the choices are {page["items"]}')
+        expect({'csot': '华星屏', 'tm': '天马屏'}[args.panel] in page['note'], page['note'])
         tablet.picture('9-from-the-start-page')
         tablet.tap('恢复安卓')
         tablet.wait('最后确认')
@@ -573,14 +644,17 @@ def main():
     parser.add_argument('installer', type=Path)
     parser.add_argument('--ui', type=Path, required=True)
     parser.add_argument('--font', type=Path, required=True)
-    parser.add_argument('--core', type=Path, required=True)
+    parser.add_argument('--core', type=Path)
+    parser.add_argument('--memory', type=int, choices=(8, 12), default=12)
+    parser.add_argument('--panel', choices=PANELS, default='csot')
     parser.add_argument('--work', type=Path, default=REPO / 'build/installer-vm')
-    parser.add_argument('steps', nargs='*', default=['install', 'look', 'asked', 'online', 'restore'])
+    parser.add_argument('steps', nargs='*', default=['fits', 'install', 'look', 'asked', 'online', 'restore'])
     args = parser.parse_args()
     args.work.mkdir(parents=True, exist_ok=True)
+    MACHINE[MACHINE.index('-m') + 1] = f'{args.memory}G'
     for step in args.steps:
         print(step + ':', flush=True)
-        {'install': install, 'look': look, 'asked': asked, 'online': online, 'restore': restore}[step](args, args.work.resolve())
+        {'fits': fits, 'install': install, 'look': look, 'asked': asked, 'online': online, 'restore': restore}[step](args, args.work.resolve())
 
 
 if __name__ == '__main__':

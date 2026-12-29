@@ -18,11 +18,11 @@ The Novatek NT36532 panel firmware inputs are tracked as device data:
 - `novatek/novatek_nt36532_m81_fw_tm.bin` (Tianma panel, `touch-fw=1`)
 - `novatek/novatek_nt36532_m81_fw_csot.bin` (CSOT panel, `touch-fw=0`, the default `board.toml`)
 
-The kernel carries both blobs and selects one with `touch-fw=`; the start page
-embeds the matching firmware through `StartStage/head.S` (`StartStage/StartTouch.h`).
-The default build uses CSOT; `LIUQIN_RAM_GB=8` selects the 8 GB + 128 GB Tianma
-variant, including its `MemoryMapLib.c` and the TM firmware in the start page.
-The optional variant's MemoryMapLib lives in `variants/8gb/MemoryMapLib.c`.
+The kernel carries both blobs and selects one with `touch-fw=`. The start page
+is built with the CSOT one (`StartStage/head.S`); both have one size, and the
+installer puts the one of its tablet's panel into the start page and into the
+kernel's arguments (`installer/tablet/bootimage.py`). The 8 GB build's
+MemoryMapLib is `variants/8gb/MemoryMapLib.c`.
 
 `scripts/check-liuqin.py` validates their sizes and SHA-256 identities before
 firmware packaging. They are device initialization data, not Apple software.

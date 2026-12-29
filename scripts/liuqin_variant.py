@@ -6,8 +6,8 @@ The repository's default board.toml is the 12 GB + 256 GB CSOT tablet. The
 kernel touch-fw argument and payload ADT window; `LIUQIN_RAM_GB=8` selects it.
 `--prepare DIR` writes a device-tree overlay (symlinks plus the variant board
 and MemoryMapLib.c) that can be passed to `unixnu -D` without changing the
-tracked default configuration. The start-stage touch firmware is selected by
-the same environment variable in scripts/build-start-stage.sh.
+tracked default configuration. In an installer.img only the memory comes from
+here: the installer finds the panel and the storage on the tablet itself.
 """
 import argparse
 import json
@@ -131,13 +131,13 @@ def toml_text(board):
     return text
 
 
-def prepare(repo, ram_gb, destination=None):
+def prepare(repo, ram_gb, destination):
     """Create a device overlay for the selected variant and return its path."""
     repo = Path(repo).resolve()
     ram_gb = ram(ram_gb)
     if ram_gb == '12':
         return repo
-    destination = Path(destination).resolve() if destination else overlay_dir(repo)
+    destination = Path(destination).resolve()
     if destination.exists():
         shutil.rmtree(destination)
     destination.mkdir(parents=True)

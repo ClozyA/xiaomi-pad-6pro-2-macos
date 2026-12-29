@@ -3,6 +3,8 @@
 //   LIUQIN CPU: 437 of 800 %: kernel 35, WindowServer 120, mds_stores 88, ...
 // 100 % is one core for the whole 5 s. What is missing from the sum went to programs that ended meanwhile, to those after the tenth and
 // to interrupts. The kernel's own number is the time of all its threads.
+// After each minute the same in seconds of one core, by name, down to one second:
+//   LIUQIN CPU: this minute 312 s: ended programs 140, kernel 9, Finder 12, ...
 #include <kern/clock.h>
 #include <kern/processor.h>
 #include <kern/recount.h>
@@ -24,9 +26,10 @@ extern void IOSleep(unsigned);
 extern int printf(const char *, ...);
 extern int snprintf(char *, size_t, const char *, ...);
 
-enum {PassMs = 5000, Passes = 120, Slots = 2048, Probes = 32, Shown = 10, Cores = 8, AllLive = 1u << 0 | 1u << 2};
+enum {PassMs = 5000, Passes = 120, Slots = 2048, Probes = 32, Shown = 10, Cores = 8, Sums = 1024, Minute = 60000 / PassMs, AllLive = 1u << 0 | 1u << 2};
 struct program {int pid; uint32_t pass; uint64_t time, used; char name[20];};   // pass 0: a free slot
-struct state {struct program program[Slots]; uint32_t pass;};
+struct sum {char name[20]; uint64_t used;};                                    // no name: free
+struct state {struct program program[Slots]; struct sum sum[Sums]; uint64_t busy, kernel, live, passed; uint32_t pass;};
 
 static uint64_t task_time(task_t task)
 {
@@ -53,6 +56,18 @@ static int note(struct proc *p, void *context)
     slot->pid = pid; slot->pass = s->pass; slot->time = now;
     strlcpy(slot->name, proc_best_name(p), sizeof slot->name);   // again every time: xpcproxy turns into the program it starts
     return 0;
+}
+
+static void add(struct state *s, const struct program *p)
+{
+    unsigned at = 0;
+    for (const char *c = p->name; *c; ++c) at = at * 31 + (unsigned char)*c;
+    s->live += p->used;
+    for (unsigned k = 0; k < Probes; ++k) {
+        struct sum *sum = &s->sum[(at + k) % Sums];
+        if (!sum->name[0]) strlcpy(sum->name, p->name, sizeof sum->name);
+        if (!strncmp(sum->name, p->name, sizeof sum->name)) {sum->used += p->used; return;}
+    }
 }
 
 static uint64_t idle_time(void)
@@ -92,6 +107,28 @@ static void show(const struct state *s, uint64_t passed, uint64_t idle, uint64_t
     printf("LIUQIN CPU: %s\n", line);
 }
 
+// What the passes of a minute came to, the largest first, in lines the log takes whole.
+static void minute(struct state *s)
+{
+    const uint64_t second = s->passed / 60, known = s->live + s->kernel;
+    if (second) {
+        char line[400];
+        size_t at = (size_t)snprintf(line, sizeof line, "this minute %llu s: ended programs %llu, kernel %llu", s->busy / second,
+                                     (s->busy > known ? s->busy - known : 0) / second, s->kernel / second);
+        for (;;) {
+            struct sum *best = NULL;
+            for (unsigned i = 0; i < Sums; ++i) if (s->sum[i].used >= second && (!best || s->sum[i].used > best->used)) best = &s->sum[i];
+            if (!best) break;
+            if (at + 40 > sizeof line) {printf("LIUQIN CPU: %s,\n", line); at = (size_t)snprintf(line, sizeof line, "  and");}
+            at += (size_t)snprintf(line + at, sizeof line - at, "%s %s %llu", at == 5 ? "" : ",", best->name, best->used / second);
+            best->used = 0;
+        }
+        printf("LIUQIN CPU: %s\n", line);
+    }
+    memset(s->sum, 0, sizeof s->sum);
+    s->busy = s->kernel = s->live = s->passed = 0;
+}
+
 static void worker(void *context, wait_result_t unused)
 {
     (void)context; (void)unused;
@@ -104,7 +141,13 @@ static void worker(void *context, wait_result_t unused)
             ++s->pass;
             const uint64_t now = mach_absolute_time(), rest = idle_time(), own = task_time(kernel_task);
             proc_iterate(AllLive, note, s, NULL, NULL);
-            if (then && now > then) show(s, now - then, rest - idle, own - kernel);
+            if (then && now > then) {
+                const uint64_t passed = now - then, whole = passed * Cores, still = rest - idle;
+                show(s, passed, still, own - kernel);
+                for (unsigned i = 0; i < Slots; ++i) if (s->program[i].pass == s->pass) add(s, &s->program[i]);
+                s->busy += whole - (still < whole ? still : whole); s->kernel += own - kernel; s->passed += passed;
+                if (n % Minute == 0) minute(s);
+            }
             then = now; idle = rest; kernel = own;
             IOSleep(PassMs);
         }

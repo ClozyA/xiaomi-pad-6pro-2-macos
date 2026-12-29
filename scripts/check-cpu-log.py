@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Host test of package/CpuLog.c: the shares it prints, a program that changes its name or its number, and one that ended."""
+"""Host test of package/CpuLog.c: the shares it prints, a program that changes its name or its number, and one that ended;
+and the sums of a minute."""
 import subprocess
 import tempfile
 from pathlib import Path
@@ -45,8 +46,10 @@ static struct task own; task_t kernel_task = &own;
 static struct processor cores[8];
 static uint64_t now = 1000;
 static unsigned pass, argument, started, lines, count = 4;
-static char line[600];
-static int said(const char *format, ...) {va_list v; va_start(v, format); vsnprintf(line, sizeof line, format, v); va_end(v); ++lines; return 0;}
+static char line[600], sums[4000]; static unsigned minutes; static char names[60][24];
+static int said(const char *format, ...) {va_list v; va_start(v, format); vsnprintf(line, sizeof line, format, v); va_end(v); ++lines;
+	if (strstr(line, "this minute") || strstr(line, "CPU:   and")) {++minutes; assert(strlen(line) < 420); if (pass < 37) strcat(sums, line);}
+	return 0;}
 struct recount_times_mach recount_task_times(task_t t) {return (struct recount_times_mach){t->user, t->system};}
 void recount_processor_usage(struct recount_processor *p, struct recount_usage *u, uint64_t *idle) {u->unused = 0; *idle = p->idle;}
 processor_t cpu_to_processor(int core) {return core < 7 ? &cores[core] : PROCESSOR_NULL;}
@@ -88,13 +91,27 @@ void IOSleep(unsigned ms) {
 		count = 0;
 		break; }
 	case 5: assert(strstr(line, "kernel 0\n")); break;
+	case 12: assert(lines == 11); break;
+	case 13:                                    // after the first minute: 1000 ticks a pass, 12 passes, 200 ticks a second
+		assert(lines == 13 && minutes == 1);
+		assert(!strncmp(sums, "LIUQIN CPU: this minute ", 24) && strstr(sums, "ended programs ") && strstr(sums, ", kernel 1,"));
+		assert(strstr(sums, " aVeryLongNameOfAPro ") && strstr(sums, " mds 7") && !strstr(sums, "small"));
+		assert(strstr(sums, "aVeryLongNameOfAPro ") < strstr(sums, " mds 7"));
+		sums[0] = 0; count = 60;                // sixty names: more than one line
+		for (unsigned i = 0; i < 60; ++i) {snprintf(names[i], sizeof names[i], "program number %u", i); procs[i] = (struct proc){(int)(5000 + i), {1000 + i, 0}, names[i], 0};}
+		break;
+	case 25: {
+		unsigned seen = 0; for (const char *c = sums; (c = strstr(c, "program number ")); ++c) ++seen;
+		assert(minutes > 3 && seen == 60 && strstr(sums, "s: ended programs ") && strstr(sums, "CPU:   and program number "));
+		sums[0] = 0; count = 0; break; }
+	case 37: assert(!strcmp(sums, "LIUQIN CPU: this minute 480 s: ended programs 480, kernel 0\n")); break;
 	}
 }
 int main(void) {
 	procs[0] = (struct proc){0, {9, 9}, "kernel_task", 0}; procs[1] = (struct proc){5, {100, 0}, "WindowServer", 0};
 	procs[2] = (struct proc){7, {50, 50}, "xpcproxy", 0}; procs[3] = (struct proc){2055, {1, 0}, "small", 0};
 	liuqin_cpu_log_start(); assert(!started);    // no cable log, no thread
-	argument = 4; liuqin_cpu_log_start(); assert(started == 1 && pass == 121 && lines == 120);
+	argument = 4; liuqin_cpu_log_start(); assert(started == 1 && pass == 121 && lines - minutes == 120 && minutes >= 11);
 	puts("PASS: shares of a core, renamed, replaced, ended and too many programs; it stops after ten minutes");
 }
 """

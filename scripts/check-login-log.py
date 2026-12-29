@@ -18,7 +18,8 @@ extern void proc_iterate(unsigned, int (*)(struct proc *, void *), void *, int (
 extern uint64_t mach_absolute_time(void);
 extern int PE_parse_boot_argn(const char *, void *, int);
 extern int kernel_thread_start(void (*)(void *, wait_result_t), void *, thread_t *);
-extern void thread_deallocate(thread_t), thread_terminate(thread_t);
+extern void thread_deallocate(thread_t); extern kern_return_t thread_terminate(thread_t);
+extern const char *proc_best_name(struct proc *);
 extern thread_t current_thread(void);
 """
 TEST = r"""
@@ -37,13 +38,13 @@ static unsigned pass, count = 5, lines, started, argument, dock;
 static char line[600];
 static int said(const char *format, ...) {va_list v; va_start(v, format); vsnprintf(line, sizeof line, format, v); va_end(v); ++lines; assert(strlen(line) < 430); return 0;}
 uint32_t liuqin_boot_screen_desktop_ms(void) {return dock;}
-task_t proc_task(struct proc *p) {return &p->task;} char *proc_best_name(struct proc *p) {return (char *)p->name;}
+task_t proc_task(struct proc *p) {return &p->task;} const char *proc_best_name(struct proc *p) {return p->name;}
 int fill_task_rusage(task_t t, rusage_info_current *r) {r->ri_user_time = t->user; r->ri_system_time = t->system; r->ri_runnable_time = t->user + t->system + t->waited; return 0;}
 int fill_task_io_rusage(task_t t, rusage_info_current *r) {r->ri_diskio_bytesread = t->bytes; return 0;}
 uint64_t mach_absolute_time(void) {return now;}
 int PE_parse_boot_argn(const char *name, void *out, int size) {assert(!strcmp(name, "usb") && size == 4); *(uint32_t *)out = argument; return 1;}
 int kernel_thread_start(void (*f)(void *, wait_result_t), void *c, thread_t *t) {(void)t; ++started; f(c, 0); return 0;}
-void thread_deallocate(thread_t t) {(void)t;} void thread_terminate(thread_t t) {(void)t;} thread_t current_thread(void) {return 0;}
+void thread_deallocate(thread_t t) {(void)t;} kern_return_t thread_terminate(thread_t t) {(void)t; return 0;} thread_t current_thread(void) {return 0;}
 void proc_iterate(unsigned flags, int (*f)(struct proc *, void *), void *c, int (*filter)(struct proc *, void *), void *d) {
 	assert(flags == 5 && !filter && !d);
 	for (unsigned i = 0; i < count; ++i) if (!procs[i].gone) assert(!f(&procs[i], c));

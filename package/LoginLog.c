@@ -19,8 +19,8 @@ void liuqin_login_log_start(void);
 
 extern uint32_t liuqin_boot_screen_desktop_ms(void);
 extern task_t proc_task(struct proc *);
+extern kern_return_t thread_terminate(thread_t);
 extern void proc_iterate(unsigned, int (*)(struct proc *, void *), void *, int (*)(struct proc *, void *), void *);
-extern char *proc_best_name(struct proc *);
 extern int fill_task_rusage(task_t, rusage_info_current *);
 extern int fill_task_io_rusage(task_t, rusage_info_current *);
 extern void IOSleep(unsigned);

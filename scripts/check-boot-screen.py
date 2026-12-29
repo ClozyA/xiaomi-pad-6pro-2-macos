@@ -130,11 +130,13 @@ static unsigned run(NativeLegacyDisplay &d, unsigned limit) {
 }
 static void start(NativeLegacyDisplay &d) {shown = 0; steps = 0; full = false; desktop = 0; d.startBootScreen(); assert(d.screenHeld);}
 int main() {
-	static Frame black, dock, gray, page, dark;
+	static Frame black, dock, gray, page, dark, half, typing;
 	dock.picture(0, 50); dock.picture(1200, 1800);      // a menu bar, a Dock and a window over black: a third of the screen, as in start 34
 	gray.fill(0, 1800, 0xff303030); gray.picture(1200, 1800);
 	page.picture(0, 1800);
 	dark.picture(0, 1800); {uint32_t *p = (uint32_t *)dark.memory.bytes.data(); for (unsigned i = 0; i < 2880 * 1800; ++i) p[i] = 0xff000000u | ((p[i] >> 3) & 0x0f0f0f);}
+	half.picture(0, 1800); {uint32_t *p = (uint32_t *)half.memory.bytes.data(); for (unsigned i = 0; i < 2880 * 1800; ++i) p[i] = 0xff000000u | ((p[i] >> 1) & 0x7f7f7f);}
+	typing.picture(0, 1000); typing.fill(1000, 1800, 0xff101010);
 	{   // the login page, then the desktop
 		NativeLegacyDisplay d; start(d);
 		assert(run(d, 60000) >= 60000 && steps == 600 && !shown);   // no frame at all
@@ -143,16 +145,41 @@ int main() {
 		assert(offer(d, page));
 		unsigned ms = run(d, 10000);
 		assert(!d.screenHeld && shown == 1 && full && shownFrom == page.memory.bytes.data() && ms >= 400 && ms <= 1000 && page.idle() && dock.idle());
-		// Until the Dock starts every frame takes its own way, whatever is on it.
-		assert(!d.awaitsPage() && !offer(d, page) && !offer(d, black) && black.idle());
+		// Until the Dock starts the frames take their own way: a page, one plain color, a page with a dark keyboard over its lower part.
+		assert(!d.awaitsPage() && !offer(d, page) && !offer(d, gray) && !offer(d, typing) && !offer(d, page) && page.idle() && typing.idle());
 		// Then the login page stays while the desktop is black, without the bar, until its picture is there.
 		const unsigned before = steps;
 		desktop = 1; assert(d.awaitsPage() && !offer(d, page) && page.idle());
 		assert(offer(d, gray)); run(d, 4000); assert(offer(d, dock)); run(d, 9000); assert(d.screenHeld && shown == 1);
 		assert(offer(d, page)); ms = run(d, 5000);
 		assert(!d.screenHeld && shown == 2 && ms <= 600 && steps == before && page.idle() && gray.idle());
-		assert(!d.awaitsPage() && !offer(d, dock) && dock.idle());   // a full black window later is no matter
+		desktop = 15001; assert(!d.awaitsPage() && !offer(d, dock) && dock.idle());   // a full black window later is no matter
 		d.stopBootScreen();
+	}
+	{   // the password is accepted: the page fades, the screen is black before and after the Dock's start, and once more with the desktop
+		NativeLegacyDisplay d; start(d);
+		offer(d, page); run(d, 5000); assert(shown == 1);
+		assert(!offer(d, page) && !offer(d, half) && offer(d, dark) && strstr(logged, "held"));
+		run(d, 200); assert(d.screenHeld && offer(d, black) && dark.idle());
+		run(d, 3000); assert(d.screenHeld && shown == 1);
+		desktop = 1; assert(offer(d, black)); run(d, 8000); assert(d.screenHeld && shown == 1);   // no limit of the login's any more
+		assert(offer(d, page)); run(d, 600); assert(!d.screenHeld && shown == 2 && black.idle());
+		assert(!d.awaitsPage() && !offer(d, page) && offer(d, black));
+		assert(offer(d, page)); run(d, 600); assert(!d.screenHeld && shown == 3);
+		assert(!offer(d, gray) && offer(d, black)); const unsigned ms = run(d, 60000);            // it stays black: a program over the whole screen
+		assert(ms >= 5000 && ms <= 5300 && shown == 4 && !offer(d, black) && black.idle() && d.desktopUp);
+	}
+	{   // 15 s after the Dock's start nothing is looked at any more
+		NativeLegacyDisplay d; start(d); offer(d, page); run(d, 5000); desktop = 1; offer(d, black); offer(d, page); run(d, 600);
+		assert(shown == 2 && !offer(d, page) && !d.desktopUp); desktop = 15001; assert(!offer(d, black) && d.desktopUp && black.idle());
+	}
+	{   // no Dock follows, as when the tablet is shut down from the login page: 20 s, and then no more
+		NativeLegacyDisplay d; start(d); offer(d, page); run(d, 5000); assert(offer(d, black)); const unsigned ms = run(d, 60000);
+		assert(ms >= 20000 && ms <= 20300 && shown == 2 && !offer(d, black) && black.idle());
+	}
+	{   // a page that goes to a much darker one and stays there
+		NativeLegacyDisplay d; start(d); offer(d, page); run(d, 5000); assert(offer(d, dark)); const unsigned ms = run(d, 60000);
+		assert(ms <= 600 && shown == 2 && !offer(d, dark));
 	}
 	{   // automatic login: the start screen stays until the desktop has its picture, 17 s after the Dock
 		NativeLegacyDisplay d; start(d);
@@ -185,7 +212,7 @@ int main() {
 		offer(d, page); d.stopBootScreen(); assert(!d.screenHeld && page.idle());
 		available = false; d.startBootScreen(); assert(!d.screenHeld && !d.screenTimer && !offer(d, page));
 	}
-	puts("PASS: black and half-built frames are held at the start and after a login, pages are shown, one color after 5 s, black after 40 s");
+	puts("PASS: black and half-built frames are held at the start, from the password to the desktop and while it settles; pages are shown, one color after 5 s");
 }
 """
 

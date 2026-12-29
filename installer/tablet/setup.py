@@ -537,7 +537,7 @@ class Installer:
         finally:
             target.close()
         self.write_boot(image, work)
-        self.message('装好了', '点下面的按钮重新启动。开机会先出现选择页：不碰它，几秒后自动进 macOS；按音量键可以改选安卓。\n\n'
+        self.message('装好了', '点下面的按钮重新启动。开机会先停在选择页：点 macOS，或者按一下音量上键。\n\n'
                      '第一次进 macOS 要多等一两分钟。账户是 admin，密码也是 admin，进去以后请马上改掉。', '重新启动')
         restart()
 
@@ -641,7 +641,8 @@ class Installer:
             elif choice == 'network':
                 if self.wifi:
                     self.wifi.leave()
-                self.network(always=True)
+                self.online = False      # also when no other one is chosen
+                self.network()
         if not newer:
             self.message('已经是最新版本', f'现在是 {have}。', back=True)
             return
@@ -649,9 +650,7 @@ class Installer:
         work = Work(self.ui, '正在下载新版本', ['下载安装程序'], [1], 0, self.stop, '断网会自动重试。')
         work.next()
         path = Path('/run/installer.img')
-        apple.persistent(lambda: self.download('installer.img', path, size, work))
-        with open(path, 'rb') as file:
-            need(hashlib.file_digest(file, 'sha256').hexdigest() == digest, 'the download is damaged')
+        self.image(path, size, digest, work)
         self.run(path)
 
     def open(self, name, **headers):
@@ -672,6 +671,14 @@ class Installer:
         self.files = {}      # a release that came out since is seen
         with self.open(name) as reply:
             return reply.read(most)
+
+    def image(self, path, size, digest, work):
+        """The new installer, whole. What an attempt before this one left is not gone on with: it may be damaged, or of another release."""
+        path.unlink(missing_ok=True)
+        apple.persistent(lambda: self.download('installer.img', path, size, work))
+        with open(path, 'rb') as file:
+            if hashlib.file_digest(file, 'sha256').hexdigest() != digest:
+                raise apple.Invalid('the download is damaged')
 
     def download(self, name, path, size, work):
         have = path.stat().st_size if path.exists() else 0

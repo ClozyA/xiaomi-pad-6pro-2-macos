@@ -20,6 +20,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 import uuid
 import zlib
 from pathlib import Path
@@ -448,7 +449,7 @@ def crowded():
                    ssid=('' if n % 20 == 19 else f'flat {n // 2}' if n % 7 else f'\\xe5\\xae\\xb6 {n // 2} = "x"')) for n in range(300)]
 
     def answer(command):
-        if command == 'SCAN':
+        if command in ('SCAN', 'PING'):
             return 'OK'
         if command.startswith('BSS RANGE='):
             expect(command.endswith('- MASK=0x21881'), command)
@@ -474,7 +475,7 @@ def crowded():
     thread = threading.Thread(target=serve, daemon=True)
     thread.start()
     wifi = net.Wifi.__new__(net.Wifi)
-    wifi.socket = ours
+    wifi.socket, wifi.events = ours, net.deque()
     found = wifi.scan()
     names = {net.readable(one['ssid']) for one in points if one['ssid']}
     expect(len(asked) > 4, 'the list was not longer than one answer')
@@ -485,6 +486,46 @@ def crowded():
     expect(wifi.scan() == [], 'networks out of nowhere')
     theirs.close(), ours.close()
     print('PASS: all networks of a crowded place are found, also those behind the end of one answer')
+
+
+def passwords():
+    """A supplicant that is refused a password tells of it right behind other events, in front of its answer to the next question."""
+    theirs, ours = socket.socketpair(socket.AF_UNIX, socket.SOCK_DGRAM)
+    right, state = 'the right one', {}
+
+    def serve():
+        while command := theirs.recv(4096).decode():
+            word, reply = command.split()[0], 'OK'
+            if word == 'ADD_NETWORK':
+                reply = '0'
+            elif ' psk ' in command:
+                state['given'] = command.split(' psk ', 1)[1].strip('"')
+            elif word == 'STATUS':
+                if state.pop('refuse', False):
+                    theirs.send(b'<3>CTRL-EVENT-DISCONNECTED bssid=02:00:00:00:00:01 reason=15')
+                    theirs.send(b'<3>CTRL-EVENT-SSID-TEMP-DISABLED id=0 ssid="home" auth_failures=1 duration=10 reason=WRONG_KEY')
+                reply = 'wpa_state=' + ('COMPLETED' if state.get('given') == right else 'SCANNING')
+            theirs.send(reply.encode())
+            if word == 'SELECT_NETWORK':
+                state['refuse'] = state['given'] != right
+                theirs.send(b'<3>Trying to associate with 02:00:00:00:00:01')
+    threading.Thread(target=serve, daemon=True).start()
+    wifi = net.Wifi.__new__(net.Wifi)
+    wifi.socket, wifi.events, wifi.name = ours, net.deque(), 'wlan0'
+    leased, net.lease = net.lease, lambda name: None
+    try:
+        began = time.monotonic()
+        try:
+            wifi.connect('home', 'a wrong one')
+            why = ''
+        except net.Failed as problem:
+            why = problem.why
+        expect(why == 'password' and time.monotonic() - began < 10, f'a wrong password was reported as "{why}"')
+        wifi.connect('home', right)      # nothing of the first attempt counts any more
+    finally:
+        net.lease = leased
+    theirs.close(), ours.close()
+    print('PASS: a wrong password is told from a network out of reach')
 
 
 def releases(folder):
@@ -548,6 +589,12 @@ def releases(folder):
     expect(got == first, f'asked for {got}')
     got = fetched(folder / 'again')[0]
     expect(got == first + ' files-installer.img asset-installer.img files-installer.img files-installer.img files-installer.img', f'asked for {got}')
+    left, digest = folder / 'left', hashlib.sha256(image).hexdigest()
+    left.write_bytes(bytes(len(image)))      # an earlier download, whole but damaged
+    setup.Installer(None, None, None).image(left, len(image), digest, Work())
+    expect(left.read_bytes() == image, 'the download before this one was kept')
+    refused(lambda: setup.Installer(None, None, None).image(left, len(image), '0' * 64, Work()), 'a damaged download was accepted', (apple.Invalid,))
+    asked.clear()
     for broken in ('api', 'asset'):
         GitHub.broken = {broken}
         got = fetched(folder / broken)[0]
@@ -568,6 +615,7 @@ def main():
         folder = Path(folder)
         networks()
         crowded()
+        passwords()
         releases(folder)
         partitions(folder)
         volumes(folder)

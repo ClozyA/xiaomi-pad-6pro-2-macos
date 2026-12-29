@@ -551,9 +551,9 @@ struct boot_log_msgbuf {int msg_magic, msg_size, msg_bufx, msg_bufr; char *msg_b
 extern struct boot_log_msgbuf *msgbufp;
 
 enum {LogBlock = 4096, LogMsgFirst = 1, LogMsgBlocks = 32, LogSlotFirst = 33, LogSlotBlocks = 16, LogPeriodMs = 2000,
-      // LogSteadyPeriodMs stays at the 2 s period: cd52-oc reset hard 0.3 s after its first 30 s steady sleep began, and the
-      // log kept nothing of the last seconds. Relax it again only once desktop sessions run stable for long.
-      LogSteadyUptimeS = 180, LogSteadyPeriodMs = LogPeriodMs, LogMaxErrors = 3,
+      // After LogSteadyUptimeS (180 s), relax UFS writes to 15 s when diag != 1, with no panic or write errors,
+      // outside the final 35 s of autoreset. Use log-steady-ms=2000 or diag=1 to debug hard resets.
+      LogSteadyUptimeS = 180, LogSteadyPeriodMs = 15000, LogMaxErrors = 3,
       LogExportStage = 64};   // export bytes staged per write: 256 KiB
 
 
@@ -3154,6 +3154,9 @@ static void writer(void *arg, wait_result_t result) {
   uint32_t diag = 0, diag_at = 0, gpu_trace = 0;
   PE_parse_boot_argn("gpu-trace", &gpu_trace, sizeof gpu_trace);
   PE_parse_boot_argn("diag", &diag, sizeof diag);
+  uint32_t steady_ms = LogSteadyPeriodMs;
+  if (PE_parse_boot_argn("log-steady-ms", &steady_ms, sizeof steady_ms) && steady_ms < LogPeriodMs)
+    steady_ms = LogPeriodMs;
   if (gpu_trace == 1) diag = 1;
   if (diag == 1 && &boot_diag_scan && &boot_diag_stream && !PE_parse_boot_argn("diag-export", &diag_at, sizeof diag_at))
     diag_at = autoreset > 25 ? autoreset - 25 : gpu_trace == 1 ? 180 : 0;
@@ -3323,13 +3326,13 @@ static void writer(void *arg, wait_result_t result) {
       if (took > 4 * f) ++rounds_slow;
     }
     log_round_began = 0;
-    // After steady-state boot uptime (> 180 s with no panic, write errors, or active diag/autoreset window) the writer may
-    // sleep LogSteadyPeriodMs instead (now equal to LogPeriodMs, see its definition); boot_log_panic_flush() still flushes
-    // synchronously on panic, but a hard reset leaves only what the last periodic write saved.
+    // Steady writes default to 15 s (log-steady-ms overrides, minimum 2 s).
+    // boot_log_panic_flush() still flushes synchronously on panic. A hard reset
+    // leaves only what the last periodic write saved.
     uint32_t sleep_ms = LogPeriodMs;
     if (now > LogSteadyUptimeS && !boot_log_panicked && ok && !errors && diag != 1 &&
         (!autoreset || now + 35 < autoreset)) {
-      sleep_ms = LogSteadyPeriodMs;
+      sleep_ms = steady_ms;
     }
     IOSleep(sleep_ms);
   }

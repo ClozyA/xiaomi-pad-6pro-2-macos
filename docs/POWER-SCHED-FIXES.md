@@ -157,3 +157,9 @@ MiPadTools 直接从 LiuqinStatus 读取 `gpu-busy-pct`，省去每次轮询时�
 - 系统将睡眠时，Wi-Fi 关停后请求已启用且建表的 CPU 域和 L3 降至最低档，GPU 降至第 1 档（220 MHz）。睡眠与调频线程共用各自的锁和档位状态，GPU 投票失败后会重试。
 
 Windows MinGW 主机检查通过，覆盖功耗表、L3 调频模拟、睡眠调用顺序、HFI、熄屏策略和遥测同步。尚未上机验证睡眠唤醒或功耗变化。
+
+## 13 · 放宽 BootLog 稳态 UFS 写盘周期
+
+启动超过 180 秒后，若 `diag != 1`、未发生 panic、写盘成功且无错误，并且未进入 `autoreset` 最后 35 秒，BootLog 默认每 15 秒写一次 UFS。`log-steady-ms` 可覆盖周期，最低 2000 毫秒。
+
+panic 仍同步刷盘。硬复位可能丢失上次写盘后的日志，排查时用 `log-steady-ms=2000` 或 `diag=1` 恢复 2 秒周期。尚未上机验证。

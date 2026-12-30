@@ -67,52 +67,70 @@ bool waitBits(volatile uint32_t *reg, uint32_t mask, uint32_t value, unsigned ms
     }
     return (*reg & mask) == value;
 }
+// Votes to the power manager by the names of its command database, one at a time in the TCS this driver owns.
+class Rpmh {
+    uint8_t *db = nullptr;
+    Region dbw = {}, rsc = {};
+    QcomRscLayout layout = {};
+    AppsSmmuLock guard;     // the one other user of the same TCS (keyboard and microphone rails) takes it too
+public:
+    Rpmh() {
+        db = static_cast<uint8_t *>(IOMallocData(kCmdDbSize));
+        if (!db || !mapRegion(dbw, kCmdDb, kCmdDbSize) || !mapRegion(rsc, kRsc, 0x10000)) return;
+        for (uint32_t i = 0; i < kCmdDbSize; i += 4) {const uint32_t w = dbw.va[i / 4]; memcpy(db + i, &w, 4);}
+        layout = qcom_rsc_layout(rsc.va[0]);
+    }
+    ~Rpmh() {
+        if (dbw.map) dbw.map->release();
+        if (rsc.map) rsc.map->release();
+        if (db) IOFreeData(db, kCmdDbSize);
+    }
+    Rpmh(const Rpmh &) = delete;
+    Rpmh &operator=(const Rpmh &) = delete;
+    bool ready() const {return db && dbw.va && rsc.va;}
+    bool find(const char *name, QcomRpmhResource *out) const {return !qcom_cmd_db_find(db, kCmdDbSize, name, out);}
+    void send(uint32_t address, uint32_t value) {
+        QcomRpmhWrite writes[16];
+        const unsigned n = qcom_rpmh_active_request(&layout, kOwnedTcs, &address, &value, 1, writes, 16);
+        for (unsigned i = 0; i < n; ++i) rsc.va[(0xd00 + writes[i].offset) / 4] = writes[i].value;
+        IOSleep(2);
+        const unsigned m = qcom_rpmh_finish(&layout, kOwnedTcs, writes, 16);
+        for (unsigned i = 0; i < m; ++i) rsc.va[(0xd00 + writes[i].offset) / 4] = writes[i].value;
+    }
+    bool rail(const char *name, uint32_t mv) {
+        QcomRpmhResource res;
+        if (!find(name, &res)) return false;
+        send(res.address + 8, 7);
+        send(res.address, mv);
+        send(res.address + 4, 1);
+        return true;
+    }
+};
 // Rails of the eUSB2 PHY, its repeater and the QMP PHY, the reference clock and the path to memory (dwc3-qcom usb-ddr).
 bool powerRails() {
-    uint8_t *db = static_cast<uint8_t *>(IOMallocData(kCmdDbSize));
-    if (!db) return false;
-    Region dbw = {}, rsc = {};
-    bool ok = mapRegion(dbw, kCmdDb, kCmdDbSize) && mapRegion(rsc, kRsc, 0x10000);
-    if (ok) {
-        for (uint32_t i = 0; i < kCmdDbSize; i += 4) {const uint32_t w = dbw.va[i / 4]; memcpy(db + i, &w, 4);}
-        const QcomRscLayout layout = qcom_rsc_layout(rsc.va[0]);
-        AppsSmmuLock guard;
-        auto send = [&](uint32_t address, uint32_t value) {
-            QcomRpmhWrite writes[16];
-            const unsigned n = qcom_rpmh_active_request(&layout, kOwnedTcs, &address, &value, 1, writes, 16);
-            for (unsigned i = 0; i < n; ++i) rsc.va[(0xd00 + writes[i].offset) / 4] = writes[i].value;
-            IOSleep(2);
-            const unsigned m = qcom_rpmh_finish(&layout, kOwnedTcs, writes, 16);
-            for (unsigned i = 0; i < m; ++i) rsc.va[(0xd00 + writes[i].offset) / 4] = writes[i].value;
-        };
-        static const struct {const char *name; uint32_t mv;} rails[] = {
-            {"ldob5", 880}, {"ldoc10", 1200}, {"smpb10", 1800}, {"ldob2", 3075}};
-        for (unsigned i = 0; i < sizeof rails / sizeof rails[0] && ok; ++i) {
-            QcomRpmhResource res;
-            if (qcom_cmd_db_find(db, kCmdDbSize, rails[i].name, &res)) {ok = false; break;}
-            send(res.address + 8, 7);
-            send(res.address, rails[i].mv);
-            send(res.address + 4, 1);
-            native_usb_stats[9] = native_usb_stats[9] | (1u << i);
-        }
-        QcomRpmhResource res;
-        if (ok && !qcom_cmd_db_find(db, kCmdDbSize, "xo.lvl", &res)) send(res.address, 3); else ok = false;
-        // SN2 carries qnm_aggre1_noc on SM8475 when present in cmd-db (optional: best-effort vote).
-        if (ok && !qcom_cmd_db_find(db, kCmdDbSize, "SN2", &res)) {
-            uint32_t vote = 0x400;
-            if (res.level_count >= 3 && (res.levels[0] | (uint32_t)res.levels[1] << 16) && res.levels[2]) {
-                const uint64_t unit = res.levels[0] | (uint32_t)res.levels[1] << 16;
-                const uint64_t x = (((2500000ull * res.levels[2] + 15) / 16) * 1000 + unit - 1) / unit;
-                vote = x < 1 ? 1 : x > 0x3fff ? 0x3fff : (uint32_t)x;
-            }
-            send(res.address, 1u << 30 | 1u << 29 | vote << 14 | vote);
-            native_usb_stats[9] = native_usb_stats[9] | 0x80000000u;
-        }
+    Rpmh rpmh;
+    if (!rpmh.ready()) return false;
+    static const struct {const char *name; uint32_t mv;} rails[] = {
+        {"ldob5", 880}, {"ldoc10", 1200}, {"smpb10", 1800}, {"ldob2", 3075}};
+    for (unsigned i = 0; i < sizeof rails / sizeof rails[0]; ++i) {
+        if (!rpmh.rail(rails[i].name, rails[i].mv)) return false;
+        native_usb_stats[9] = native_usb_stats[9] | (1u << i);
     }
-    if (dbw.map) dbw.map->release();
-    if (rsc.map) rsc.map->release();
-    IOFreeData(db, kCmdDbSize);
-    return ok;
+    QcomRpmhResource res;
+    if (!rpmh.find("xo.lvl", &res)) return false;
+    rpmh.send(res.address, 3);
+    // SN2 carries qnm_aggre1_noc on SM8475 when present in cmd-db (optional: best-effort vote).
+    if (rpmh.find("SN2", &res)) {
+        uint32_t vote = 0x400;
+        if (res.level_count >= 3 && (res.levels[0] | (uint32_t)res.levels[1] << 16) && res.levels[2]) {
+            const uint64_t unit = res.levels[0] | (uint32_t)res.levels[1] << 16;
+            const uint64_t x = (((2500000ull * res.levels[2] + 15) / 16) * 1000 + unit - 1) / unit;
+            vote = x < 1 ? 1 : x > 0x3fff ? 0x3fff : (uint32_t)x;
+        }
+        rpmh.send(res.address, 1u << 30 | 1u << 29 | vote << 14 | vote);
+        native_usb_stats[9] = native_usb_stats[9] | 0x80000000u;
+    }
+    return true;
 }
 bool gdsc(uint32_t offset, unsigned statIndex) {
     volatile uint32_t *reg = gGcc.va + offset / 4;
@@ -157,43 +175,43 @@ bool i2cFinish(GeniI2c *bus, volatile uint32_t *se) {
     }
     return false;
 }
-// Xiaomi Pad 6 Pro (liuqin): NXP eUSB2 repeater at I2C 0x4f on i2c5@994000 (QUP0 SE5, GPIO 206/207).
-bool repeater(bool init, bool host) {
-    sm8550_gcc_update32(gGcc.va + 0x62008 / 4, 0, (1u << 6) | (1u << 7) | (1u << 15));
-    const uint32_t qupClocks[] = {0x27004u, 0x27008u, 0x27610u};
-    for (uint32_t off : qupClocks) {
-        bool ready = false;
-        for (unsigned i = 0; i < 100 && !ready; ++i) {
-            const uint32_t v = gGcc.va[off / 4];
-            if (!(v & (1u << 31)) || (v & 2u)) ready = true;
-            else IOSleep(1);
-        }
-        if (!ready) return false;
-    }
+// Xiaomi Pad 6 Pro (liuqin): i2c5@994000 (QUP0 SE5, GPIO 206/207) has the NXP eUSB2 repeater at 0x4f and the FSA4480 that switches the
+// connector's side band pins at 0x42. The role thread asks for the one and the DisplayPort worker for the other, so each holds the lock from
+// the set-up of the engine to its last transfer.
+IOLock *gI2cLock;
+class I2c5 {
     Region engine = {}, tlmm = {};
-    if (!mapRegion(engine, 0x994000, 0x4000) || !mapRegion(tlmm, 0xf100000, 0xd0000)) {
-        if (engine.map) engine.map->release();
-        if (tlmm.map) tlmm.map->release();
-        return false;
-    }
-    bool ok = true;
-    const unsigned pins[] = {206, 207};
-    for (unsigned pin : pins) {
-        const uint32_t off = pin * 0x1000u, old = tlmm.va[off / 4];
-        uint32_t cfg = (old & ~0x3ffu) | 3u | (1u << 2);
-        if (old & (1u << 11)) cfg |= 1u << 12;
-        tlmm.va[off / 4] = cfg;
-    }
-    barrier();
-    unsigned level = 8;
-    for (unsigned i = 0; i < 8 && level == 8; ++i) {
-        const uint32_t cfg = gGcc.va[(0x27618 + 0x1c + 4 * i) / 4];
-        if (((cfg >> 8) & 7u) == 0 && ((cfg >> 12) & 3u) == 0 && (cfg & 31u) <= 1) level = i;
-    }
-    volatile uint32_t *se = engine.va;
-    if (level == 8 || ((se[GENI_FW_REVISION / 4] >> 8) & 0xffu) != GENI_PROTO_I2C) {
-        ok = false;
-    } else {
+    GeniI2c bus = {};
+    GeniIo io = {};
+    bool usable = false;
+    bool setUp(uint8_t address) {
+        sm8550_gcc_update32(gGcc.va + 0x62008 / 4, 0, (1u << 6) | (1u << 7) | (1u << 15));
+        const uint32_t qupClocks[] = {0x27004u, 0x27008u, 0x27610u};
+        for (uint32_t off : qupClocks) {
+            bool on = false;
+            for (unsigned i = 0; i < 100 && !on; ++i) {
+                const uint32_t v = gGcc.va[off / 4];
+                if (!(v & (1u << 31)) || (v & 2u)) on = true;
+                else IOSleep(1);
+            }
+            if (!on) return false;
+        }
+        if (!mapRegion(engine, 0x994000, 0x4000) || !mapRegion(tlmm, 0xf100000, 0xd0000)) return false;
+        const unsigned pins[] = {206, 207};
+        for (unsigned pin : pins) {
+            const uint32_t off = pin * 0x1000u, old = tlmm.va[off / 4];
+            uint32_t cfg = (old & ~0x3ffu) | 3u | (1u << 2);
+            if (old & (1u << 11)) cfg |= 1u << 12;
+            tlmm.va[off / 4] = cfg;
+        }
+        barrier();
+        unsigned level = 8;
+        for (unsigned i = 0; i < 8 && level == 8; ++i) {
+            const uint32_t cfg = gGcc.va[(0x27618 + 0x1c + 4 * i) / 4];
+            if (((cfg >> 8) & 7u) == 0 && ((cfg >> 12) & 3u) == 0 && (cfg & 31u) <= 1) level = i;
+        }
+        volatile uint32_t *se = engine.va;
+        if (level == 8 || ((se[GENI_FW_REVISION / 4] >> 8) & 0xffu) != GENI_PROTO_I2C) return false;
         se[0x28 / 4] = se[0x28 / 4] | 0x7fu;
         se[0xe30 / 4] = se[0xe30 / 4] | 0xfu;
         se[0x24 / 4] = 0x7fu;
@@ -203,31 +221,47 @@ bool repeater(bool init, bool host) {
         se[GENI_CLK_CFG / 4] = (7u << 4) | 1u;
         se[GENI_SCL_COUNTERS / 4] = (10u << 20) | (12u << 10) | 26u;
         barrier();
-        GeniI2c bus = {};
-        const GeniIo io = {i2cRead, i2cWrite, const_cast<uint32_t *>(se)};
+        io = {i2cRead, i2cWrite, const_cast<uint32_t *>(se)};
         uint32_t config = 0;
-        if (geni_i2c_prepare(&bus, &io, 0x4f, &config)) {
-            ok = false;
-        } else {
-            if (init) {
-                uint8_t rev = 0, id0 = 0;
-                ok = geni_i2c_start_read(&bus, 0x13) == 0 && i2cFinish(&bus, se);
-                if (ok) rev = bus.data;
-                ok = ok && geni_i2c_start_read(&bus, 0x14) == 0 && i2cFinish(&bus, se);
-                if (ok) id0 = bus.data;
-                native_usb_stats[8] = (uint32_t)rev | ((uint32_t)id0 << 8);
-            }
-            // liuqin-mainline.dts param-override-seq / param-override-seq-host for nxp,eusb2-repeater@4f.
-            static const uint8_t devSeq[][2] = {{6, 0x40}, {7, 0x00}, {8, 0x63}, {10, 0x03}};
-            static const uint8_t hostSeq[][2] = {{6, 0x40}, {7, 0x21}, {8, 0x64}, {10, 0x03}};
-            const auto &seq = host ? hostSeq : devSeq;
-            for (unsigned i = 0; i < 4 && ok; ++i)
-                ok = geni_i2c_start_write(&bus, seq[i][0], seq[i][1]) == 0 && i2cFinish(&bus, se);
-        }
+        return geni_i2c_prepare(&bus, &io, address, &config) == 0;
     }
-    engine.map->release();
-    tlmm.map->release();
-    return ok;
+public:
+    explicit I2c5(uint8_t address) {
+        IOLockLock(gI2cLock);
+        usable = setUp(address);
+    }
+    ~I2c5() {
+        if (engine.map) engine.map->release();
+        if (tlmm.map) tlmm.map->release();
+        IOLockUnlock(gI2cLock);
+    }
+    I2c5(const I2c5 &) = delete;
+    I2c5 &operator=(const I2c5 &) = delete;
+    bool ready() const {return usable;}
+    bool read(uint8_t reg, uint8_t *value) {
+        if (!usable || geni_i2c_start_read(&bus, reg) != 0 || !i2cFinish(&bus, engine.va)) return false;
+        *value = bus.data;
+        return true;
+    }
+    bool write(uint8_t reg, uint8_t value) {
+        return usable && geni_i2c_start_write(&bus, reg, value) == 0 && i2cFinish(&bus, engine.va);
+    }
+};
+bool repeater(bool init, bool host) {
+    I2c5 bus(0x4f);
+    if (!bus.ready()) return false;
+    if (init) {
+        uint8_t rev = 0, id0 = 0;
+        const bool answered = bus.read(0x13, &rev) && bus.read(0x14, &id0);
+        native_usb_stats[8] = (uint32_t)rev | ((uint32_t)id0 << 8);
+        if (!answered) return false;
+    }
+    // liuqin-mainline.dts param-override-seq / param-override-seq-host for nxp,eusb2-repeater@4f.
+    static const uint8_t devSeq[][2] = {{6, 0x40}, {7, 0x00}, {8, 0x63}, {10, 0x03}};
+    static const uint8_t hostSeq[][2] = {{6, 0x40}, {7, 0x21}, {8, 0x64}, {10, 0x03}};
+    const auto &seq = host ? hostSeq : devSeq;
+    for (const auto &w : seq) if (!bus.write(w[0], w[1])) return false;
+    return true;
 }
 void phyInit() {
     for (const auto &w : kQcomEusb2Init) {
@@ -611,6 +645,7 @@ public:
 OSDefineMetaClassAndStructors(QcomDwc3Xhci, AppleUSBXHCI)
 
 namespace {
+bool gBroughtUp;    // the register windows, the rails and the I2C lock are there for the DisplayPort side too
 bool bringUp() {
     stage(1);
     if (!mapRegion(gGcc, kGcc, 0x1f0000) || !mapRegion(gPhy, kPhy, 0x1000) ||
@@ -625,6 +660,8 @@ bool bringUp() {
     stage(5);
     if (!smmuIdentity()) {stage(-5); return false;}
     stage(6);
+    gI2cLock = IOLockAlloc();
+    if (!gI2cLock) {stage(-6); return false;}
     if (!repeater(true, false)) {stage(-6); return false;}
     stage(7);
     phyInit();
@@ -639,6 +676,7 @@ bool bringUp() {
     window.map->release();
     if ((id & 0xffff0000u) != 0x55330000u && (id & 0xffff0000u) != 0x33310000u && (id & 0xffff0000u) != 0x33320000u) {stage(-9); return false;}
     stage(9);
+    __atomic_store_n(&gBroughtUp, true, __ATOMIC_RELEASE);
     return true;
 }
 }  // namespace
@@ -1000,6 +1038,64 @@ extern "C" void qcom_dwc3_vbus(int online) {
     cableChanged();
 }
 extern "C" void qcom_dwc3_host_load(int result) {native_usb_stats[46] = (uint32_t)result << 16;}
+// For the DisplayPort side of the connector (package/ShengDp.cpp), all from its one thread. USB runs on the USB 2 pair with its own PHY and
+// takes its clock from it (selectUtmiClock), so nothing here disturbs the port, in either role. Each returns 0 or a negative error.
+static bool dpAllowed() {
+    for (unsigned i = 0; i < 100 && !__atomic_load_n(&gBroughtUp, __ATOMIC_ACQUIRE); ++i) IOSleep(100);
+    return __atomic_load_n(&gBroughtUp, __ATOMIC_ACQUIRE);
+}
+extern "C" int qcom_i2c5_xfer(uint8_t address, uint8_t reg, uint8_t *value, int isWrite) {
+    if (!value || address != 0x42 || !dpAllowed()) return -19;
+    I2c5 bus(address);
+    return (isWrite ? bus.write(reg, *value) : bus.read(reg, value)) ? 0 : -5;
+}
+// The combo PHY's own rail (qmpphy vdda-phy, L1B; vdda-pll L10C is on for USB) and the display subsystem's voltage level: the boot loader's
+// vote is for its own picture only, and the link and pixel clocks need nominal at the highest rate (dp_opp_table, HBR3). Asked for once
+// and kept: taking the level back would take the boot loader's vote with it.
+extern "C" int qcom_dp_phy_power(void) {
+    static bool voted;
+    if (voted) return 0;
+    if (!dpAllowed()) return -19;
+    Rpmh rpmh;
+    QcomRpmhResource level;
+    uint32_t index = 0;
+    if (!rpmh.ready() || !rpmh.find("mmcx.lvl", &level) || qcom_rpmh_level_index(&level, 256, &index) || !rpmh.rail("ldob1", 912)) return -5;
+    rpmh.send(level.address, index);
+    voted = true;
+    IOLog("qcom-dwc3: DisplayPort rail on, display level %u of %u\n", index, level.level_count);
+    return 0;
+}
+// phy-qcom-qmp-combo.c qmp_combo_com_init and com_exit as yzddmr6/linux-sm8450-liuqin has them, down to the reset override that leaves both
+// halves out of reset (the stock driver's 0x0a). Off, the PHY is held in reset with its 19.2 MHz clock on, so its registers stay safe to touch.
+extern "C" int qcom_qmp_set_dp_mode(bool active, bool fourLane, bool reverse) {
+    static Region phy;
+    static bool on, four, turned;
+    if (!dpAllowed()) return -19;
+    if (active == on && (!active || (four == fourLane && turned == reverse))) return 0;
+    if (!phy.va && !mapRegion(phy, 0x088e8000, 0x3000)) return -12;
+    volatile uint32_t *const both = gGcc.va + 0x60008 / 4, *const usb3 = gGcc.va + 0x60000 / 4;
+    *both = *both | 1u; *usb3 = *usb3 | 1u; barrier(); IODelay(150);
+    on = false;
+    if (!active) return 0;
+    *both = *both & ~1u; *usb3 = *usb3 & ~1u; barrier(); IODelay(150);
+    volatile uint32_t *const rcg = gGcc.va + 0x4906c / 4;       // GCC_USB3_PRIM_PHY_AUX_CLK_SRC: the crystal, not divided
+    rcg[1] = 0; barrier();
+    rcg[0] = rcg[0] | 1u; barrier();
+    if (!waitBits(rcg, 1u, 0, 10)) return -110;
+    const uint32_t clocks[] = {0x9c010u, 0x4905cu, 0x49060u};   // USB3_0_CLKREF_EN, PHY_AUX, PHY_COM_AUX
+    for (uint32_t off : clocks) if (!branch(off)) return -110;
+    auto set = [&](uint32_t off, uint32_t clear, uint32_t bits) {phy.va[off / 4] = (phy.va[off / 4] & ~clear) | bits; barrier();};
+    set(0x08, 0, 1u);                                   // DP_COM_POWER_DOWN_CTRL: powered
+    set(0x1c, 0, 0xfu);                                 // RESET_OVRD_CTRL: both halves in reset by software
+    set(0x10, ~0u, 1u << 1 | (reverse ? 1u : 0u));      // TYPEC_CTRL: the way the plug is in, from software
+    set(0x00, ~0u, fourLane ? 2u : 3u);                 // PHY_MODE_CTRL: DisplayPort alone, or with USB 3
+    set(0x1c, 0xfu, 0xau);                              // RESET_OVRD_CTRL: out of reset by software
+    set(0x0c, 3u, 0);                                   // SWI_CTRL
+    set(0x04, 1u, 0);                                   // SW_RESET
+    set(0x1c40, 0, 1u);                                 // USB 3 PCS POWER_DOWN_CONTROL, which the init of the two halves shares
+    on = true; four = fourLane; turned = reverse;
+    return 0;
+}
 // The USB-C owner on the PMIC channel; the board's battery service owns the channel and its work loop, and calls these there.
 extern "C" uint32_t qcom_ucsi_start(uint8_t *out) {return ucsi_start(&gUcsi, out);}
 static void ucsiStats() {

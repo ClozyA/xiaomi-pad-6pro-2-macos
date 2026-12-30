@@ -46,6 +46,8 @@ extern "C" void boot_reset_watchdog_ping(void);
 extern "C" void sheng_wifi_awdl_sleep_quiesce(void);   // WifiAwdl.cpp
 extern "C" void sheng_battery_sleep(int sleeping);   // ShengBattery.cpp: waits up to 3 s until fast charging is given up
 extern "C" void sheng_wifi_sleep_radio(int sleeping);   // WifiNet.cpp: waits up to 2 s for the radio to go off
+extern "C" void sheng_dp_sleep_quiesce(void) __attribute__((weak_import));   // ShengDp.cpp: a display on a dock is let go of
+extern "C" void sheng_dp_sleep_wake(void) __attribute__((weak_import));      // ShengDp.cpp: and looked for again
 extern "C" {
 // Read by BootLog.c and BootDiagExport.c: [0] stage (1 probing, 2 registered, negatives: the step that failed), [1] waits prepared,
 // [2] lid wakes, [3] power key wakes, [4] lid pin interrupts that woke nothing, [5] registration answer, [6] will sleep, [7] powered on.
@@ -133,6 +135,7 @@ IOReturn sleepWake(void *, void *, UInt32 message, IOService *, void *, vm_size_
         count(6);
         IOLog("liuqin sleep: going to sleep, lid %s\n", lidClosed() ? "closed" : "open");
         sheng_battery_sleep(1);
+        if (sheng_dp_sleep_quiesce) sheng_dp_sleep_quiesce();
         sheng_wifi_awdl_sleep_quiesce();
         sheng_wifi_sleep_radio(1);
         break;
@@ -140,6 +143,7 @@ IOReturn sleepWake(void *, void *, UInt32 message, IOService *, void *, vm_size_
         __atomic_store_n(&sheng_system_sleeping, 0u, __ATOMIC_RELEASE);
         sheng_wifi_sleep_radio(0);
         sheng_battery_sleep(0);
+        if (sheng_dp_sleep_wake) sheng_dp_sleep_wake();
         break;
     case kIOMessageSystemWillPowerOn:
         if (root && gSource != ShengWakeNone) root->claimSystemWakeEvent(root, kWakeEventSource, source);
@@ -148,6 +152,7 @@ IOReturn sleepWake(void *, void *, UInt32 message, IOService *, void *, vm_size_
         __atomic_store_n(&sheng_system_sleeping, 0u, __ATOMIC_RELEASE);
         sheng_wifi_sleep_radio(0);
         sheng_battery_sleep(0);
+        if (sheng_dp_sleep_wake) sheng_dp_sleep_wake();
         count(7);
         const volatile struct armcpu_sleep_stats &st = armcpu_sleep_stats;
         if (st.entries == gEntries) {IOLog("liuqin sleep: ended before the processor slept\n"); break;}

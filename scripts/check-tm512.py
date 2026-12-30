@@ -134,8 +134,10 @@ class Sparse:
     def truncate(self, size):
         self.size = size
 
-    def seek(self, offset):
-        self.at = offset
+    def seek(self, offset, whence=os.SEEK_SET):
+        assert whence in (os.SEEK_SET, os.SEEK_END)
+        self.at = offset + (self.size if whence == os.SEEK_END else 0)
+        return self.at
 
     def write(self, data):
         assert self.at + len(data) <= self.size

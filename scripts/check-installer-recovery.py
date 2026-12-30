@@ -24,6 +24,7 @@ if os.name == 'nt':
     sys.modules['fcntl'] = SimpleNamespace(ioctl=lambda *args: None)
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'installer/tablet'))
+import disk
 import setup
 from setup import Refused, bootimage, payload, seed, start_image, system
 
@@ -41,6 +42,48 @@ PACK = dict(image_bytes=3 * system.MIB, manifest_sha256=hashlib.sha256(MANIFEST)
 SECOND = dict(WINDOW, name='SystemOS', offset=WINDOW['offset'] + SIZE,
               table=dict(WINDOW['table'], offset=WINDOW['table']['offset'] + len(TABLE)),
               source=dict(kind='raw', start=SIZE, size=SIZE))
+
+
+class PartitionTable(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.path = Path(folder.name) / 'gpt'
+
+    def image(self, *, other=31, back=1, guid=b'G' * 16, first=4, last=28, count=64, array=29):
+        # Empty entries let even overlapping arrays have valid CRCs.
+        image = bytearray(32 * disk.SECTOR)
+
+        def header(lba, alternate, start, end, identity, table, entries):
+            at = lba * disk.SECTOR
+            disk.HEADER.pack_into(image, at, b'EFI PART', 0x10000, 92, 0, 0, lba, alternate, start, end,
+                                  identity, table, entries, 128, zlib.crc32(bytes(entries * 128)))
+            struct.pack_into('<I', image, at + 16, disk.header_crc(image[at:at + 92], 92))
+
+        header(1, other, 4, 28, b'G' * 16, 2, 64)
+        header(31, back, first, last, guid, array, count)
+        self.path.write_bytes(image)
+        return image
+
+    def test_refuse_malformed_copies(self):
+        for change in (dict(other=1), dict(back=2), dict(guid=b'X' * 16), dict(first=5), dict(last=27),
+                       dict(count=63), dict(array=2), dict(array=3), dict(array=28),
+                       dict(other=2**64 - 1), dict(array=2**64 - 1)):
+            with self.subTest(change=change):
+                original = self.image(**change)
+                with self.assertRaises(disk.Refused):
+                    disk.Table(self.path)
+                self.assertEqual(self.path.read_bytes(), original)
+
+    def test_round_trip(self):
+        original = self.image()
+        table = disk.Table(self.path)
+        entries = bytearray(table.entries)
+        disk.ENTRY.pack_into(entries, 0, disk.APFS, b'P' * 16, 4, 28, 0, 'macos'.encode('utf-16-le'))
+        updated = table.write(bytes(entries))
+        self.assertEqual(updated.part('macos').last, 28)
+        updated.write(table.entries)
+        self.assertEqual(self.path.read_bytes(), original)
 
 
 class BootDetection(unittest.TestCase):

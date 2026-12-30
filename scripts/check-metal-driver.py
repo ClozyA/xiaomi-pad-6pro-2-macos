@@ -12,6 +12,8 @@ from pathlib import Path
 
 TESTS = Path(__file__).resolve().parents[1] / 'userland/metal/tests'
 PROGRAMS = {
+    'heap placement': ['heap_placement.cpp'],
+    'argument layout': ['argument_layout.cpp'],
     'texture layout': ['texture_layout.cpp'],
     'sampler cache': ['sampler_cache.cpp'],
     'submission': ['submission.cpp'],

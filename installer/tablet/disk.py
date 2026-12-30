@@ -60,8 +60,19 @@ class Table:
     def __init__(self, path):
         self.path = str(path)
         with open(self.path, 'rb') as disk:
-            self.header, self.entries = self._copy(disk, 1)
-            self.backup, entries = self._copy(disk, self.fields[6])
+            sectors = disk.seek(0, os.SEEK_END) // SECTOR
+            self.header, self.entries = self._copy(disk, 1, sectors)
+            primary = self.fields
+            need(primary[6] != primary[5], 'the backup header aliases the primary header')
+            self.backup, entries = self._copy(disk, primary[6], sectors)
+        backup = HEADER.unpack_from(self.backup)
+        need(backup[6] == primary[5], 'the backup header does not point to the primary header')
+        need(primary[7:10] == backup[7:10] and primary[11:13] == backup[11:13],
+             'the partition tables disagree on disk geometry or GUID')
+        # Each array occupies whole sectors between its header and the usable area.
+        span = len(self.entries) // SECTOR
+        need(primary[5] < primary[10] and primary[10] + span <= primary[7] <= primary[8] < backup[10]
+             and backup[10] + span <= backup[5], 'invalid partition table layout')
         need(entries == self.entries, 'the two copies of the partition table differ')
         self.count, self.first_usable, self.last_usable = self.fields[11], self.fields[7], self.fields[8]
         self.parts = [Partition(i, self.entries[128 * i:128 * i + 128]) for i in range(self.count) if any(self.entries[128 * i:128 * i + 16])]
@@ -76,16 +87,20 @@ class Table:
         return HEADER.unpack_from(self.header)
 
     @staticmethod
-    def _copy(disk, lba):
+    def _copy(disk, lba, sectors):
+        need(0 < lba < sectors, 'partition header outside storage')
         disk.seek(lba * SECTOR)
         header = disk.read(SECTOR)
         need(len(header) == SECTOR, 'the storage has no partition table with 4096-byte sectors')
         f = HEADER.unpack_from(header)
         need(f[0] == b'EFI PART' and 92 <= f[2] <= SECTOR and f[3] == header_crc(header, f[2]) and f[5] == lba and f[12] == 128 and 1 <= f[11] <= 128,
              f'the partition table at sector {lba} is damaged')
+        size = f[11] * f[12]
+        span = (size + SECTOR - 1) // SECTOR
+        need(0 < f[10] <= sectors - span, 'partition entries outside storage')
         disk.seek(f[10] * SECTOR)
-        entries = disk.read(-(-f[11] * 128 // SECTOR) * SECTOR)
-        need(zlib.crc32(entries[:f[11] * 128]) == f[13], f'the partition entries of sector {lba} are damaged')
+        entries = disk.read(span * SECTOR)
+        need(len(entries) == span * SECTOR and zlib.crc32(entries[:size]) == f[13], f'the partition entries of sector {lba} are damaged')
         return header, entries
 
     def part(self, name):

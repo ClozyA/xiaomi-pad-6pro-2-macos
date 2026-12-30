@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
 #import "ArgumentBuffer.h"
+#include "ArgumentLayout.h"
 #import "Buffer.h"
 #import "RenderEncoder.h"
 
@@ -118,7 +119,7 @@ SizeAndAlign list(MTLStructType *type, NSUInteger offset, NSUInteger index, Argu
 - (uint64_t)referenceAtIndex:(NSUInteger)index inIndirectArgumentBuffer:(id<MTLBuffer>)buffer atOffset:(NSUInteger)offset {
     const char *contents = static_cast<const char *>(buffer.contents);
     const NSUInteger at = [self constantOffsetAtIndex:index];
-    if (!contents || at == NSUIntegerMax) return 0;
+    if (!contents || !argument::elementOffset(buffer.length, offset, 0, _length) || !argument::referenceFits(_length, at)) return 0;
     uint64_t reference;
     memcpy(&reference, contents + offset + at, sizeof reference);
     return reference;
@@ -155,21 +156,23 @@ SizeAndAlign list(MTLStructType *type, NSUInteger offset, NSUInteger index, Argu
 - (NSUInteger)alignment { return _arguments.alignment; }
 
 - (void)setArgumentBuffer:(id<MTLBuffer>)buffer offset:(NSUInteger)offset {
-    _target = (AdrenoBuffer *)buffer;
-    char *contents = static_cast<char *>(buffer.contents);
-    _contents = contents ? contents + offset : nullptr;
+    [self setArgumentBuffer:buffer startOffset:offset arrayElement:0];
 }
 - (void)setArgumentBuffer:(id<MTLBuffer>)buffer startOffset:(NSUInteger)start arrayElement:(NSUInteger)element {
-    [self setArgumentBuffer:buffer offset:start + element * self.encodedLength];
+    const auto offset = argument::elementOffset(buffer.length, start, element, self.encodedLength);
+    char *contents = offset ? static_cast<char *>(buffer.contents) : nullptr;
+    _target = contents ? (AdrenoBuffer *)buffer : nil;
+    _contents = contents ? contents + *offset : nullptr;
 }
 
 - (void *)constantDataAtIndex:(NSUInteger)index {
     const NSUInteger offset = [_arguments constantOffsetAtIndex:index];
-    return _contents && offset != NSUIntegerMax ? _contents + offset : nullptr;
+    return _contents && offset < self.encodedLength ? _contents + offset : nullptr;
 }
 
 - (void)write:(uint64_t)reference atIndex:(NSUInteger)index __attribute__((objc_direct)) {
-    if (void *place = [self constantDataAtIndex:index]) memcpy(place, &reference, sizeof reference);
+    const NSUInteger at = [_arguments constantOffsetAtIndex:index];
+    if (_contents && argument::referenceFits(self.encodedLength, at)) memcpy(_contents + at, &reference, sizeof reference);
 }
 - (void)setBuffer:(id<MTLBuffer>)buffer offset:(NSUInteger)offset atIndex:(NSUInteger)index {
     [self write:buffer ? buffer.gpuAddress + offset : 0 atIndex:index];

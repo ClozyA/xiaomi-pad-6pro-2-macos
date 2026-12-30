@@ -5,6 +5,7 @@
 #import "Events.h"
 #import "GLDrawable.h"
 #import "Heap.h"
+#include "HeapPlacement.h"
 #import "IndirectCommands.h"
 #import "Queue.h"
 #import "ResidencySet.h"
@@ -277,7 +278,7 @@ void startThread(const char *name, std::function<void()> run) {
 
 - (id<MTLHeap>)newHeapWithDescriptor:(MTLHeapDescriptor *)descriptor { return [[AdrenoHeap alloc] initWithDevice:self descriptor:descriptor]; }
 - (MTLSizeAndAlign)heapBufferSizeAndAlignWithLength:(NSUInteger)length options:(MTLResourceOptions)options {
-    return {(length + bufferAlignment - 1) / bufferAlignment * bufferAlignment, bufferAlignment};
+    return {heap::alignUp(length, bufferAlignment).value_or(0), bufferAlignment};
 }
 - (MTLSizeAndAlign)heapTextureSizeAndAlignWithDescriptor:(MTLTextureDescriptor *)descriptor {
     return [AdrenoTexture imageSizeOf:descriptor device:self];

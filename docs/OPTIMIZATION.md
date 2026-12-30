@@ -360,3 +360,11 @@ Select-String -Path ../hz120.log -Pattern 'liuqin-display:'
 - **11.3 Android 内核**。`Present` 复用同一次解析和解压的结果。识别普通 gzip Android 镜像时，`gunzip()` 调用从 3 次降到 1 次。压缩内核在 `keep` 中保留原始字节，未压缩内核对应区域填零。[恢复测试](../scripts/check-installer-recovery.py)统计调用次数，经过启动菜单重建后逐字节比对原镜像，并检查旧版 macOS 和无效输入。
 
 以上仅做主机验证，未在平板上测试或测量启动耗时。
+
+## Part 12 · GPT 双副本校验与 Metal 内存边界
+
+- **12.1 GPT**。[分区表读取](../installer/tablet/disk.py)在写入前核对主备表头互指、磁盘 GUID、可用区间、分区项数量和大小。两份分区项数组按整扇区计算，必须分别位于可用区前后，且不能覆盖表头或超出磁盘。[恢复测试](../scripts/check-installer-recovery.py)构造 CRC 正确但指针、几何或数组位置异常的副本，并验证正常写入和还原后整盘字节一致。
+- **12.2 Metal 堆**。[放置检查](../userland/metal/driver/HeapPlacement.h)先检查对齐填充是否溢出，再按剩余容量判断显式偏移和自动分配能否放下资源。缓冲区长度向上取整溢出时返回零大小，堆拒绝零大小资源。
+- **12.3 Metal 参数缓冲区**。[边界检查](../userland/metal/driver/ArgumentLayout.h)先根据剩余空间限定数组下标，再计算元素地址。绑定失败会清除旧目标。写入和间接读取资源引用时，当前元素内必须还剩至少 8 字节。
+
+以上仅做主机验证，未在平板上写入分区或运行 Metal。

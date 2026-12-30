@@ -47,12 +47,12 @@ jobs:
           set -euo pipefail
           [ -n "$CNB_TOKEN" ] || { echo "error: CNB_TOKEN secret is not set" >&2; exit 1; }
 
-          git fetch origin +refs/heads/main:refs/heads/main +refs/heads/dev:refs/heads/dev --tags
+          git fetch origin +refs/heads/main:refs/remotes/origin/main +refs/heads/dev:refs/remotes/origin/dev --tags
           git remote remove cnb 2>/dev/null || true
           git remote add cnb "https://cnb:${CNB_TOKEN}@cnb.cool/${CNB_REPO}.git"
 
-          git push cnb refs/heads/main:refs/heads/main --force
-          git push cnb refs/heads/dev:refs/heads/dev --force
+          git push cnb refs/remotes/origin/main:refs/heads/main --force
+          git push cnb refs/remotes/origin/dev:refs/heads/dev --force
           git push cnb --tags --force
           echo "Code and tags synced to https://cnb.cool/${CNB_REPO}"
 

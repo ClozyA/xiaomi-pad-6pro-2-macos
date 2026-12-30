@@ -39,10 +39,13 @@ bool sheng_display_standby_wait_awake(void) __attribute__((weak_import));
 void sheng_ext_display_stats(uint32_t out[12]) __attribute__((weak_import));
 bool native_dpu_ubwc_ready(void) __attribute__((weak_import));
 uint32_t native_dpu_ubwc_hbb(void) __attribute__((weak_import));
+void boot_log_step(const char *stage) __attribute__((weak_import));    // on the medium before the step begins
 void sheng_battery_pan_reenable(void) __attribute__((weak_import));
 }
 
 namespace {
+
+void step(const char *stage) {if (&boot_log_step) boot_log_step(stage);}
 
 struct RegPair {
     uint16_t off;
@@ -1249,7 +1252,7 @@ bool dpPipelineFreeLocked(ShengDpState *st) {
 }
 
 bool dpDpuStartLocked(ShengDpState *st, const ShengDpTiming &mode, uint32_t iova, uint32_t stride, bool solidBlack) {
-    if (st->systemSleeping || !st->snap.trained || !st->dpMmio.va) return false;
+    if (st->systemSleeping || !st->snap.trained || !st->dpMmio.va || (!iova && !solidBlack)) return false;
     if (!mapWin(st->mdss, SHENG_DPU_MDSS_BASE, SHENG_DPU_MDSS_SIZE)) return false;
 
     ShengDpDpuPlan plan;
@@ -1293,6 +1296,7 @@ bool dpDpuStartLocked(ShengDpState *st, const ShengDpTiming &mode, uint32_t iova
     // Program PIXEL0_RCG + MSA + TU + P0 (TPG off; defer SEND_VIDEO until INTF_0 starts streaming).
     if (!dpProgramStream(st, mode, false, false) || !st->pixelClkOn) return false;
 
+    step("dp 4: display pipeline start");
     const uintptr_t m = st->mdss.va;
     const bool dual = plan.dual_lm != 0u;
 
@@ -1494,6 +1498,7 @@ bool trainAndStartLocked(ShengDpState *st, bool fourLane, bool reverse, bool ena
     const uint32_t prefRate = sheng_dp_choose_link_rate(&mode, availLanes, maxRate);
     static const uint32_t kDescRates[4] SHENG_DP_RO_CONST = {810000u, 540000u, 270000u, 162000u};
 
+    step("dp 2: link training");
     // Try preferred rate first, then walk down rates; if primary laneMap fails, auto-try reversed laneMap once.
     bool trained = dpTrainAt(st, prefRate, availLanes, reverse);
     if (!trained) {
@@ -1524,6 +1529,7 @@ bool trainAndStartLocked(ShengDpState *st, bool fourLane, bool reverse, bool ena
     if (mode.pixel_clock_khz > sheng_dp_max_pclk_for_link(st->snap.link_rate_khz, st->snap.link_lanes)) {
         (void)sheng_dp_pick_best_mode(&st->snap.edid, st->snap.link_lanes, st->snap.link_rate_khz, &mode);
     }
+    step("dp 3: link trained, stream");
     const bool ok = dpProgramStream(st, mode, enableTpg, sendVideo);
     IOLog("sheng dp: trained %u/%uln map=%x mode=%ux%u@%u tpg=%u rdy=%u(%x)\n",
           st->snap.link_rate_khz, st->snap.link_lanes, st->laneMap,
@@ -1685,6 +1691,7 @@ bool runDpDiscoveryLocked(ShengDpState *st, bool fourLane, bool reverse, bool hp
     IOSleep(20);
     clearSinkInfo(st);
 
+    step("dp 1: first AUX transfer");
     // The first transfers after the plug can time out while the dock is still coming up (sm8475-xiaomi-liuqin in Linux: five looks, 100 ms apart).
     bool haveDpcd = false;
     for (unsigned look = 0u; look < 5u && !haveDpcd; ++look) {

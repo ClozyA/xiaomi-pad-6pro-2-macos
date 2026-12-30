@@ -207,6 +207,7 @@ static void IOSleep(unsigned ms) {
     CHECK(gDp->lock->depth == 0);
     if (asleep) asleep();
 }
+static void step(const char *) {}
 #include "sheng-dp-pipe.inc"
 
 static ShengDpTiming timingOf(uint16_t w, uint16_t h, uint32_t khz) {

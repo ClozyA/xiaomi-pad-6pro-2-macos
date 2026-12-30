@@ -500,12 +500,18 @@ int main() {
                     '-I', str(PACKAGE), '-I', str(t), str(ext_cpp), '-o', str(ext_exe)], check=True)
     print(subprocess.run([str(ext_exe)], check=True, capture_output=True, text=True).stdout.strip())
 
-# The two buffers of the untranslated way: only when the stream is known to be untranslated, below 4 GiB, whole, and never the one shown.
+# The two buffers of the untranslated way: only when the stream is known to be untranslated, in memory that board.toml keeps back whole,
+# and never the one shown.
 with tempfile.TemporaryDirectory() as tmp:
     t = Path(tmp)
     (t / 'plain.inc').write_text('\n\n'.join(extract_brace_block(ext_src, signature) for signature in (
-        'static bool translated()', 'void takePlainBuffers()', 'static uint32_t plainAddress(', 'void turnPlain()')))
-    sizes = re.search(r'^constexpr uint32_t kExtPlainSizes\[3\] = [^;]+;', ext_src, re.M).group()
+        'static bool translated()', 'void takePlainBuffers()', 'void turnPlain()')))
+    values = {name: int(re.search(rf'^constexpr uint32_t {name} = (0x[0-9A-Fa-f]+)u;', ext_src, re.M)[1], 16) for name in ('kExtPlainBase', 'kExtPlainEach')}
+    kept = [tuple(int(part, 16) for part in item) for item in
+            re.findall(r'"(0x[0-9A-Fa-f]+):(0x[0-9A-Fa-f]+)"', re.search(r'"owned_memory_outside_reserved" = \[(.*?)\]', (ROOT / 'board.toml').read_text(), re.S)[1])]
+    assert any(base <= values['kExtPlainBase'] and values['kExtPlainBase'] + 2 * values['kExtPlainEach'] <= base + size for base, size in kept), \
+        'board.toml does not keep the external display\'s buffers back'
+    assert not any(base < values['kExtPlainBase'] <= base + size for base, size in kept), 'the page below the buffers must be the kernel\'s'
     ensure = extract_brace_block(ext_src, 'bool ensureScratch(')
     first = ensure[:ensure.index('        if (!&native_ufs_dpu_map')] + '        return false;\n    }\n'
     (t / 'ensure.inc').write_text(first)
@@ -515,74 +521,84 @@ with tempfile.TemporaryDirectory() as tmp:
 #include <cstdlib>
 #include <cstring>
 #include "ShengDpCore.h"
-using IOByteCount = uint64_t; using IOOptionBits = uint32_t;
-constexpr unsigned kIOMemoryMapperNone = 0, kIODirectionInOut = 3, kIOMemoryPhysicallyContiguous = 0x10;
-constexpr uint64_t PAGE_MASK = 16383;
-static uint64_t round_page(uint64_t n) {return (n + PAGE_MASK) & ~PAGE_MASK;}
-static int kernel_task;
-static void IOLog(const char *, ...) {}
+using ppnum_t = uint32_t;
+constexpr uint64_t PAGE_SIZE = 16384;
+constexpr unsigned kIOMapAnywhere = 1, kIOMapWriteCombineCache = 0x400;
+#define atop(a) ((a) / PAGE_SIZE)
 #define bzero(p, n) memset(p, 0, n)
-static uint64_t gLargest = ~0ull, gNext = 0x90000000ull, gCleaned;
-static bool gSplit;
+#define __asm__
+#define volatile(...)
+static void IOLog(const char *, ...) {}
+static uint64_t gKeptFrom = kBase, gKeptTo = kBase + 2ull * kEach;
+static bool gLow = true, gMapFails;
 static int gAlive;
-static void extCleanDcachePoC(uintptr_t, uint64_t n) {gCleaned += n;}
-struct IOBufferMemoryDescriptor {
-    uint64_t pa, len; void *bytes;
-    static IOBufferMemoryDescriptor *inTaskWithPhysicalMask(int, IOOptionBits options, uint64_t n, uint64_t mask) {
-        assert(options == (kIODirectionInOut | kIOMemoryPhysicallyContiguous) && mask == 0xffffc000ull);
-        if (n > gLargest) return nullptr;
-        ++gAlive;
-        auto *b = new IOBufferMemoryDescriptor{gNext, n, malloc(n)};
-        memset(b->bytes, 0xa5, n);
-        gNext += n;
-        return b;
-    }
-    uint64_t getPhysicalSegment(uint64_t, IOByteCount *l, unsigned) {*l = gSplit ? 4096 : len; return pa;}
-    uint64_t getLength() const {return len;}
-    void *getBytesNoCopy() {return bytes;}
+static int pmap_valid_page(ppnum_t p) {const uint64_t a = p * PAGE_SIZE; return gLow && !(a >= gKeptFrom && a < gKeptTo);}
+struct IOMemoryMap {
+    uint64_t len; void *bytes;
+    uint64_t getVirtualAddress() {return reinterpret_cast<uint64_t>(bytes);}
+    uint64_t getLength() {return len;}
     void release() {--gAlive; free(bytes); delete this;}
+};
+struct IODeviceMemory {
+    uint64_t len;
+    static IODeviceMemory *withRange(uint64_t at, uint64_t n) {assert(at == kBase && n == 2ull * kEach); ++gAlive; return new IODeviceMemory{n};}
+    IOMemoryMap *map(unsigned how) {
+        assert(how == (kIOMapAnywhere | kIOMapWriteCombineCache));
+        if (gMapFails) return nullptr;
+        ++gAlive;
+        auto *m = new IOMemoryMap{len, malloc(len)};
+        memset(m->bytes, 0xa5, len);
+        return m;
+    }
+    void release() {--gAlive; delete this;}
 };
 #define OSSafeReleaseNULL(p) do { if (p) { (p)->release(); (p) = nullptr; } } while (0)
 static uint32_t native_ufs_dpu_map(unsigned, const uint64_t *, unsigned) {return 0;}
-static volatile uint32_t native_ufs_dpu_state, native_ufs_dpu_smmu[24];
-""" + sizes + r"""
+static uint32_t native_ufs_dpu_state, native_ufs_dpu_smmu[24];
+constexpr uint32_t kExtPlainBase = kBase, kExtPlainEach = kEach;
 struct Display {
-    IOBufferMemoryDescriptor *plainBuf[2]{}, *scratchBuf = nullptr;
+    IOMemoryMap *plainMap = nullptr;
+    void *scratchVa = nullptr;
     uint32_t plainBytes = 0, scratchIova = 0, scratchBytes = 0, scratchStride = 0, scratchW = 0, scratchH = 0;
 #include "plain.inc"
 #include "ensure.inc"
-    ~Display() {for (auto &b : plainBuf) OSSafeReleaseNULL(b);}
+    ~Display() {OSSafeReleaseNULL(plainMap);}
 };
 static void stream(uint32_t s2cr, uint32_t cbar, uint32_t sctlr) {
-    memset((void *)native_ufs_dpu_smmu, 0, sizeof native_ufs_dpu_smmu);
+    memset(native_ufs_dpu_smmu, 0, sizeof native_ufs_dpu_smmu);
     native_ufs_dpu_smmu[0] = 0x80000000u; native_ufs_dpu_smmu[6] = s2cr; native_ufs_dpu_smmu[7] = cbar; native_ufs_dpu_smmu[9] = sctlr;
 }
+static bool none() {Display d; d.takePlainBuffers(); return !d.plainBytes && !d.plainMap && !gAlive && !d.ensureScratch(1920, 1080);}
 int main() {
-    {Display d; d.takePlainBuffers(); assert(!d.plainBytes && !gAlive);}                        // the stream was not read
-    stream(3, 1u << 16, 1); {Display d; d.takePlainBuffers(); assert(!d.plainBytes && !gAlive);} // translated by the boot loader
+    assert(none());                                                     // the stream was not read
+    stream(3, 1u << 16, 1); assert(none());                             // translated by the boot loader
     stream(3, 1u << 16, 0);
-    native_ufs_dpu_state = 0x80000000u; {Display d; d.takePlainBuffers(); assert(!d.plainBytes);} native_ufs_dpu_state = 0;
+    native_ufs_dpu_state = 0x80000000u; assert(none()); native_ufs_dpu_state = 0;
     {
         Display d; d.takePlainBuffers();
-        assert(d.plainBytes == 3840u * 2160u * 4u && gAlive == 2 && gCleaned == 2 * round_page(d.plainBytes));
-        for (auto *b : d.plainBuf) for (uint64_t i = 0; i < b->len; i += 4093) assert(!static_cast<unsigned char *>(b->bytes)[i]);
+        assert(d.plainBytes == kEach && gAlive == 1);
+        for (uint64_t i = 0; i < 2ull * kEach; i += 4093) assert(!static_cast<unsigned char *>(d.plainMap->bytes)[i]);
         assert(d.ensureScratch(1920, 1080) && d.scratchStride == 7680 && d.scratchBytes == 7680u * 1080u);
-        const uint32_t one = d.scratchIova; assert(one == d.plainBuf[0]->pa);
-        d.turnPlain(); assert(d.scratchIova == d.plainBuf[1]->pa && d.scratchIova != one);
-        d.turnPlain(); assert(d.scratchIova == one);
+        assert(d.scratchIova == kBase && d.scratchVa == d.plainMap->bytes);
+        d.turnPlain(); assert(d.scratchIova == kBase + kEach && d.scratchVa == static_cast<char *>(d.plainMap->bytes) + kEach);
+        d.turnPlain(); assert(d.scratchIova == kBase && d.scratchVa == d.plainMap->bytes);
         assert(d.ensureScratch(3840, 2160) && !d.ensureScratch(3840, 2400) && !d.ensureScratch(0, 1080));
-        d.takePlainBuffers(); assert(gAlive == 2);                                             // once
+        d.takePlainBuffers(); assert(gAlive == 1);                      // once
     }
     assert(!gAlive);
-    gLargest = 20u << 20; {Display d; d.takePlainBuffers(); assert(d.plainBytes == 2560u * 1600u * 4u && !d.ensureScratch(3840, 2160));}
-    gLargest = 1u << 20; {Display d; d.takePlainBuffers(); assert(!d.plainBytes && !gAlive && !d.plainBuf[0] && !d.plainBuf[1]);}
-    gLargest = ~0ull; gSplit = true; {Display d; d.takePlainBuffers(); assert(!d.plainBytes && !gAlive);} gSplit = false;
-    gNext = (1ull << 32) + 0x100000; {Display d; d.takePlainBuffers(); assert(!d.plainBytes && !gAlive);}  // above 4 GiB
+    gLow = false; assert(none()); gLow = true;                          // a memory map that keeps the whole low bank back
+    gKeptTo -= PAGE_SIZE; assert(none()); gKeptTo += PAGE_SIZE;         // the last page is the kernel's
+    gKeptFrom += PAGE_SIZE; assert(none()); gKeptFrom -= PAGE_SIZE;
+    gMapFails = true; assert(none());
     printf("PASS: ShengExternalDisplay untranslated buffers\n");
 }
-""")
+""".replace('kBase', f"{values['kExtPlainBase']:#x}u").replace('kEach', f"{values['kExtPlainEach']:#x}u"))
     subprocess.run(['c++', '-std=c++17', '-Wall', '-Wextra', '-Werror', '-Wno-address', '-Wno-unused-function', '-Wno-nonnull-compare', '-O1', '-g',
                     '-fsanitize=address,undefined', '-I', str(PACKAGE), '-I', str(t), str(t / 'plain_host.cpp'), '-o', str(t / 'plain')], check=True)
     print(subprocess.run([str(t / 'plain')], check=True, capture_output=True, text=True).stdout.strip())
+
+# A second screen without memory for its frames is never shown to macOS.
+plug = extract_brace_block(ext_src, 'void handleHotplugOnGate(')
+assert plug.index('if (!plainBytes && !translated())') < plug.index('sheng_dp_dpu_start(') < plug.index('native_legacy_hotplug_notify(this, 1)')
 
 print('PASS: sheng USB-C DP host tests and wiring invariants')

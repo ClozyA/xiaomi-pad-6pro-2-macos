@@ -16,6 +16,7 @@
 #include "ShengDp.h"
 
 #include <IOKit/IOBufferMemoryDescriptor.h>
+#include <IOKit/IODeviceMemory.h>
 #include <IOKit/IODeviceTreeSupport.h>
 #include <IOKit/IOLib.h>
 #include <IOKit/IOMemoryDescriptor.h>
@@ -70,6 +71,8 @@ extern volatile uint32_t native_ufs_dpu_state __attribute__((weak_import));
 extern volatile uint32_t native_ufs_dpu_smmu[24] __attribute__((weak_import));
 bool native_adreno_fences(uint32_t *submitted, uint32_t *retired) __attribute__((weak_import));
 bool native_dpu_ubwc_ready(void) __attribute__((weak_import));
+void boot_log_step(const char *stage) __attribute__((weak_import));    // on the medium before the step begins
+boolean_t pmap_valid_page(ppnum_t page);   // whether the kernel manages it
 void native_dpu_set_scanout_slot(unsigned slot, uint64_t physical) __attribute__((weak_import));
 bool native_dpu_retain_ubwc_companion(uint64_t anchor_pa, IOMemoryDescriptor **out_comp,
                                       uint32_t *out_total_bytes, uint32_t *out_pixel_offset,
@@ -109,8 +112,12 @@ constexpr unsigned kExtDirectSlots  = 3;    // slots 4, 5, 6 for zero-copy compo
 constexpr unsigned kExtScratchSlot  = 7;    // slot 7 for solid-black / RGhA conversion scratch
 constexpr unsigned kExtMaxModes     = SHENG_DP_MAX_MODES;
 constexpr unsigned kExtMaxPages     = 8192; // 32 MiB in 4 KiB pages (fits 3840x2160x4 = 33.18 MB)
-// The two buffers of the untranslated way, contiguous and below 4 GiB, taken once at the start while such memory is in one piece.
-constexpr uint32_t kExtPlainSizes[3] = {3840u * 2160u * 4u, 2560u * 1600u * 4u, 1920u * 1200u * 4u};
+// The two buffers of the untranslated way, whole and below 4 GiB, each large enough for 3840 x 2160. board.toml keeps this memory back from
+// the kernel (owned_memory_outside_reserved): its own search for whole memory below 4 GiB finds none, since it walks the page array, and
+// the pages of the low bank lie outside it.
+constexpr uint32_t kExtPlainBase = 0xF4000000u;
+constexpr uint32_t kExtPlainEach = 0x02000000u;
+static_assert(3840u * 2160u * 4u <= kExtPlainEach && kExtPlainBase % PAGE_SIZE == 0u, "ShengExternalDisplay's two buffers");
 
 // [0]=conn [1]=w [2]=h [3]=hz [4]=timingId [5]=valOk [6]=valRej [7]=rejReason
 // [8]=flips [9]=retires [10]=vsync [11]=hotplugs
@@ -264,14 +271,16 @@ class ShengExternalDisplay : public IOMobileFramebufferLegacy {
     int shownSlot;
     int pendingSlot;
 
-    IOBufferMemoryDescriptor *scratchBuf;
+    IOBufferMemoryDescriptor *scratchBuf;   // not in the untranslated way
+    void *scratchVa;
     uint32_t scratchIova;
     uint32_t scratchBytes;
     uint32_t scratchStride;
     uint32_t scratchW;
     uint32_t scratchH;
-    IOBufferMemoryDescriptor *plainBuf[2];  // scratchBuf is one of these in the untranslated way, the one written next
-    uint32_t plainBytes;
+    IOMemoryMap *plainMap;                  // the two buffers of the untranslated way; scratchIova is the one written next
+    uint32_t plainBytes;                    // of one of them
+    bool frameLogged;
 
     static constexpr unsigned kValidatedCap = 16;
     const OriginalLegacySwapRequest *volatile validated[kValidatedCap];
@@ -383,37 +392,31 @@ class ShengExternalDisplay : public IOMobileFramebufferLegacy {
             IOLog("sheng ext: the display's stream is not known to be untranslated, no buffers\n");
             return;
         }
-        for (const uint32_t bytes : kExtPlainSizes) {
-            bool ok = true;
-            for (auto &buf : plainBuf) {
-                buf = IOBufferMemoryDescriptor::inTaskWithPhysicalMask(
-                    kernel_task, static_cast<IOOptionBits>(kIODirectionInOut) | static_cast<IOOptionBits>(kIOMemoryPhysicallyContiguous),
-                    round_page(bytes), 0xffffffffull & ~static_cast<uint64_t>(PAGE_MASK));
-                ok = ok && buf && plainAddress(buf) != 0u;
-            }
-            if (ok) {
-                // Black, also in memory, before the display ever reads them.
-                for (auto &buf : plainBuf) {
-                    bzero(buf->getBytesNoCopy(), buf->getLength());
-                    extCleanDcachePoC(reinterpret_cast<uintptr_t>(buf->getBytesNoCopy()), buf->getLength());
-                }
-                plainBytes = bytes;
-                break;
-            }
-            for (auto &buf : plainBuf) OSSafeReleaseNULL(buf);
+        // Not one page of it may be the kernel's, and the page below must be: else this is another memory map (the 8 GB one keeps the
+        // whole low bank back, and nobody has tried this memory there).
+        bool ours = pmap_valid_page(static_cast<ppnum_t>(atop(kExtPlainBase - PAGE_SIZE)));
+        for (uint32_t at = 0; ours && at < 2u * kExtPlainEach; at += static_cast<uint32_t>(PAGE_SIZE)) {
+            ours = !pmap_valid_page(static_cast<ppnum_t>(atop(kExtPlainBase + at)));
         }
-        IOLog("sheng ext: two buffers of %u bytes at %x and %x\n", plainBytes, plainAddress(plainBuf[0]), plainAddress(plainBuf[1]));
-    }
-    static uint32_t plainAddress(IOBufferMemoryDescriptor *buf) {
-        IOByteCount length = 0;
-        const uint64_t pa = buf ? buf->getPhysicalSegment(0, &length, kIOMemoryMapperNone) : 0u;
-        return pa && length >= buf->getLength() && pa + length <= (1ull << 32) ? static_cast<uint32_t>(pa) : 0u;
+        IODeviceMemory *memory = ours ? IODeviceMemory::withRange(kExtPlainBase, 2u * kExtPlainEach) : nullptr;
+        plainMap = memory ? memory->map(kIOMapAnywhere | kIOMapWriteCombineCache) : nullptr;
+        OSSafeReleaseNULL(memory);
+        if (plainMap && plainMap->getVirtualAddress() && plainMap->getLength() >= 2u * kExtPlainEach) {
+            // Black, also in memory, before the display ever reads them.
+            bzero(reinterpret_cast<void *>(plainMap->getVirtualAddress()), 2u * kExtPlainEach);
+            __asm__ volatile("dsb sy" ::: "memory");
+            plainBytes = kExtPlainEach;
+        } else {
+            OSSafeReleaseNULL(plainMap);
+        }
+        IOLog("sheng ext: two buffers of %u bytes at %x, memory %s\n", plainBytes, kExtPlainBase, ours ? "kept back" : "not kept back");
     }
     // Frames go to the buffer that is not on the screen: a swap is only begun once the one before it has been latched.
     void turnPlain() {
         if (!plainBytes) return;
-        scratchBuf = scratchBuf == plainBuf[0] ? plainBuf[1] : plainBuf[0];
-        scratchIova = plainAddress(scratchBuf);
+        const uint32_t at = scratchIova == kExtPlainBase ? kExtPlainEach : 0u;
+        scratchIova = kExtPlainBase + at;
+        scratchVa = reinterpret_cast<void *>(plainMap->getVirtualAddress() + at);
     }
 
     bool ensureScratch(uint32_t w, uint32_t h) {
@@ -421,7 +424,7 @@ class ShengExternalDisplay : public IOMobileFramebufferLegacy {
         if (plainBytes) {
             const uint32_t line = (w * 4u + 63u) & ~63u;
             if (static_cast<uint64_t>(line) * h > plainBytes) return false;
-            if (!scratchBuf) turnPlain();
+            if (!scratchIova) turnPlain();
             scratchBytes = line * h;
             scratchStride = line;
             scratchW = w;
@@ -479,6 +482,7 @@ class ShengExternalDisplay : public IOMobileFramebufferLegacy {
             return false;
         }
         scratchIova   = iova;
+        scratchVa     = va;
         scratchBytes  = bytes;
         scratchStride = stride;
         scratchW      = w;
@@ -1102,7 +1106,7 @@ class ShengExternalDisplay : public IOMobileFramebufferLegacy {
                 flush_dcache64(static_cast<addr64_t>(view->getVirtualAddress()),
                                static_cast<unsigned>(view->getLength()), 0);
                 turnPlain();
-                void *dst = scratchBuf->getBytesNoCopy();
+                void *dst = scratchVa;
                 bool ok = false;
                 if (isHalf) {
                     ok = extConvertHalfToBgra(dst, scratchBytes, scratchStride,
@@ -1127,6 +1131,8 @@ class ShengExternalDisplay : public IOMobileFramebufferLegacy {
                     latchRequest = request;
                     latchStart = mach_absolute_time();
                     latchFrameCount = sheng_dp_dpu_frame_count();
+                    if (!frameLogged && &boot_log_step) boot_log_step("dp 6: first frame from memory");
+                    frameLogged = true;
                     sheng_dp_dpu_flip(scratchIova, scratchStride, activeWidth, activeHeight, false);
                     __atomic_fetch_add(&gExtStats[8], 1u, __ATOMIC_RELAXED);
                     OSSafeReleaseNULL(view);
@@ -1175,6 +1181,11 @@ class ShengExternalDisplay : public IOMobileFramebufferLegacy {
         __atomic_fetch_add(&gExtStats[11], 1u, __ATOMIC_RELAXED);
         if (plug) {
             if (connected) return;
+            // A second screen that no frame can reach would only hold up WindowServer, and the tablet's own picture with it.
+            if (!plainBytes && !translated()) {
+                IOLog("sheng ext: no memory for its frames, not shown to macOS\n");
+                return;
+            }
             if (pendingDpuStop && !tryStopDpuAndReleaseSlots()) {
                 IOLog("sheng ext: defer plug while previous dpu stop pending\n");
                 return;
@@ -1196,7 +1207,7 @@ class ShengExternalDisplay : public IOMobileFramebufferLegacy {
             bool dpuOk = false;
             if (ensureScratch(activeWidth, activeHeight)) {
                 dpuOk = sheng_dp_dpu_start(&activeMode, scratchIova, scratchStride, true);
-            } else {
+            } else if (translated()) {
                 dpuOk = sheng_dp_dpu_start(&activeMode, 0u, activeWidth * 4u, true);
             }
             if (!dpuOk) {
@@ -1213,6 +1224,7 @@ class ShengExternalDisplay : public IOMobileFramebufferLegacy {
 
             IOLog("sheng ext: plug %ux%u@%u modes=%u tid=%u\n",
                   activeWidth, activeHeight, vsyncHz, modeCount, activeTimingID);
+            if (&boot_log_step) boot_log_step("dp 5: black picture on, macOS is told");
             announcePowered(true);
             native_legacy_hotplug_notify(this, 1);
             armFallbackVsync();
@@ -1294,19 +1306,12 @@ public:
                 native_ufs_dpu_map(kExtScratchSlot, nullptr, 0);
                 scratchIova = 0;
             }
-            if (plainBytes) {
-                plainBytes = 0;
-                scratchBuf = nullptr;
-                scratchIova = 0;
-                for (auto &buf : plainBuf) OSSafeReleaseNULL(buf);
-            }
             OSSafeReleaseNULL(scratchBuf);
         } else {
             // Hardware still owns DMA2/3 fetch addresses; keep SMMU mappings and backing pinned.
             IOLog("sheng ext: free with dpu stop pending (retaining pinned backing)\n");
             scratchIova = 0;
             scratchBuf = nullptr;
-            plainBuf[0] = plainBuf[1] = nullptr;
             for (unsigned k = 0; k < kExtDirectSlots; ++k) directSlots[k] = {};
             shownSlot = -1;
             pendingSlot = -1;
@@ -1315,6 +1320,8 @@ public:
             IOFreeData(pageList, kExtMaxPages * sizeof(uint64_t));
             pageList = nullptr;
         }
+        OSSafeReleaseNULL(plainMap);   // the memory is nobody else's, the display may still read it
+        plainBytes = 0;
         OSSafeReleaseNULL(childDisplay);
         if (logicalPM) { PMstop(); logicalPM = false; }
         IOMobileFramebufferLegacy::free();

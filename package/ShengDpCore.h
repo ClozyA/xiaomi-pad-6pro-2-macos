@@ -334,9 +334,9 @@ extern "C" {
 
 #define SHENG_DPU_FETCH_CFG_RESET        0x00000087u
 #define SHENG_DPU_OP_BWC_EN              (1u << 0)
-#define SHENG_DPU_OP_SOLID_FILL          (1u << 22)
 #define SHENG_DPU_OP_PE_OVERRIDE         (1u << 31)
 #define SHENG_DPU_FMT_BGRA8888           0x000237ffu
+#define SHENG_DPU_FMT_SOLID_FILL         (1u << 22) // in SRC_FORMAT (dpu_hw_sspp_setup_format), not in SRC_OP_MODE: else the pipe reads memory
 #define SHENG_DPU_FMT_UBWC_FETCH         (2u << 30)
 #define SHENG_DPU_UNPACK_BGRA            0x03020001u
 #define SHENG_DPU_UNPACK_UBWC_WZYX       0x03010002u
@@ -1563,6 +1563,7 @@ static inline int sheng_dp_compute_sspp_frame(uint32_t sx, uint32_t out_x,
         return 1;
     }
 
+    if (!solid_black && !iova) return 0;    // the pipe would read address 0
     const uint32_t base_fetch = linear_fetch_cfg ? (linear_fetch_cfg & ~(7u << 18)) : SHENG_DPU_FETCH_CFG_RESET;
     out->src0_addr        = iova;
     out->src1_addr        = 0u;
@@ -1570,9 +1571,9 @@ static inline int sheng_dp_compute_sspp_frame(uint32_t sx, uint32_t out_x,
     out->src3_addr        = 0u;
     out->ystride0         = stride;
     out->ystride1         = 0u;
-    out->src_format       = SHENG_DPU_FMT_BGRA8888;
+    out->src_format       = solid_black ? (SHENG_DPU_FMT_BGRA8888 | SHENG_DPU_FMT_SOLID_FILL) : SHENG_DPU_FMT_BGRA8888;
     out->unpack_pattern   = SHENG_DPU_UNPACK_BGRA;
-    out->op_mode          = solid_black ? (SHENG_DPU_OP_PE_OVERRIDE | SHENG_DPU_OP_SOLID_FILL) : SHENG_DPU_OP_PE_OVERRIDE;
+    out->op_mode          = SHENG_DPU_OP_PE_OVERRIDE;
     out->ubwc_static_ctrl = 0u;
     out->fetch_config     = base_fetch;
     out->ubwc_active      = 0u;

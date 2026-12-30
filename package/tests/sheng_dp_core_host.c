@@ -609,9 +609,12 @@ static void test_phase3_ubwc_sspp_encoding(void)
     CHECK(sheng_dp_compute_sspp_frame(0u, 0u, 1920u, 1080u, 1920u, 1080u,
                                       0x40000000u, 7680u, 1, &uFhd, 16u, 0x87u | (3u << 18), &r) == 1);
     CHECK(r.ubwc_active == 0u && r.ubwc_static_ctrl == 0u && r.ystride1 == 0u && r.src2_addr == 0u);
-    CHECK(r.src_format == SHENG_DPU_FMT_BGRA8888 && r.unpack_pattern == SHENG_DPU_UNPACK_BGRA);
-    CHECK(r.op_mode == (SHENG_DPU_OP_PE_OVERRIDE | SHENG_DPU_OP_SOLID_FILL));
+    CHECK(r.src_format == 0x004237ffu && r.unpack_pattern == SHENG_DPU_UNPACK_BGRA);    // BIT(22): nothing is read from memory
+    CHECK(r.op_mode == SHENG_DPU_OP_PE_OVERRIDE);
     CHECK(r.fetch_config == 0x87u);
+    CHECK(sheng_dp_compute_sspp_frame(0u, 0u, 1920u, 1080u, 1920u, 1080u, 0u, 7680u, 1, NULL, 16u, 0x87u, &r) == 1);
+    CHECK((r.src_format & SHENG_DPU_FMT_SOLID_FILL) && r.src0_addr == 0u);
+    CHECK(sheng_dp_compute_sspp_frame(0u, 0u, 1920u, 1080u, 1920u, 1080u, 0u, 7680u, 0, NULL, 16u, 0x87u, &r) == 0);
 
     CHECK(sheng_dp_compute_sspp_frame(0u, 0u, 1920u, 1080u, 1920u, 1080u,
                                       0x40000000u, 7680u, 0, NULL, 16u, 0x87u, &r) == 1);

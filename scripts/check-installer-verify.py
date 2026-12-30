@@ -160,7 +160,7 @@ def main():
                 check(f"expected exactly one {token}", args=ARGS.replace(token, bad))
         for hz in (120, 144):
             check("expected exactly one vsync=60", args=ARGS.replace("vsync=60", f"vsync={hz}"))
-        for arg in ("dpu=2", "panel-hz=144", "touch-doze=1"):
+        for arg in ("dpu=2", "panel-hz=144", "touch-doze=1", "tm-dsi=probe", "tm-dsi=120", "tm-dsi"):
             check(f"forbidden {arg}", args=ARGS + " " + arg)
         check("boot DTB", tree="tm")
         check("pack/installer.dtb: expected selectable", panel="tm")

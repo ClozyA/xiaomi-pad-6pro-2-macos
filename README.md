@@ -22,7 +22,7 @@
   - 触摸/键盘输入提前唤醒调频线程，Metal 应用初始化与首次提交短暂提频（[开关与对照方法](docs/OPTIMIZATION.md#应用启动)，耗时与功耗待实机测量）。
   - CPU 亮屏空闲退避默认关闭，可通过 `cpufreq-idle-backoff=1` 开启 32 / 64 ms 渐进退避（[说明](docs/OPTIMIZATION.md#亮屏空闲退避)，待实机测量）。
   - 触控休眠（`touch-doze`，发行镜像默认关闭）与 GPU 队列计数观测（可从 `LiuqinStatus` 读取）已完成主机验证（[说明](docs/OPTIMIZATION.md#触控休眠与-gpu-调度观测)）。
-  - 软件刷新率测试支持按启动镜像选择 60 / 120 / 144 Hz，发行版保持 60 Hz（[说明](docs/OPTIMIZATION.md#软件刷新率测试)，物理扫描率待实机确认）。
+  - 软件刷新率测试支持按启动镜像选择 60 / 120 / 144 Hz，发行版保持 60 Hz（[说明](docs/OPTIMIZATION.md#软件刷新率测试)，物理扫描率待实机确认）。另有默认关闭的[天马双路 DSI 120 Hz 实验](docs/TM512.md#天马双路-dsi-120-hz-实验)，仅供源码构建测试。
 - **外设与排查工具**：
   - [USB-C 扩展坞测试](docs/OPTIMIZATION.md#usb-dock)：覆盖 USB 2.0 数据角色、PD 供电变化和重插恢复（当前仅主机模拟，实机外设枚举待测）。
   - [本地复测](docs/OPTIMIZATION.md#本地复测)：包含音量与功放寄存器检查、XNU 补丁序列检查（扬声器振幅与温度保护尚未实机验证）。

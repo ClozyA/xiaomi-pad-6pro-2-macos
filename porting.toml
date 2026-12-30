@@ -35,6 +35,7 @@ findings = [
   "scripts/check-xnu-series.py checks the XNU series inventory, LF diffs, hunk counts and overlapping source visible in patch order. GOP diffs receive syntax and count checks only. No upstream tree or device was used.",
   "Keep one vsync=60 vsync-fixed=1 and dpu-scanout=0 on both panels. The pinned payload builder replaces a board argument by name for a test boot.",
   "The desktop patch reads exec-log for exit and unnest diagnostics and lqdiag at BSD init. The AppSync exec and signature paths cache the immutable appsync option. Source review only.",
+  "The default TM512 boot arguments keep hardware refresh probing off. docs/TM512.md describes the instrumented boot sequence and the matching dual DSI vendor timing.",
   "TM512 sets gpu-dcvs-min=2. Release packs inherit usb=1 without forcing usb=4 or exec-log=1. The SM8475 scheduler patch tests are recorded under cpu. No tablet run for these changes.",
   "The macOS vmm-hide list includes locationd alongside Weather and WeatherWidget. This changes the per-process VMM answer only. A Wi-Fi fix and automatic time zone remain unverified (docs/WEATHER.md).",
   "The USB-C test notes cover a liuqin ADSP quirk with incomplete dock reports, and distinguish a running xHCI from enumerated USB peripherals.",
@@ -200,14 +201,17 @@ paths = [
   "drivers/LiuqinGpu/LiuqinGpuHang.h",
   "scripts/check-gpu-watchdog.py",
   "package/RefreshPolicy.h",
+  "package/TmDsi.h",
+  "package/tests/tm_dsi_host.cpp",
   "scripts/check-refresh.py",
 "drivers/LiuqinAdreno/**", "patches/gopframebuffer/**", "package/LegacyDisplay*", "scripts/build-liuqin-gop-display-27.py", "scripts/legacy-display-26C5035r.json", "package/DisplayTimingProbe.cpp", "package/BacklightProbe.cpp", "package/AppleARMBacklight.cpp", "package/LiuqinScmLock.c"]
 inputs = ["GopFramebuffer ABI fixture legacy-display-26C5035r.json from the shipped macOS 27.3 collection."]
 configuration = ["build-liuqin-gop-display-27.py generates the reviewed IOMobileFramebufferLegacy subclass, keeps the AdrenoMetal/m2v presentation path and uses dpu-scanout=0 by default.", "liuqin has no SM8550 DPU 9/standby backend in this upgrade; weak hidden no-op defaults are supplied for those optional upstream hooks."]
 procedure = ["Read kern.unixnu_disp_diag and the display lines of the kernel log."]
 findings = [
-  "GopFramebuffer 46de7847 patch 0004 routes IOAV, IOMFB and the client timer through the fixed software target. The EDID base timing stays at 60 because both high clocks exceed 655.35 MHz. ABL scan frequency is unknown. No hardware run.",
+  "GopFramebuffer 53f49cd5 patch 0004 routes IOAV, IOMFB and the client timer through the fixed software target. The EDID base timing stays at 60 because both high clocks exceed 655.35 MHz. ABL scan frequency is unknown. No hardware run.",
   "TurnipMetal records a reusable rotation command per screen. Each frame still imports by sequence, supplies its own surface use and waits before releasing pixels or rewriting ScreenRows. Host simulation only.",
+  "An opt-in TM512 handoff checks two 448-clock DSC rasters, valid MMIO mappings, every individual hardware frame interval and the phase of both interfaces. Only matching VFP-only 60 Hz can be changed to 120 on CTL0, with bounded verification and a restore attempt. Boot measurement is separate from software vsync and physical LCD validation.",
   "AppleARMBacklight publishes brightness before waking the CPU and thermal threads on a zero-to-nonzero transition. After initialization it counts on/off edges for AWDL. The settled frame check runs every 200 ms.",
   "The GPU governor can wake on the first successful submit with IBs from a new non-compositor client following input. It uses the existing 710 MHz input floor for up to 80 ms, below the thermal cap. No panel timing change.",
   "The GPU wake floor is fixed at 580 MHz. The board minimum of level 2 (285 MHz, bus 2) permits a commit-only ACV vote on buses 0-5. Panel latency and power savings remain unmeasured on hardware.",
@@ -305,6 +309,7 @@ findings = [
   "GpuMethodInfo and accepted GpuMethodSubmit with IBs are each counted once per TurnipMetal connection for launch hints. Empty or rejected submissions do not consume the first work hint. WindowServer is excluded. No changes to the external GPU ABI.",
   "During activity GPU DCVS uses 16/8/7 ms windows for 60/120/144 Hz. Load uses elapsed busy time, with the existing idle grace, wake and thermal limits. Host simulation only.",
   "gpu-dcvs-input-wake=0 disables early input wake without changing the 285 MHz idle floor or thermal limits. Three-entry object and descriptor caches are invalidated on reclaim and recovery. Frame sequence checks remain mandatory. Host checks only.",
+  "PongAdrenoPlatform, NativeLegacyDisplay and the CPU governor share the TM-aware refresh policy. An unconfirmed hardware request keeps a 60 Hz software budget. Existing 120 and 144 Hz software-only tests remain unchanged.",
   "GMU checks for a late matching ACK before the next vote and skips sequence zero. DCVS starts from the configured power level and retries an unsynchronized vote even at the same level. The board floor is now 2, with level 1 requested during sleep.",
   "Successful TurnipMetal submissions with command buffers feed the CPU frame floor. WindowServer counts toward frames without being tagged as a GPU client thread. Hardware timing and performance remain unverified.",
   "The GOP display builder tracks LegacyDisplayTiming.h. Validation and successful transfer intervals are independent, because the GPU can finish a copy after swap retirement.",
@@ -418,6 +423,7 @@ findings = [
   "Launch hints require enabled input wake and nonzero boost duration. Low Power Mode rejects new launch hints. The existing CPU and GPU vote locks still guard sleep and thermal clamping.",
   "Gold and Prime retain their caps when a neighbor is missing, but a hot remaining sensor can tighten both. The TSENS fallback rejects all-zero status. Stale samples retain thermal pressure.",
   "Low Power Mode updates the scheduler flag and applies the tighter of thermal and power caps. Leaving it preserves thermal protection. The weak settings mask defaults to 0x0f. These policies await tablet tests.",
+  "LiuqinStatus publishes boot-scan-hz and tm-dsi-state separately from the effective refresh-hz. The TM experiment runs before the two governors sample their cadence. No new polling after boot.",
   "ThermalProbe waits 1000 ms only with the panel off, no thermal cap and all four groups valid and below 65 C. Panel wake interrupts the wait. A reading at or above 65 C, missing data or a failed snapshot restores 250 ms at the next sample. Not verified on the tablet.",
   "LiuqinSleep exits its registration thread and logs the latest new processor wait on HasPoweredOn, WillNotSleep or WillSleep, before resetting the wake source. No one-second polling remains.",
   "The battery work loop keeps an armed UCSI watchdog across repeated indications. PD power direction and MiPPS role confirmation continue to use actual connector status. Host heuristics do not request a power swap.",
@@ -460,6 +466,7 @@ findings = [
   "TM512 release verification requires one vsync=60, vsync-fixed=1 and dpu-scanout=0. Debug boot forwards overrides. check-refresh.py covers the board policy and governor timing on the host.",
   "scripts/check-metal-driver.py exercises sharing a loaded function among concurrent pipelines, separation of devices and variants, last release and retry.",
   "The TM512 workflow caches TurnipMetal.bundle, macOS tools by OS, architecture and build script hash, and Linux installer inputs by installer/inputs.toml hash. The tools step still runs on cache hits.",
+  "The image verifier and source defaults reject tm-dsi overrides in release images. The host refresh harness covers read-only, unchanged, changed and failed TM handoffs.",
   "The live installer selects panel firmware before driver startup. The start menu and embedded installer then use the detected panel. Release CI remains 12 GB by default.",
   "scripts/check-metal-driver.py also exercises concurrent first use of the private texture transfer queue, recording and allocation failures, retry and queue reuse.",
   "Host checks classify all 44 scripts before running. Linux selects 35 repository-only checks with ASan/UBSan for native tests. Windows MinGW selects 24. Nine require external inputs or a special environment.",
@@ -489,7 +496,7 @@ inputs = ["Upstream main BootLog/BootDiagExport sources plus liuqin weak-default
 configuration = ["UFS log boot argument log=1 is enabled in payload.kernel_args.", "BootLogDefaults and BootDiagExport weak imports are resolved with generated hidden weak defaults at kernel archive build time.", "usb=4 (test images only, --kernel-arg usb=4) replaces Apple's USB stack with a serial port, 1209:0001 LIUQINLOG, that sends the kernel message buffer and the panic screen's text and takes the command fastboot."]
 procedure = ["With usb=4 run scripts/liuqin-usb-log.py --output FILE on the computer at the other end of the cable.", "Read UFS logs with scripts/read-liuqin-log.py after a start without usb=4; kernel build fails on any unresolved symbol."]
 findings = [
-  "DisplayTimingProbe now only logs the software target, period, fallback and physical=unknown. The old dpu=1/2/3 MMIO probe and write test are disabled, including the revised dump mentioned below. Start 26 did not isolate the offending register.",
+  "DisplayTimingProbe logs the software target, period, fallback and physical=unknown. The separate tm-dsi opt-in reports the average DPU periods or first out-of-range interval, and the result of any VFP transition. The old dpu=1/2/3 MMIO probe and write test are disabled, including the revised dump mentioned below. Start 26 did not isolate the offending register.",
   "The exit and shared-region log filters read the BSD boot snapshot. Mode 2 retains the digest-service and xpcproxy exclusions. Source review only.",
   "LiuqinStatus publishes launch-cpu and launch-gpu, monotonic counters of input deadline extensions actually accepted by the governors, independent of app identity or PID.",
   "Screen-off requires backlight stage 3 or later and zero brightness. BootLog defaults to 15 s writes after 180 s under healthy non-diagnostic conditions outside the last 35 s of autoreset. log-steady-ms has a 2 s minimum.",

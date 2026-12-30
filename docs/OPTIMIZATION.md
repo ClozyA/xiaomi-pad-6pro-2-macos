@@ -151,7 +151,7 @@ TurnipMetal 此前在第一次使用任意一种内置转换时，一次性创�
 3. **SM8475 / Adreno 730 的 GPU IFPC 与 LLCC**：[GpuIfpc.h](../package/GpuIfpc.h) 与 [GpuLlcc.h](../package/GpuLlcc.h) 目前仅面向 SM8550/A740，未接入 `drivers/LiuqinAdreno/`，导致 A730 GX 域常开（[LiuqinGpuStart.cpp](../drivers/LiuqinGpu/LiuqinGpuStart.cpp#L97)）。适配 A730 IFPC 与 SM8475 GPU/GPUHTW LLCC slice 可同时降低帧间待机功耗与渲染期 DDR 带宽压力。
 4. **显示送显与 GPU 调度管线**：
    - **送显**已实现[输入唤醒与送显](#输入唤醒与送显)中的查找缓存和旋转命令复用。每帧仍按序列号导入，未跨帧保留源图像。
-   - **中长期**：推进硬件鼠标指针、DPU 硬件扫描输出（当前 `dpu-scanout=0`）、物理高刷或静止降刷（当前仅支持软件定时），以及将 [GpuScheduler.cpp](../drivers/LiuqinGpu/core/GpuScheduler.cpp) 拆分为桌面合成器 + 应用双硬件队列，缓解重 GPU 负载下掉帧并实现单进程挂死隔离。
+   - **中长期**：推进硬件鼠标指针、DPU 硬件扫描输出（当前 `dpu-scanout=0`）、物理高刷或静止降刷（天马 120 Hz 已有实验路径），以及将 [GpuScheduler.cpp](../drivers/LiuqinGpu/core/GpuScheduler.cpp) 拆分为桌面合成器 + 应用双硬件队列，缓解重 GPU 负载下掉帧并实现单进程挂死隔离。
 5. **后续维护（P2 / P3）**：集中维护机型、面板、GPT 边界与默认空间配置并保留写盘前独立校验；保持[多机型构建说明](TM512.md)与[源码构建流程](../.github/workflows/build-tm512-installer.yml)一致；按模块拆分过长驱动函数并统一 LF 换行符、测试入口与编译器配置（重构前保持行为测试覆盖）。
 
 ---
@@ -252,9 +252,9 @@ WindowServer、失败提交和空提交不会触发新提频。低电量模式�
 
 CPU 在近期有 GPU 提交或输入加速时缩短等待，最近四个窗口中两个有提交就维持原有帧频率下限。GPU 按实际忙碌时间占比决定频率，空闲 80 ms 后恢复常规等待。两者默认亮屏空闲等 16 ms，熄屏 128 ms，休眠 250 ms。输入加速、温控和看门狗仍按实际时间工作。采样变快也会缩短按窗口计数的降频延迟，功耗和稳定性待测。
 
-ABL 留下 1800×2880 帧缓冲，GOP 继承画面。TurnipMetal 旋转并复制帧，不切换 DSI 模式。GopFramebuffer `46de7847` 的 `NativeLegacyDisplay` 在高刷时通过槽 301 发布固定的 IOMFB 刷新间隔，60 Hz 沿用原生属性。IOAV 报告本次启动的单一软件目标。两档高刷的像素时钟都超过 EDID 基础详细时序的 655.35 MHz 上限，因此基础 EDID 保留 60 Hz 兼容时序。没有新增“显示器”设置中的硬件模式列表。只有注册客户时才发软件 VSync 消息，WindowServer 可以自行计时，CADisplayLink 回调频率和实际交付帧率都要另测。
+ABL 留下 1800×2880 帧缓冲，GOP 继承画面。TurnipMetal 旋转并复制帧，不切换 DSI 模式。当前 UniXNU 锁定的 GopFramebuffer `53f49cd5` 的 `NativeLegacyDisplay` 在高刷时通过槽 301 发布固定的 IOMFB 刷新间隔，60 Hz 沿用原生属性。IOAV 报告本次启动的单一软件目标。两档高刷的像素时钟都超过 EDID 基础详细时序的 655.35 MHz 上限，因此基础 EDID 保留 60 Hz 兼容时序。没有新增“显示器”设置中的硬件模式列表。只有注册客户时才发软件 VSync 消息，WindowServer 可以自行计时，CADisplayLink 回调频率和实际交付帧率都要另测。
 
-[第 26、27 次启动](../reports/ram-starts.md#L510)把重启范围缩小到 `dpu=2` 的记录过程。DPU 8 已删除的 0x380–0x3a7 和之前的管线、控制寄存器均有嫌疑。原探针通过行计数器回绕和帧计数差估算周期，没有验证过的 TE 中断。现在禁用整条探测和写回路径、直接扫描及硬件 VBlank。日志中的 `physical=unknown` 表示无法通过 GOP 判定物理扫描率。要确认面板扫描率，需要独立的可靠时序证据，例如外部仪器测得的 TE 周期。禁止用软件定时器日志代替测量。
+[第 26、27 次启动](../reports/ram-starts.md#L510)把重启范围缩小到 `dpu=2` 的记录过程。DPU 8 已删除的 0x380–0x3a7 和之前的管线、控制寄存器均有嫌疑。原探针通过行计数器回绕和帧计数差估算周期，没有验证过的 TE 中断。原探针、直接扫描及硬件 VBlank 仍禁用。另有[天马双路 DSI 120 Hz 实验](TM512.md#天马双路-dsi-120-hz-实验)，仅显式加 `tm-dsi` 时检查交接状态和计数器。日志中的 `physical=unknown` 表示无法通过 GOP 判定物理扫描率。要确认面板扫描率，需要独立的可靠时序证据，例如外部仪器测得的 TE 周期。禁止用软件定时器日志代替测量。
 
 ### 分档验证和回退
 

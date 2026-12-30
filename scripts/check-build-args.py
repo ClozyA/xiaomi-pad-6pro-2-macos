@@ -84,7 +84,7 @@ def main():
     for token in ("vsync=60", "vsync-fixed=1", "dpu-scanout=0"):
         if [a for a in args if a.partition("=")[0] == token.partition("=")[0]] != [token]:
             raise SystemExit(f"board.toml: expected exactly one {token}")
-    if any(a.partition("=")[0] in ("dpu", "panel-hz") for a in args):
+    if any(a.partition("=")[0] in ("dpu", "panel-hz", "tm-dsi") for a in args):
         raise SystemExit("board.toml: unexpected panel override or DPU probe")
     policy = (ROOT / "package/BootWatchdogPolicy.c").read_text(encoding="utf-8")
     hide, = re.findall(r' vmm-hide=([^" ]+)', policy)

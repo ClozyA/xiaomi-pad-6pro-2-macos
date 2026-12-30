@@ -12,7 +12,11 @@ assert 'number("refresh-hz", liuqin::refresh(PE_boot_args()).hz);' in status
 assert not re.search(r'PE_parse_boot_argn\s*\(\s*"vsync"', status)
 probe = (ROOT / "package/DisplayTimingProbe.cpp").read_text()
 assert "physical=unknown" in probe
-assert not any(token in probe for token in ("withRange", "IOMemory", "IOMapping", "IODelay", "mdp["))
+assert probe.index("request == TmRequest::Off") < probe.index("PE_current_console") < probe.index("bus.open()")
+assert 'PE_parse_boot_argn("dpu"' not in probe and "native_dpu_stats[0]" not in probe
+late = (ROOT / "package/LegacyDisplayProbe.cpp").read_text().split("void native_legacy_display_late_probe(void) {")[1]
+assert late.index("sheng_dpu_probe();") < late.index("sheng_cpufreq_probe();") < late.index("liuqin_adreno_start_optional();")
+assert 'number("boot-scan-hz", liuqin_tm_scan_hz());' in status
 patch = (ROOT / "patches/gopframebuffer/0004-fixed-software-refresh.patch").read_text()
 assert patch.count('-        unsigned hz=60;PE_parse_boot_argn("vsync"') == 2
 assert "+        const unsigned hz=native_legacy_refresh_hz();" in patch
@@ -30,6 +34,7 @@ TEST = r"""
 #include <cstdint>
 #include <initializer_list>
 #include "RefreshPolicy.h"
+extern "C" unsigned liuqin_tm_scan_hz() { return 0; }
 #include "GpuLevelPolicy.h"
 using event_t = void *;
 constexpr int THREAD_UNINT = 0, THREAD_CONTINUE_NULL = 0, NSEC_PER_MSEC = 1000000;
@@ -98,8 +103,10 @@ with tempfile.TemporaryDirectory() as directory:
     src = Path(directory) / "refresh.cpp"
     src.write_text(TEST)
     exe = src.with_suffix(".exe")
-    subprocess.run([os.getenv("CXX", "g++"), "-std=c++17", "-Wall", "-Wextra", "-Werror",
-                    "-I", ROOT / "package", "-I", ROOT / "drivers/LiuqinAdreno",
-                    src, "-o", exe], check=True)
-    subprocess.run([exe], check=True)
+    for test in (src, ROOT / "package/tests/tm_dsi_host.cpp"):
+        subprocess.run([os.getenv("CXX", "g++"), "-std=c++17", "-Wall", "-Wextra", "-Werror",
+                        "-I", ROOT / "package", "-I", ROOT / "drivers/LiuqinAdreno",
+                        test, "-o", exe], check=True)
+        subprocess.run([exe], check=True)
+print("PASS: TM dual DSI boot gates, counter timing, VFP commit and rollback")
 print("PASS: fixed refresh policy, intervals, governor waits, GPU budget and idle")

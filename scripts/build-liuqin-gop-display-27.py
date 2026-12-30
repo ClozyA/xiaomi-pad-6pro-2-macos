@@ -1027,7 +1027,7 @@ sources = [
     KITS / 'MemorySpeed.cpp',
     KITS / 'MemoryVote.h',
     KITS / 'BacklightProbe.cpp',
-    KITS / 'DisplayTimingProbe.cpp',
+    KITS / 'DisplayTimingProbe.cpp', KITS / 'TmDsi.h',
     KITS / 'BoardClock.cpp',
     KITS / 'BoardClock.h',
     KITS / 'BootScreen.c', BOOT_SCREEN / 'BootScreen.h', BOOT_SCREEN / 'BootScreenArt.h',

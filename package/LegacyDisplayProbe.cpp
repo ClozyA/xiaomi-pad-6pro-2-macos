@@ -691,11 +691,12 @@ void native_legacy_display_late_probe(void) {
     // First: AppleImage4's start on /defaults waits forever for an IOAESAccelerator, blocking IOKit quiet for 240s.
     if (sheng_software_aes_probe) sheng_software_aes_probe();
     native_keystore_probe();
+    // Resolve an optional TM scan change before either governor samples Hz.
+    sheng_dpu_probe();
     sheng_cpufreq_probe();
     if (sheng_thermal_probe) sheng_thermal_probe();
     if (sheng_thermal_level_probe) sheng_thermal_level_probe();
     sheng_board_clock_probe();
-    sheng_dpu_probe();
     native_touch_probe();
     sheng_usb_probe();
     sheng_adsp_probe();

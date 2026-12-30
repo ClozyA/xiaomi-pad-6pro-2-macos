@@ -6,6 +6,7 @@
 
 ## Unreleased
 
+- 新增天马屏双路 DSI 探测与 120 Hz 切换实验，仅供源码构建测试。发行镜像保持 60 Hz，尚未实机验证。
 - 新增 CNB 国内镜像自动同步，平板安装器与 MiPadTools 均支持 **CNB 优先 + GitHub 自动回退**
 - MiPadTools 恢复一键重启进平板安装器在线更新，支持展示完整 Markdown 更新日志
 - 发版工作流自动提取 `CHANGELOG.md` 更新说明并同步推送到 GitHub 与 CNB Release

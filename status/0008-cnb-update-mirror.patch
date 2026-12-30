@@ -3,6 +3,9 @@ liuqin: check CNB mirror installer.json before GitHub Releases
 Check an optional platform.mirror_manifest URL (pointing at the CNB latest
 release installer.json) before falling back to GitHub's Releases API, so users
 in mainland China receive update notifications without needing a proxy.
+Prefer full Markdown 
+otes when present in installer.json, falling back to
+the short changes summary.
 diff --git a/src/Profile.h b/src/Profile.h
 index eb5ea82..3f09f3f 100644
 --- a/src/Profile.h
@@ -50,10 +53,10 @@ index c0494b9..df27839 100644
  // repository is "owner/repo"; a development build, without a version, has no updater.
  - (instancetype)initWithRepository:(NSString *)repository
 diff --git a/src/UpdateChecker.m b/src/UpdateChecker.m
-index 9257942..b6abd0b 100644
+index 9257942..6888126 100644
 --- a/src/UpdateChecker.m
 +++ b/src/UpdateChecker.m
-@@ -198,6 +198,58 @@ static NSAttributedString *renderMarkdownDocument(NSString *markdown) {
+@@ -198,6 +198,60 @@ static NSAttributedString *renderMarkdownDocument(NSString *markdown) {
      if (_state == ErhaiUpdateStateChecking) return;
      [self setState:ErhaiUpdateStateChecking];
  
@@ -79,11 +82,13 @@ index 9257942..b6abd0b 100644
 +                        NSDictionary *dict = (NSDictionary *)obj;
 +                        NSString *ver = [dict[@"version"] isKindOfClass:[NSString class]] ? dict[@"version"] : nil;
 +                        if (ver.length > 0) {
++                            NSString *notes = [dict[@"notes"] isKindOfClass:[NSString class]] ? dict[@"notes"] : nil;
 +                            NSString *changes = [dict[@"changes"] isKindOfClass:[NSString class]] ? dict[@"changes"] : @"";
++                            NSString *body = notes.length > 0 ? notes : changes;
 +                            synthetic = @[@{
 +                                @"tag_name": ver,
 +                                @"name": ver,
-+                                @"body": changes,
++                                @"body": body,
 +                                @"html_url": releasesURL,
 +                            }];
 +                        }

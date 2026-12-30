@@ -362,6 +362,7 @@ jobs:
       - name: Check out device repository
         uses: actions/checkout@v4
         with:
+          fetch-depth: 0
           persist-credentials: false
 
       - name: Install Linux installer build dependencies
@@ -400,12 +401,26 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p dist
+          python3 scripts/extract-release-notes.py \
+            --version "$VERSION" \
+            --changelog CHANGELOG.md \
+            --fallback-changes "$CHANGES" \
+            --repo . \
+            --out-notes dist/changelog-body.md \
+            --out-summary dist/changelog-summary.txt
+          SUMMARY=$(cat dist/changelog-summary.txt)
           python3 scripts/build-installer.py \
             --pack "_stage/pack/$VERSION" \
             --edk2 "_stage/edk2" \
             --level "$ZSTD_LEVEL" \
-            --changes "$CHANGES" \
+            --changes "$SUMMARY" \
             dist/installer.img
+          python3 scripts/extract-release-notes.py \
+            --version "$VERSION" \
+            --changelog CHANGELOG.md \
+            --fallback-changes "$CHANGES" \
+            --repo . \
+            --inject-json dist/installer.json
           (cd dist && sha256sum installer.img > installer.img.sha256 && cat installer.img.sha256)
           cat dist/installer.json
 
@@ -445,7 +460,10 @@ jobs:
           from pathlib import Path
 
           version = os.environ["VERSION"]
-          changes = os.environ.get("CHANGES", "").strip() or "TM512 installer build"
+          body_file = Path("dist/changelog-body.md")
+          changes = body_file.read_text(encoding="utf-8").strip() if body_file.exists() else ""
+          if not changes:
+              changes = os.environ.get("CHANGES", "").strip() or "TM512 installer build"
           sha256 = Path("dist/installer.img.sha256").read_text(encoding="utf-8").split()[0]
           size = Path("dist/installer.img").stat().st_size
           ref = os.environ.get("GITHUB_REF_NAME", "")
@@ -484,3 +502,39 @@ jobs:
             fi
             gh "${ARGS[@]}"
           fi
+
+      - name: Sync Release to CNB
+        if: ${{ inputs.publish_release }}
+        env:
+          CNB_REPO: ClozyAA/xiaomi-pad-6pro-2-macos
+          CNB_TOKEN: ${{ secrets.CNB_TOKEN }}
+          VERSION: ${{ inputs.version }}
+          PRERELEASE: ${{ inputs.prerelease }}
+        run: |
+          set -euo pipefail
+          if [ -z "$CNB_TOKEN" ]; then
+            echo "CNB_TOKEN secret is not set; skipping CNB release sync."
+            exit 0
+          fi
+
+          git fetch origin --tags
+          git remote remove cnb 2>/dev/null || true
+          git remote add cnb "https://cnb:${CNB_TOKEN}@cnb.cool/${CNB_REPO}.git"
+          git push cnb "refs/tags/${VERSION}:refs/tags/${VERSION}" --force
+
+          ASSETS_DIR="$RUNNER_TEMP/cnb-release-assets"
+          rm -rf "$ASSETS_DIR"
+          mkdir -p "$ASSETS_DIR"
+          cp dist/installer.img dist/installer.json dist/installer.img.sha256 "$ASSETS_DIR/"
+
+          EXTRA_ARGS=()
+          if [ "$PRERELEASE" = "true" ]; then
+            EXTRA_ARGS+=(--prerelease)
+          fi
+          python3 scripts/sync-cnb-release.py \
+            --repo "$CNB_REPO" \
+            --tag "$VERSION" \
+            --name "${VERSION} (TM512)" \
+            --body-file dist/release-notes.md \
+            --assets-dir "$ASSETS_DIR" \
+            "${EXTRA_ARGS[@]}"

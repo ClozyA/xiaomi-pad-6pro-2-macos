@@ -4,15 +4,15 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: Installer version (e.g. 0.2.6-clozya)
+        description: Installer version starting from 0.3.0 with no suffix (e.g. 0.3.0)
         type: string
         required: true
-        default: "0.2.6-clozya"
+        default: "0.3.0"
       changes:
-        description: Short release notes written into installer.json
+        description: Optional short release notes override (leave empty to extract from CHANGELOG.md)
         type: string
         required: false
-        default: "TM512 0.2.6 unified installer"
+        default: ""
       zstd_level:
         description: zstd compression level for installer.img (19=smallest, 9=faster)
         type: choice

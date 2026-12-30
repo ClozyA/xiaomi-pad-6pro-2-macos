@@ -2,7 +2,7 @@
 
 发版工作流会自动从本文件按 `## <版本号>` 章节提取对应版本的更新说明，同步写入 GitHub Release、CNB Release 以及 `installer.json`（供 MiPadTools 更新日志弹窗展示）。
 
-下次发版前，直接把下面的 `## Unreleased` 改成目标版本号（例如 `## 0.2.7-clozya`）并补充改动条目即可。
+下次发版前，直接把下面的 `## Unreleased` 改成目标版本号（从 `0.3.0` 起使用纯三段数字，不加后缀，例如 `## 0.3.0`）并补充改动条目即可。
 
 ## Unreleased
 

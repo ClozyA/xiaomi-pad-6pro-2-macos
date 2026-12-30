@@ -93,7 +93,7 @@
 | 12 GB | 其他容量 | 华星屏 | 🟡 **社区适配**，有人在 512 GB 的平板上装好并能正常开机（[#19](https://github.com/fangjiejiee/xiaomi-pad-6pro-2-macos/issues/19)） |
 | 12 GB | 不限 | 天马屏 | 🟡 **社区适配**，[@ClozyA](https://github.com/ClozyA) 的 512 GB 平板用自己改的 0.1.7 进过桌面 |
 | 8 GB | 不限 | 天马屏 | 🟡 **社区适配**，[@Dimerry](https://github.com/Dimerry) 在自己的 128 GB 平板上用过自己构建的镜像。安装包从 0.1.20 起带 8 GB 版本。它和下面的华星屏用同一份内存表，也可能遇到同样的问题，不过还没有人反映 |
-| 8 GB | 不限 | 华星屏 | ❌ **请先不要装**。两台 128 GB 的平板用 0.1.20 装好后都卡在苹果标志（[#17](https://github.com/fangjiejiee/xiaomi-pad-6pro-2-macos/issues/17)、[#18](https://github.com/fangjiejiee/xiaomi-pad-6pro-2-macos/pull/18)），其中一台换 0.2.6 也进不去（[#20](https://github.com/fangjiejiee/xiaomi-pad-6pro-2-macos/pull/20)）：有几块内存固件自己留着，安装包却当成了空闲的。[@Cocoeasy](https://github.com/Cocoeasy) 的修复 #18 已经合进代码，还没有随安装包发布；对方用带这个修复的 0.1.20 [进了桌面](reports/ram-starts.md#8-gb-华星屏社区实测)。[@qyxxw998](https://github.com/qyxxw998) 的 256 GB 平板也没有确认进过桌面 |
+| 8 GB | 不限 | 华星屏 | ❌ **请先不要装**。两台 128 GB 的平板用 0.1.20 装好后都卡在苹果标志（[#17](https://github.com/fangjiejiee/xiaomi-pad-6pro-2-macos/issues/17)、[#18](https://github.com/fangjiejiee/xiaomi-pad-6pro-2-macos/pull/18)），其中一台换 0.2.6 也进不去（[#20](https://github.com/fangjiejiee/xiaomi-pad-6pro-2-macos/pull/20)）。原因在这一台上查到了：有几块内存固件自己留着，安装包却当成了空闲的；另一台症状相同，还没有确认。[@Cocoeasy](https://github.com/Cocoeasy) 的修复 #18 已经合进代码，还没有随安装包发布；对方用带这个修复的 0.1.20 [进了桌面](reports/ram-starts.md#8-gb-华星屏社区实测)。[@qyxxw998](https://github.com/qyxxw998) 的 256 GB 平板也没有确认进过桌面 |
 | 其他内存、没见过的屏幕 | | | ❌ 安装程序会提示并停下 |
 
 **社区适配**的意思是：由贡献者按自己的平板写成，项目作者没有这种平板，没有测试过。可能有功能不正常，也可能进不了 macOS。安装程序会先说明，由你决定要不要继续。8 GB 华星屏也只会看到这个说明，不会被拦下，而安装会清空平板，所以请等带修复的新安装包。请先备份，准备好小米的官方线刷包；试过以后欢迎提 Issue 说说结果。

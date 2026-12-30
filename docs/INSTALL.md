@@ -14,7 +14,7 @@
 | 项目 | 要求 |
 | --- | --- |
 | 型号 | 小米平板 6 Pro，`liuqin`，23046RP50C。平板 6、6 Max、6S Pro 都不行 |
-| 内存 | **12 GB**。8 GB 是社区适配，安装包里带了 8 GB 版本才能装 |
+| 内存 | **12 GB**。8 GB 是社区适配，安装包里带了 8 GB 版本才能装。**8 GB 加华星屏请先不要装**：到 0.2.6 为止装好后会卡在苹果标志，见[首页的支持的机型](../README.md#支持的机型) |
 | 存储 | 128 GB 以上。256 GB 的试过；别的容量是社区适配，只在虚拟机里试过分区 |
 | 屏幕 | 华星屏（`m81_42_02_0b`）。天马屏（`m81_36_02_0a`）是社区适配 |
 | Bootloader | 已解锁。解锁本身也会清空平板，方法见小米官方说明 |
@@ -34,7 +34,7 @@
 - 任何一台能运行 `fastboot` 的电脑：Windows、macOS 或 Linux。程序在 Google 的 [Platform-Tools](https://developer.android.com/tools/releases/platform-tools) 里，解压就能用
 - 一根能传数据的 USB-C 线
 - 能上网的 Wi‑Fi（无密码、WPA2 或 WPA3 个人网络）。平板从 Apple 的服务器（`updates.cdn-apple.com`、`wkms-public.apple.com`）下载约 14 GB
-- 安装包 [`installer.img`](https://github.com/fangjiejiee/xiaomi-pad-6pro-2-macos/releases/latest/download/installer.img)，约 104 MB，在本仓库的[最新 Release](https://github.com/fangjiejiee/xiaomi-pad-6pro-2-macos/releases/latest) 里。文件名里多出 `(1)` 之类的，改回 `installer.img`
+- 安装包 [`installer.img`](https://github.com/fangjiejiee/xiaomi-pad-6pro-2-macos/releases/latest/download/installer.img)，约 110 MB，在本仓库的[最新 Release](https://github.com/fangjiejiee/xiaomi-pad-6pro-2-macos/releases/latest) 里。文件名里多出 `(1)` 之类的，改回 `installer.img`
 - 对应机型的小米线刷包，留着当退路
 
 ## 安装

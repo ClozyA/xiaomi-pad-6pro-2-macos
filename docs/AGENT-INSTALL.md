@@ -16,7 +16,7 @@
 | Bootloader | 已解锁 | 停止；解锁由用户按小米的流程自己做 |
 | 屏幕面板 | 华星 `m81_42_02_0b`；天马 `m81_36_02_0a` 是社区适配；不知道也可以，安装程序会检测 | `installer.json` 里没有 `models`（0.1.7 和更早）时只能用在华星屏上，别的停止 |
 | 这次做什么 | 安装、更新，或恢复安卓 | 更新不需要电脑，先带用户[在平板上更新](INSTALL.md#更新)；用电脑更新时提醒用户点“更新 macOS”，不是“重新安装” |
-| 给安卓留多少 | 默认 16 GB；也可以选 0 GB 只装 macOS（去掉安卓的分区和启动入口，以后想用回安卓要用电脑刷小米的官方线刷包） | 说明以后要改只能重装 |
+| 给安卓留多少 | 512 GB 机型默认 128 GB，其他机型默认 16 GB；也可以选 0 GB 只装 macOS（去掉安卓的分区和启动入口，以后想用回安卓要用电脑刷小米的官方线刷包） | 说明以后要改只能重装 |
 | 电脑 | 能运行 `fastboot` 的 Windows、macOS 或 Linux | 帮用户装 Google 的 Platform-Tools |
 | 备份 | 用户明确说已经备份，同意清空平板 | 停止（只有更新不需要） |
 
@@ -33,7 +33,7 @@
 
 ## 3. 步骤
 
-1. 从本仓库的[最新 Release](https://github.com/fangjiejiee/xiaomi-pad-6pro-2-macos/releases/latest) 下载 `installer.img` 和 `installer.json`，核对 SHA-256 和 `installer.json` 里的一致。
+1. 从本仓库的[最新 Release](https://github.com/ClozyA/xiaomi-pad-6pro-2-macos/releases/latest) 下载 `installer.img` 和 `installer.json`，核对 SHA-256 和 `installer.json` 里的一致。
 2. 请用户让平板进 fastboot，然后只读核对：`fastboot devices` 有一台，`product: liuqin`，`unlocked: yes`。有一项不符就停。
 3. 征得同意后运行 `fastboot boot installer.img`。
 4. 请用户说平板上显示什么，按[安装说明](INSTALL.md#3-在平板上操作)的表格带用户点：给安卓留空间、语言和地区、macOS 管理员（默认账户，或者自己设置用户名和密码）、Wi‑Fi。出现“社区适配的版本”就把那一页的意思再说一遍，由用户自己决定；出现“没有适合这台平板的版本”就停下，不要找办法绕过去。到“最后确认”这一页停一下，再提醒一次会清空什么，由用户自己点。密码由用户在平板上自己输入，不要让用户发到聊天里。

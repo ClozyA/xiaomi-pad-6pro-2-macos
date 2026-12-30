@@ -1,37 +1,32 @@
-> **TM512 分支 · 小米平板 6 Pro 12 GB / 512 GB 天马屏**
-> 0.1.8-clozya 的[定位与天气动画排查记录](docs/WEATHER.md)包含修复范围和实机复测方法。
->
-> [帧间隔测量](docs/FRAME-TIMES.md)可在平板上分开检查系统提交与画面复制的间隔，用于对照启动和滚动卡顿。
->
-> [本地复测](docs/OPTIMIZATION.md#本地复测)包含音量与功放寄存器检查、XNU 补丁序列检查。扬声器振幅与温度保护尚未验证。
->
-> 开发与维护请看 [全局扫描与优化计划](docs/OPTIMIZATION.md)（含安装续传、IPSW 分段读取和 Metal 缓冲区纹理边界的主机测试）和 [功耗与调度修复记录](docs/POWER-SCHED-FIXES.md)。
->
-> 触摸和键盘输入可提前唤醒调频线程。随后启动的 Metal 应用可在初始化和首次提交时分别短暂延长 CPU、GPU 提频。[开关与对照方法](docs/OPTIMIZATION.md#应用启动)已列出，启动耗时和功耗待实机测量。
->
-> [触控休眠与 GPU 调度观测](docs/OPTIMIZATION.md#触控休眠与-gpu-调度观测)仅完成主机验证。发行镜像不启用 `touch-doze`，GPU 队列计数可从 `LiuqinStatus` 读取。
->
-> [CPU 亮屏空闲退避](docs/OPTIMIZATION.md#亮屏空闲退避)默认关闭。加 `cpufreq-idle-backoff=1` 可测试静置 3 秒和 10 秒后的 32 / 64 ms 等待，功耗和响应延迟待实机测量。
-
-> [刷新率测试](docs/OPTIMIZATION.md#软件刷新率测试)可按启动镜像选择 60、120 或 144 Hz，发行版保持 60 Hz。仅完成主机验证，天马和华星面板的物理扫描率均未知。
->
-> 请先阅读 [天马版构建与验证说明](docs/TM512.md)。本分支已合入上游 0.2.6 的多机型安装器。下文的实机数据来自上游或标明的旧版本，本次合并只在主机上验证。
->
-> [USB-C 扩展坞测试](docs/OPTIMIZATION.md#usb-dock)覆盖 USB 2.0 数据角色、PD 供电变化和重插恢复。可查看当前主控下的设备数。仅做过主机模拟，实际外设枚举待测。
-
 <div align="center">
 
-# 小米平板 6 pro运行原生macOS
+# 小米平板 6 Pro 运行原生 macOS（ClozyA 优化维护版）
 
-小米平板 6 Pro（`liuqin`，骁龙 8+ Gen 1）直接运行 macOS 27，支持触屏、弹出式屏幕键盘和键盘保护套。
+基于上游父项目 [fangjiejiee/xiaomi-pad-6pro-2-macos](https://github.com/fangjiejiee/xiaomi-pad-6pro-2-macos) 维护的独立优化仓库：在同步上游进展（当前已合入上游 `0.2.6` 多机型安装器）的基础上，持续开展功耗、调度、显卡/触控稳定性与天马屏（12 GB / 512 GB）适配优化，并会不定期合并父项目更新。
 
-不是虚拟机、远程桌面或模拟器：macOS 的内核直接运行在平板上。
+小米平板 6 Pro（`liuqin`，骁龙 8+ Gen 1）直接运行 macOS 27，支持触屏、弹出式屏幕键盘和键盘保护套。不是虚拟机、远程桌面或模拟器：macOS 的内核直接运行在平板上。
 
-![macOS](https://img.shields.io/badge/macOS-27.3_beta-lightgrey) ![设备](https://img.shields.io/badge/liuqin-12_GB_%2B_256_GB-orange) [![许可](https://img.shields.io/badge/license-BSD--2--Clause--Patent-blue)](LICENSE)
+![macOS](https://img.shields.io/badge/macOS-27.3_beta-lightgrey) ![设备](https://img.shields.io/badge/liuqin-12_GB_%2B_512_GB_TM-orange) [![父项目](https://img.shields.io/badge/upstream-fangjiejiee%2F0.2.6-brightgreen)](https://github.com/fangjiejiee/xiaomi-pad-6pro-2-macos) [![许可](https://img.shields.io/badge/license-BSD--2--Clause--Patent-blue)](LICENSE)
 
-[支持状态](#支持状态) · [支持的机型](#支持的机型) · [安装](#安装) · [关于 Mac & Android 双系统](#关于-mac--android-双系统) · [关于更新](#关于更新) · [赞助](#赞助) · [更新历史](#更新历史) · [鸣谢](#鸣谢)
+[本仓库优化说明](#本仓库优化说明) · [支持状态](#支持状态) · [支持的机型](#支持的机型) · [安装](#安装) · [关于 Mac & Android 双系统](#关于-mac--android-双系统) · [关于更新](#关于更新) · [更新历史](#更新历史) · [鸣谢](#鸣谢)
 
 </div>
+
+## 本仓库优化说明
+
+本仓库默认面向小米平板 6 Pro **12 GB / 512 GB 天马屏**构建，同时保留上游多机型安装器与上游定期合并能力：
+
+- **开发与优化记录**：见 [全局扫描与优化计划](docs/OPTIMIZATION.md)（含安装续传、IPSW 分段读取、Metal 缓冲区纹理边界与主机回归测试）和 [功耗与调度修复记录](docs/POWER-SCHED-FIXES.md)。
+- **天马屏与多机型构建**：请先阅读 [天马版构建与验证说明](docs/TM512.md)。本仓库已合入上游 `0.2.6` 多机型安装器；下文的实机状态表主要继承自上游或标明的旧版本，本次合并与新增优化以主机验证为主。
+- **性能与功耗实验项**：
+  - 触摸/键盘输入提前唤醒调频线程，Metal 应用初始化与首次提交短暂提频（[开关与对照方法](docs/OPTIMIZATION.md#应用启动)，耗时与功耗待实机测量）。
+  - CPU 亮屏空闲退避默认关闭，可通过 `cpufreq-idle-backoff=1` 开启 32 / 64 ms 渐进退避（[说明](docs/OPTIMIZATION.md#亮屏空闲退避)，待实机测量）。
+  - 触控休眠（`touch-doze`，发行镜像默认关闭）与 GPU 队列计数观测（可从 `LiuqinStatus` 读取）已完成主机验证（[说明](docs/OPTIMIZATION.md#触控休眠与-gpu-调度观测)）。
+  - 软件刷新率测试支持按启动镜像选择 60 / 120 / 144 Hz，发行版保持 60 Hz（[说明](docs/OPTIMIZATION.md#软件刷新率测试)，物理扫描率待实机确认）。
+- **外设与排查工具**：
+  - [USB-C 扩展坞测试](docs/OPTIMIZATION.md#usb-dock)：覆盖 USB 2.0 数据角色、PD 供电变化和重插恢复（当前仅主机模拟，实机外设枚举待测）。
+  - [本地复测](docs/OPTIMIZATION.md#本地复测)：包含音量与功放寄存器检查、XNU 补丁序列检查（扬声器振幅与温度保护尚未实机验证）。
+  - [帧间隔测量](docs/FRAME-TIMES.md)与 [定位与天气动画排查记录](docs/WEATHER.md)（0.1.8-clozya）。
 
 ## 支持状态
 
@@ -116,7 +111,7 @@
 把下面这段发给能在你的电脑上运行命令的 AI 编程助手（它要遵守的规则在 [docs/AGENT-INSTALL.md](docs/AGENT-INSTALL.md)）：
 
 ```text
-请先完整阅读 https://github.com/fangjiejiee/xiaomi-pad-6pro-2-macos/blob/main/docs/AGENT-INSTALL.md，逐项向我确认平板型号、内存和容量、屏幕面板、给安卓留多少空间，以及这次是安装、更新还是恢复安卓。确认后再帮我把 macOS 装到小米平板 6 Pro。每次启动平板之前都先问我。
+请先完整阅读 https://github.com/ClozyA/xiaomi-pad-6pro-2-macos/blob/main/docs/AGENT-INSTALL.md，逐项向我确认平板型号、内存和容量、屏幕面板、给安卓留多少空间，以及这次是安装、更新还是恢复安卓。确认后再帮我把 macOS 装到小米平板 6 Pro。每次启动平板之前都先问我。
 ```
 
 ### 准备
@@ -182,16 +177,9 @@ MiPadTools 从 ClozyA 的发布页检查版本，重启选项只保留 Fastboot�
 
 macOS 自己的“软件更新”装不上，请在系统设置里关掉自动更新。
 
-## 赞助
+## 上游与赞助
 
-适配和调试都在一台真机上一点点试出来。如果这个项目对你有帮助，欢迎赞助，完全自愿，感谢支持。
-
-<div align="center">
-<table>
-<tr><th>微信赞赏</th></tr>
-<tr><td align="center"><img src="docs/images/sponsor-wechat.jpg" height="300" alt="微信赞赏码"></td></tr>
-</table>
-</div>
+本仓库基于父项目 [fangjiejiee/xiaomi-pad-6pro-2-macos](https://github.com/fangjiejiee/xiaomi-pad-6pro-2-macos) 独立维护与优化，会不定期同步上游更新。核心的真机移植与适配工作来自父项目及下方鸣谢中的各位作者；如需赞助支持上游原作者，可前往父项目首页。
 
 ## 更新历史
 
@@ -226,6 +214,7 @@ macOS 自己的“软件更新”装不上，请在系统设置里关掉自动�
 
 | 项目 | 用在哪里 |
 | --- | --- |
+| [fangjiejiee/xiaomi-pad-6pro-2-macos](https://github.com/fangjiejiee/xiaomi-pad-6pro-2-macos) | 本仓库的上游父项目：小米平板 6 Pro 的 macOS 27 移植、多机型安装器、快充、双系统与 Apple 账户支持；本仓库基于其持续做优化并定期合并上游更新 |
 | [UniXNU/UniXNU](https://github.com/UniXNU/UniXNU) | 让 macOS 在这类平板上启动的公共核心：内核补丁、系统配置和构建系统 |
 | [UniXNU/UniXNU-sheng](https://github.com/UniXNU/UniXNU-sheng) | 小米平板 6S Pro 的移植，音频、电池、Wi-Fi 接口等许多部分以它为底 |
 | [Dimerry/UniXNU-liuqin](https://github.com/Dimerry/UniXNU-liuqin) | 小米平板 6 Pro 的移植，本仓库从它开始 |

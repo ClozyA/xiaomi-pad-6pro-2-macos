@@ -15,7 +15,7 @@ MiPadTools 在菜单栏显示 CPU、内存、网速和功耗，点开是详细�
 
 平板侧的读数由 `package/LiuqinStatus.cpp`（各簇和显卡频率、温度、过热时的限频、重启到 Fastboot）和 `package/ShengBattery.cpp`（`PowerTelemetryData`：输入、电芯、整机功率）发布。没有人看面板时它们不产生任何工作。
 
-TM512 的版本号仍保存在 `/Library/Application Support/xiaomi-pad-6pro-2-macos/VERSION`。MiPadTools 只检查 [ClozyA 仓库](https://github.com/ClozyA/xiaomi-pad-6pro-2-macos/releases)的发布版本，重启目标只保留 Fastboot。更新请使用[天马专用本地安装包](../docs/TM512.md)。
+版本号保存在 `/Library/Application Support/xiaomi-pad-6pro-2-macos/VERSION`。MiPadTools 检查 [ClozyA 仓库](https://github.com/ClozyA/xiaomi-pad-6pro-2-macos/releases)的发布版本，有新版本时支持一键重启进入平板安装器在线更新，也保留 Fastboot 重启入口。详情见[更新说明](../docs/INSTALL.md#更新)。
 
 在 Mac 上构建（取固定提交，打补丁，跑它自己的测试）：
 

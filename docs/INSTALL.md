@@ -164,9 +164,11 @@ fastboot boot installer.img
 
 ## 更新
 
-请使用本分支的新安装包，并核对同版本的 SHA-256。MiPadTools 只检查 ClozyA 的发布。安装器默认不连接上游更新服务，系统下载仍需网络。
+MiPadTools 和平板内置安装器均连接本仓库（`ClozyA/xiaomi-pad-6pro-2-macos`）的 Release 检查更新：
 
-**用电脑**：下载新的 `installer.img`，平板进 fastboot，运行 `fastboot boot installer.img`，点“更新 macOS”。
+**在平板上更新**：有新版本时，点菜单栏的 MiPadTools 提示，可直接重启进入更新页，连上 Wi‑Fi 后点“下载并更新”（也可在开机选择页点“安装与更新”→“检查更新”）。你的文件、软件和设置都会保留。
+
+**用电脑**：从本仓库下载新的 `installer.img` 并核对同版本的 SHA-256，平板进 fastboot，运行 `fastboot boot installer.img`，点“更新 macOS”。
 
 更新中途断了，用同一安装包点“继续安装”。如果启动镜像和数据卷不匹配，恢复会停止。更新后开不了机，用旧版的 `installer.img` 再“更新”一次就回到旧版。
 

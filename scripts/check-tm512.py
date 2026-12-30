@@ -29,11 +29,15 @@ class Done(Exception):
 
 class UI:
     def choose(self, title, text, items, **kw):
-        assert "online" not in {i["id"] for i in items}
         if title == "社区适配的版本":
             return "go"
+        ids = {item["id"] for item in items}
+        if i.pack is None:
+            assert "online" in ids
+        else:
+            assert "online" not in ids
         assert "天马屏" in kw["note"] and "512 GB" in kw["note"]
-        print("menu", [i["id"] for i in items])
+        print("menu", [item["id"] for item in items])
         raise Done
 
     def ask(self, kind, **kw):
@@ -61,17 +65,21 @@ def check(fn):
 
 
 test = TestCase()
-assert m["RELEASE"] == m["LATEST"] == ""
+assert m["RELEASE"] == "https://api.github.com/repos/ClozyA/xiaomi-pad-6pro-2-macos/releases/latest"
+assert m["LATEST"] == "https://github.com/ClozyA/xiaomi-pad-6pro-2-macos/releases/latest/download/"
+assert "fangjiejiee" not in m["RELEASE"] and "fangjiejiee" not in m["LATEST"]
 with patch.object(m["net"], "fetch") as fetch:
-    with test.assertRaises(m["Refused"]):
-        i.newer()
     for release, latest in (("", ""), ("http://localhost/api", ""), ("", "http://localhost/")):
         with patch.dict(i.open.__globals__, RELEASE=release, LATEST=latest), test.assertRaises(m["Refused"]):
             i.open("installer.json")
+        with patch.dict(i.newer.__globals__, RELEASE=release, LATEST=latest), test.assertRaises(m["Refused"]):
+            i.newer()
     fetch.assert_not_called()
 
 check(i.home)
-i.asked()
+with patch.object(i, "newer") as newer:
+    i.asked()
+    newer.assert_called_once()
 i.pack = NS(version="0.2.6", models=dict(memory=[12], touch=[0, 1]), choose=Mock(), system={"image_bytes": 17603493888})
 i.unfinished = lambda: None
 i.ready = lambda: None
@@ -94,7 +102,7 @@ for ram, last in ((12, 124212218), (8, 30491642)):
     assert [a for a in defaults if a.startswith("touch-fw=")] == ["touch-fw=1"]
     assert sorted(a for a in defaults if a.partition("=")[0] in {"vsync", "vsync-fixed", "dpu-scanout"}) == [
         "dpu-scanout=0", "vsync-fixed=1", "vsync=60"]
-print("PASS: TM512 refuses online updates and mismatched packs")
+print("PASS: TM512 targets ClozyA releases and refuses mismatched packs")
 
 # Run the upstream partition round trips without allocating a 512 GB file.
 import disk

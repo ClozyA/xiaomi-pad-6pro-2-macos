@@ -10,7 +10,7 @@
     github: "ClozyA/xiaomi-pad-6pro-2-macos",
     // The VERSION of the installed release (scripts/build-wifi-userspace.py). Without one the app does not look for newer ones.
     directory: "/Library/Application Support/xiaomi-pad-6pro-2-macos",
-    upgrade: "docs/TM512.md",
+    upgrade: "docs/INSTALL.md#更新",
     // A job of the image opens the app at login, and each image brings the app that belongs to it.
     manages_app: true,
   },
@@ -44,6 +44,10 @@
     cancel_value: "none",
     targets: [
       { id: "fastboot", label: "Fastboot", symbol: "wrench.and.screwdriver" },
+      // No button of its own: the window that shows what is new has one.
+      { id: "update", label: { en: "Update", "zh-Hans": "更新" }, button: false,
+        update: { en: "The tablet restarts into the installer, which looks for the new version. Join a Wi-Fi network there, then tap “下载并更新”. Your files, apps and settings stay.",
+                  "zh-Hans": "平板会重启，直接打开安装程序。在那里连上 Wi‑Fi，再点“下载并更新”。你的文件、软件和设置都保留。" } },
     ],
   },
 }

@@ -40,10 +40,10 @@ import start_image  # noqa: E402
 import system  # noqa: E402
 from disk import GIB, Refused, need  # noqa: E402
 
-# Only the host download tests supply release endpoints.
-RELEASE = ''
-LATEST = ''
-LOCAL_UPDATE_ONLY = '请用本分支的 installer.img 在本地更新。'
+# The newest release of this repository, by GitHub's interface and by its website.
+RELEASE = 'https://api.github.com/repos/ClozyA/xiaomi-pad-6pro-2-macos/releases/latest'
+LATEST = 'https://github.com/ClozyA/xiaomi-pad-6pro-2-macos/releases/latest/download/'
+LOCAL_UPDATE_ONLY = '未配置在线更新地址，请用本仓库的 installer.img 在本地更新。'
 LEAST_MACOS = 24          # GiB for the user's data
 WIPE = 16 << 20
 INITRD = Path('/sys/firmware/initrd')

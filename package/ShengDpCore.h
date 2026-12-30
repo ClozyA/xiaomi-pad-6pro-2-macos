@@ -682,8 +682,11 @@ static inline int sheng_dp_altmode_is_dp_active(const struct ShengDpAltmodeEvent
                                                 int *out_four_lane, int *out_reverse)
 {
     if (!ev) return 0;
+    // The Linux port for this tablet goes by the pin assignment and never looks at mux_ctrl, so a notification that names pins and a way
+    // the plug is in counts as well when mux_ctrl says nothing.
+    const int by_pins = ev->mux_ctrl == SHENG_DP_MUX_NO_CONN && ev->pin_assign != 0u && ev->orientation != SHENG_DP_ORI_NONE;
     const int active = (ev->svid == SHENG_DP_SVID) &&
-                       (ev->mux_ctrl == SHENG_DP_MUX_DP4LN || ev->mux_ctrl == SHENG_DP_MUX_USB3_DP);
+                       (ev->mux_ctrl == SHENG_DP_MUX_DP4LN || ev->mux_ctrl == SHENG_DP_MUX_USB3_DP || by_pins);
     if (out_four_lane) {
         if (ev->mux_ctrl == SHENG_DP_MUX_DP4LN) *out_four_lane = 1;
         else if (ev->mux_ctrl == SHENG_DP_MUX_USB3_DP) *out_four_lane = 0;

@@ -1,0 +1,106 @@
+name: Sync to CNB
+
+on:
+  push:
+    branches:
+      - main
+      - dev
+    tags:
+      - '*'
+  release:
+    types: [published, edited]
+  workflow_dispatch:
+    inputs:
+      sync_release:
+        description: 'Also sync a GitHub Release and its assets to CNB'
+        type: boolean
+        default: true
+      release_tag:
+        description: 'Release tag to sync (leave empty for latest GitHub release)'
+        type: string
+        default: ''
+
+permissions:
+  contents: read
+
+concurrency:
+  group: sync-cnb
+  cancel-in-progress: false
+
+env:
+  CNB_REPO: ClozyAA/xiaomi-pad-6pro-2-macos
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out full repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Push branches and tags to CNB
+        env:
+          CNB_TOKEN: ${{ secrets.CNB_TOKEN }}
+        run: |
+          set -euo pipefail
+          [ -n "$CNB_TOKEN" ] || { echo "error: CNB_TOKEN secret is not set" >&2; exit 1; }
+
+          git fetch origin +refs/heads/main:refs/heads/main +refs/heads/dev:refs/heads/dev --tags
+          git remote remove cnb 2>/dev/null || true
+          git remote add cnb "https://cnb:${CNB_TOKEN}@cnb.cool/${CNB_REPO}.git"
+
+          git push cnb refs/heads/main:refs/heads/main --force
+          git push cnb refs/heads/dev:refs/heads/dev --force
+          git push cnb --tags --force
+          echo "Code and tags synced to https://cnb.cool/${CNB_REPO}"
+
+      - name: Sync GitHub Release and assets to CNB
+        if: github.event_name == 'release' || (github.event_name == 'workflow_dispatch' && inputs.sync_release)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CNB_TOKEN: ${{ secrets.CNB_TOKEN }}
+          INPUT_TAG: ${{ inputs.release_tag }}
+        run: |
+          set -euo pipefail
+          if [ "${{ github.event_name }}" = "release" ]; then
+            TAG="${{ github.event.release.tag_name }}"
+          elif [ -n "$INPUT_TAG" ]; then
+            TAG="$INPUT_TAG"
+          else
+            TAG=$(gh release view --repo "${{ github.repository }}" --json tagName --jq .tagName)
+          fi
+          echo "Syncing GitHub release tag: $TAG"
+
+          WORK="$RUNNER_TEMP/cnb-release"
+          rm -rf "$WORK"
+          mkdir -p "$WORK/assets"
+
+          gh release view "$TAG" --repo "${{ github.repository }}" --json tagName,name,body,isPrerelease > "$WORK/meta.json"
+          TITLE=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["name"])' "$WORK/meta.json")
+          IS_PRE=$(python3 -c 'import json,sys; print("1" if json.load(open(sys.argv[1]))["isPrerelease"] else "0")' "$WORK/meta.json")
+          python3 -c 'import json,sys; open(sys.argv[2],"w",encoding="utf-8").write(json.load(open(sys.argv[1]))["body"] or "")' "$WORK/meta.json" "$WORK/body.md"
+
+          gh release download "$TAG" --repo "${{ github.repository }}" --dir "$WORK/assets"
+          ls -lh "$WORK/assets"
+
+          EXTRA_ARGS=()
+          if [ "$IS_PRE" = "1" ]; then
+            EXTRA_ARGS+=(--prerelease)
+          fi
+          python3 scripts/sync-cnb-release.py \
+            --repo "$CNB_REPO" \
+            --tag "$TAG" \
+            --name "$TITLE" \
+            --body-file "$WORK/body.md" \
+            --assets-dir "$WORK/assets" \
+            "${EXTRA_ARGS[@]}"
+
+          echo "=== Probe anonymous download URLs on CNB ==="
+          for probe in \
+            "https://cnb.cool/${CNB_REPO}/-/releases/download/${TAG}/installer.json" \
+            "https://cnb.cool/${CNB_REPO}/-/releases/latest/download/installer.json"; do
+            echo "--- $probe ---"
+            curl -sSIL -o /dev/null -w "http_code=%{http_code} effective_url=%{url_effective} size=%{size_download}\n" "$probe" || true
+          done

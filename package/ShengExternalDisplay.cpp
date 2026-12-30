@@ -70,6 +70,7 @@ uint32_t native_ufs_dpu_map(unsigned slot, const uint64_t *pages, unsigned count
 extern volatile uint32_t native_ufs_dpu_state __attribute__((weak_import));
 extern volatile uint32_t native_ufs_dpu_smmu[24] __attribute__((weak_import));
 bool native_adreno_fences(uint32_t *submitted, uint32_t *retired) __attribute__((weak_import));
+bool liuqin_gpu_surface_ready(const void *surface, uint32_t ms) __attribute__((weak_import));    // the GPU is done with it, or ms are over
 bool native_dpu_ubwc_ready(void) __attribute__((weak_import));
 void boot_log_step(const char *stage) __attribute__((weak_import));    // on the medium before the step begins
 boolean_t pmap_valid_page(ppnum_t page);   // whether the kernel manages it
@@ -281,6 +282,7 @@ class ShengExternalDisplay : public IOMobileFramebufferLegacy {
     IOMemoryMap *plainMap;                  // the two buffers of the untranslated way; scratchIova is the one written next
     uint32_t plainBytes;                    // of one of them
     bool frameLogged;
+    bool lateLogged;
 
     static constexpr unsigned kValidatedCap = 16;
     const OriginalLegacySwapRequest *volatile validated[kValidatedCap];
@@ -938,32 +940,41 @@ class ShengExternalDisplay : public IOMobileFramebufferLegacy {
         }
     }
 
-    bool gpuWrote(const OriginalLegacySwapRequest *request) {
+    // Whether the GPU has drawn the frame: macOS hands it over while the GPU may still be at work. native_adreno_fences answers for Apple's
+    // compiler's driver and knows nothing while drivers/LiuqinGpu (gpu-turnip=1) runs the GPU, which is asked for the surface itself. Neither
+    // answer is waited for longer than kGpuWaitNs: a frame half drawn is replaced by the next one, a frame never shown stops the screen.
+    static constexpr uint64_t kGpuWaitNs = 250000000ull;
+    bool gpuWrote(const OriginalLegacySwapRequest *request, const OSObject *surface) {
         if (fenceFor != request) {
             fenceFor = request;
             fenceTarget = 0;
             fenceSince = 0;
             fenceCaptured = false;
         }
-        if (!&native_adreno_fences) {
-            fenceFor = nullptr;
-            return true;
-        }
         uint32_t submitted = 0, retired = 0;
-        const bool known = native_adreno_fences(&submitted, &retired);
+        const bool linked = &native_adreno_fences != nullptr;
+        const bool known = linked && native_adreno_fences(&submitted, &retired);
         if (known && !fenceCaptured) {
             fenceTarget = submitted;
             fenceCaptured = true;
         }
-        if (known && static_cast<int32_t>(retired - fenceTarget) >= 0) {
-            fenceFor = nullptr;
-            return true;
+        bool done;
+        if (fenceCaptured) done = known && static_cast<int32_t>(retired - fenceTarget) >= 0;
+        else if (&liuqin_gpu_surface_ready) done = liuqin_gpu_surface_ready(surface, 0);
+        else done = !linked;
+        if (!done) {
+            if (!fenceSince) fenceSince = mach_absolute_time();
+            uint64_t ns = 0;
+            absolutetime_to_nanoseconds(mach_absolute_time() - fenceSince, &ns);
+            if (ns < kGpuWaitNs && fenceTimer) {
+                fenceTimer->setTimeoutUS(200);
+                return false;
+            }
+            if (!lateLogged) IOLog("sheng ext: a frame is shown before the GPU said it is done\n");
+            lateLogged = true;
         }
-        if (!fenceSince) fenceSince = mach_absolute_time();
-        uint64_t ns = 0;
-        absolutetime_to_nanoseconds(mach_absolute_time() - fenceSince, &ns);
-        if (fenceTimer) fenceTimer->setTimeoutUS(ns >= 250000000ull ? 8000 : 200);
-        return false;
+        fenceFor = nullptr;
+        return true;
     }
 
     static void fenceTimerFired(OSObject *owner, IOTimerEventSource *) {
@@ -1049,7 +1060,7 @@ class ShengExternalDisplay : public IOMobileFramebufferLegacy {
             return;
         }
 
-        if (!gpuWrote(request)) {
+        if (!gpuWrote(request, surface)) {
             transferred = true;
             return;
         }

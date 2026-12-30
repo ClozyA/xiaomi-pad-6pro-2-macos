@@ -597,6 +597,85 @@ int main() {
                     '-fsanitize=address,undefined', '-I', str(PACKAGE), '-I', str(t), str(t / 'plain_host.cpp'), '-o', str(t / 'plain')], check=True)
     print(subprocess.run([str(t / 'plain')], check=True, capture_output=True, text=True).stdout.strip())
 
+# A frame waits for the GPU driver that runs, for a quarter of a second at most: 0.4.6 waited for the other driver's fences for ever, and
+# macOS had a second screen that stayed black.
+with tempfile.TemporaryDirectory() as tmp:
+    t = Path(tmp)
+    (t / 'fence.inc').write_text(extract_brace_block(ext_src, 'bool gpuWrote('))
+    limit = re.search(r'^    static constexpr uint64_t kGpuWaitNs = .*$', ext_src, re.M)[0]
+    (t / 'fence_host.cpp').write_text(r"""#include <cassert>
+#include <cstdint>
+#include <cstdio>
+struct OSObject {};
+struct OriginalLegacySwapRequest {};
+struct Timer {unsigned arms = 0; void setTimeoutUS(unsigned) {++arms;}};
+static unsigned gLogs;
+static void IOLog(const char *) {++gLogs;}
+static uint64_t gNow = 1;
+static uint64_t mach_absolute_time() {return gNow;}
+static void absolutetime_to_nanoseconds(uint64_t t, uint64_t *ns) {*ns = t;}
+static bool gKnown, gReady; static uint32_t gSubmitted, gRetired; static unsigned gAsked; static const void *gSurface;
+#if FENCES
+static bool native_adreno_fences(uint32_t *s, uint32_t *r) {if (!gKnown) return false; *s = gSubmitted; *r = gRetired; return true;}
+#else
+static bool (*const native_adreno_fences_at)(uint32_t *, uint32_t *) = nullptr;
+#define native_adreno_fences (*native_adreno_fences_at)
+#endif
+#if SURFACES
+static bool liuqin_gpu_surface_ready(const void *surface, uint32_t ms) {assert(!ms); ++gAsked; gSurface = surface; return gReady;}
+#else
+static bool (*const liuqin_gpu_surface_ready_at)(const void *, uint32_t) = nullptr;
+#define liuqin_gpu_surface_ready (*liuqin_gpu_surface_ready_at)
+#endif
+struct Display {
+    const OriginalLegacySwapRequest *fenceFor = nullptr;
+    uint32_t fenceTarget = 0; uint64_t fenceSince = 0; bool fenceCaptured = false, lateLogged = false;
+    Timer timer; Timer *fenceTimer = &timer;
+LIMIT
+#include "fence.inc"
+};
+int main() {
+    OriginalLegacySwapRequest a, b; OSObject surface; Display d;
+#if !FENCES && !SURFACES
+    assert(d.gpuWrote(&a, &surface) && !d.timer.arms);                  // no GPU driver at all
+#endif
+#if SURFACES
+    // The driver that runs is LiuqinGpu: the other one knows nothing.
+    assert(!d.gpuWrote(&a, &surface) && gSurface == &surface && d.timer.arms == 1);
+    gNow += 200000; assert(!d.gpuWrote(&a, &surface) && d.timer.arms == 2);
+    gReady = true; assert(d.gpuWrote(&a, &surface) && !d.fenceFor && d.timer.arms == 2 && !gLogs);
+    gReady = false; assert(!d.gpuWrote(&b, &surface));                  // its own wait, not the rest of the one before
+#endif
+#if FENCES
+    // Apple's compiler's driver: the fences given out before the frame, and a busy lock after that is not an answer.
+    const unsigned asked = gAsked, arms = d.timer.arms;
+    gKnown = true; gSubmitted = 7; gRetired = 5; gReady = true;
+    assert(!d.gpuWrote(&a, &surface));
+    gSubmitted = 9; gKnown = false; assert(!d.gpuWrote(&a, &surface));
+    gKnown = true; gRetired = 7; assert(d.gpuWrote(&a, &surface) && gAsked == asked && d.timer.arms == arms + 2);
+    gSubmitted = 8; gRetired = 7;
+#endif
+#if FENCES || SURFACES
+    // Never done: shown all the same after the limit, and said once.
+    gReady = false;
+    for (unsigned n = 1; n <= 2; ++n) {
+        d.fenceFor = nullptr;
+        assert(!d.gpuWrote(&b, &surface));
+        gNow += Display::kGpuWaitNs - 1; assert(!d.gpuWrote(&b, &surface));
+        gNow += 1; assert(d.gpuWrote(&b, &surface) && !d.fenceFor && gLogs == 1);
+    }
+#endif
+    d.fenceTimer = nullptr; assert(d.gpuWrote(&a, &surface));           // nothing would ask again
+}
+""".replace('LIMIT', limit))
+    for fences, surfaces in ((0, 0), (1, 0), (0, 1), (1, 1)):
+        exe = t / f'fence{fences}{surfaces}'
+        subprocess.run(['c++', '-std=c++17', '-Wall', '-Wextra', '-Werror', '-Wno-address', '-Wno-unused', '-Wno-nonnull-compare', '-O1', '-g',
+                        '-fsanitize=address,undefined', f'-DFENCES={fences}', f'-DSURFACES={surfaces}', '-I', str(t), str(t / 'fence_host.cpp'),
+                        '-o', str(exe)], check=True)
+        subprocess.run([str(exe)], check=True)
+    print("PASS: a frame waits for the GPU driver that runs, and not for ever")
+
 # A second screen without memory for its frames is never shown to macOS.
 plug = extract_brace_block(ext_src, 'void handleHotplugOnGate(')
 assert plug.index('if (!plainBytes && !translated())') < plug.index('sheng_dp_dpu_start(') < plug.index('native_legacy_hotplug_notify(this, 1)')

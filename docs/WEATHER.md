@@ -34,6 +34,29 @@ RenderPass::describe 检查附件能力、颜色 aspect 和管线格式一致性
 - ArgumentBuffer、Draws、Dispatches、IndirectCommands 和 shader_abi.h 区分 64 位缓冲地址和堆槽。commands.cc 分写地址低高字，record.cc 绑定描述符堆，heap.cc 扩容后 queue.cc 在提交时更新基址。没有从现有记录定位到具体指令、描述符、间接包或已释放对象。两个 FAR 与 2^36 的差值本身不能证明回绕。未改地址掩码、页表映射或回收策略。
 - 固定 Mesa 410402205e4a54f6b596f30afbfa48903b2a574b 的 ir3_compiler.c 默认在 Gen 7 启用 has_alias_tex。ir3_alias.c 的两处检查均接受关闭该能力或 NOALIASTEX。板级启动参数转发仅在 m2v 插件。TurnipMetal 的 compiler/machine_code.cpp 与 backend/builtin_shaders.cc 分别调用 tu_compiler_init。补丁 0030 在共同的 IR3 初始化处只对 0x07030002 关闭该能力，不依赖进程环境。旧版 m2v 的马赛克经验不能证明这次故障由该指令引起。
 
+## 2026-12-30 实机复测：GPS / Wi-Fi 定位与 `locationd` 反汇编结论
+
+在小米平板 6 Pro（12 GB / 512 GB 天马屏，macOS 27.3 `26C5035r`，2026-12-30 04:33:21 UTC 构建，已包含 `vmm-hide` 中的 `locationd`）上通过 SSH 完成了只读实机抓包与 `/usr/libexec/locationd`（arm64e）反汇编验证：
+
+### 1. 硬件 GPS 说明
+- 本移植仓库未包含高通 GNSS / GPS 硬件驱动；原生 Mac 亦无 GPS 模块，macOS 定位完全依赖 `locationd` 扫描周边 Wi-Fi 热点（BSSID + RSSI）并向苹果定位服务器请求坐标。
+- 实机 MobileGestalt 查询确认：`wifi = true`、`location-services = true`、`gps = false`、`DeviceClass = Mac`、`ProductType = Mac17,11`、`HWModelStr = K114cAP`、`WifiAddressData = <en0 MAC>`。
+
+### 2. 反汇编证实：`IsVirtualDevice` 并非定位失败根因
+- 在 `/usr/libexec/locationd` 中，`MGCopyAnswer(@"IsVirtualDevice")`（`0x10014e854`）仅被 `_CLDaemonGetLocationServicesCapable`（`0x1000289e8`）调用一次；当返回 `true` 时走的是 `"guest devices are always considered location services capable"`，即虚拟机反而会被直接视为支持定位能力。
+- 因此，仅将 `locationd` 加入 `package/BootWatchdogPolicy.c` 的 `vmm-hide` 名单不足以恢复 Wi-Fi 定位。
+
+### 3. 实机定位链路完整证据（含重启后抓取）
+1. **权限与开关正常**：`/var/db/locationd/Library/Preferences/ByHost/com.apple.locationd.*.plist` 中 `LocationServicesEnabled = true`，`CLLocationManager.locationServicesEnabled()` 返回 `true`，Weather 授权为 `AuthorizedAlways`。
+2. **`CLWifiLocationProvider` 正常启用**：通过临时开启 `com.apple.locationd.Position` 调试日志确认，重启前快照显示 `WifiOff=0`、`NoReach=0`、`Unassociated=0`、`name,wifi,active,1`、`WifiLoc, desiredAccuracy, 100.0`。
+3. **Wi-Fi 硬件扫描与 `locationd` 主动扫描均正常**：
+   - 使用 `CoreWLAN`（`CWWiFiClient.interface().scanForNetworks(withSSID: nil)`）实测可立即扫到周边 5 个 Wi-Fi 热点。
+   - 重启后 `04:37:15.045 PST`（开机 174 s），`airportd` 收到 `locationd`（pid 149）发出的 live 扫描请求（`scanType=1`，`channelSubsetCount=13`，覆盖 2.4 GHz 1–13 信道），`04:37:15.519` 完成（耗时 `0.463 s`，`error=0`），**返回 `scanResultsCount=8`**。核对 `package/WifiScanResult.h`，扫描记录的时间戳、RSSI、信道与 BSSID 字段均正常。
+4. **卡点在苹果定位服务端交互后的退避**：
+   - 扫描完成拿到 8 个 AP 后，`mDNSResponder` 记录 `locationd` 在 `04:37:16.907` 与 `04:37:18.759` 两次解析苹果定位服务域名发起请求，但未能获得有效坐标，随后停止继续发起 Wi-Fi 扫描（此后每分钟仅向 `airportd` 查询 `GET POWER = 1` 与 `GET BSSID`）。
+   - 进入退避后，所有定位客户端（`Weather`、`WeatherWidget`、`routined`、`analyticsagent`、`Maps`）在调用 `startUpdatingLocation` 后 **4–9 ms 内即收到本机快速失败**（`locationManager:didFailWithError:` / `location unavailable`，`Maps` 最终报 `MKLocationErrorDomain Code=5`）。
+   - 该现象与上文 0.1.8-clozya 记录的苹果定位接口返回 **HTTP 400** 吻合：当前环境下（macOS 27.3 beta `26C5035r`、`Mac17,11`、无 SEP/BAA 硬件证明），驱动侧的 Wi-Fi 扫描链路已通，但服务端请求未能返回有效定位结果。当前「天气」需手动添加固定城市使用。
+
 ## 下一次获准的实机验证
 
 1. 同步更新内核和 TurnipMetal.bundle（包括编译器与内置着色器）。先验证构建产物，再按仓库规定单独授权临时启动并登记。运行 surface.drawing-an-extended-range，检查四种 XR 的清屏、加载、混合和表面回读。

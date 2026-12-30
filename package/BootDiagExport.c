@@ -774,6 +774,22 @@ static const char d_dp_status[] BDE_DC = "USB-C DisplayPort Alt-Mode status, DPC
 SYSCTL_PROC(_kern, OID_AUTO, unixnu_dp_status, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED,
             NULL, 0, unixnu_dp_status, "A", d_dp_status);
 
+extern size_t qcom_dwc3_format_diag(char *out, size_t capacity) __attribute__((weak_import));
+static int unixnu_usb_diag SYSCTL_HANDLER_ARGS {
+#pragma unused(oidp, arg1, arg2)
+  if (!&qcom_dwc3_format_diag) return ENOTSUP;
+  const size_t capacity = 4096u;
+  char *text = IOMallocData(capacity);
+  if (!text) return ENOMEM;
+  const size_t length = qcom_dwc3_format_diag(text, capacity);
+  const int error = SYSCTL_OUT(req, text, length);
+  IOFreeData(text, capacity);
+  return error;
+}
+static const char d_usb_diag[] BDE_DC = "The USB-C port's role, the cable, and what the host role enumerated";
+SYSCTL_PROC(_kern, OID_AUTO, unixnu_usb_diag, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED,
+            NULL, 0, unixnu_usb_diag, "A", d_usb_diag);
+
 static int unixnu_dp_ctrl SYSCTL_HANDLER_ARGS {
 #pragma unused(arg1, arg2)
   if (!&sheng_dp_control) return ENOTSUP;

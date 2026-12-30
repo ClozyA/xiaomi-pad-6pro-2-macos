@@ -208,7 +208,7 @@ python3 "$UNIXNU_DEVICE/scripts/build-userdata-macos.py" --page-size 16k
 ./unixnu bootimg -D "$UNIXNU_DEVICE" --uefi "$UNIXNU_UEFI"
 ```
 
-- 第一步之前要给 UniXNU 打上 `patches/` 里 `unixnu/`、`adrenometal/`、`gopframebuffer/`、`darwinboot/` 的补丁。`scripts/package.sh` 会自己打，已经打过的跳过；改了一个打过的补丁，要先把旧的撤掉。
+- 第一步之前要给 UniXNU 打上 `patches/` 里 `unixnu/`、`adrenometal/`、`gopframebuffer/`、`applekeystorestate/`、`armdtplatform/`、`darwinboot/` 的补丁。`scripts/package.sh` 会自己打，已经打过的跳过；改了一个打过的补丁，要先把旧的撤掉。
 - `prepare-macos-install.py` 给三个系统镜像算出完整的块哈希表，和 `scripts/policies/macos-27.3-26C5035r/` 里的签名策略核对；`build-userdata-macos.py` 把系统和哈希表做成一个镜像。平板读每一块时都按它校验，没有跳过校验的路径。
 - 没有选用的上游模块（指纹、面板电源等）由 `scripts/gen-liuqin-weak-defaults.py` 在构建时补上空的默认实现。
 - 数据卷模板、设备编号和所有构建产物都只留在本机，不提交。

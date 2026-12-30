@@ -846,6 +846,7 @@ xhci_methods = {int(k): v for k, v in xhci_abi['methods'].items()}
 xhci_names = ({int(k): v for k, v in xhci_abi['macros'].items()} if 'macros' in xhci_abi else
               {188: 'XHCI_DESIRED_POWER', 315: 'XHCI_READ64', 317: 'XHCI_WRITE64'})
 xhci_header = '// Generated from the reviewed AppleUSBXHCI fixture; opaque private storage only.\n#pragma once\n#include <IOKit/IOService.h>\n'
+xhci_header += 'class IOInterruptEventSource;\nclass IOFilterInterruptEventSource;\n'
 for slot, macro in xhci_names.items():
     xhci_header += f'#define {macro} {xhci_methods[slot]["name"]}\n'
 xhci_header += f'''class AppleUSBXHCI : public IOService {{
@@ -1189,6 +1190,7 @@ sources = [
     USB / 'QcomDwc3.cpp',
     USB / 'QcomEusb2Phy.h',
     USB / 'QcomUcsi.h',
+    USB / 'PortRole.h',
     usb_abi_path,
     xhci_abi_path,
     csot_fw,

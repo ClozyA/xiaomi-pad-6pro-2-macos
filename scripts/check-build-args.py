@@ -88,9 +88,9 @@ def main():
         raise SystemExit("board.toml: unexpected panel override or DPU probe")
     policy = (ROOT / "package/BootWatchdogPolicy.c").read_text(encoding="utf-8")
     hide, = re.findall(r' vmm-hide=([^" ]+)', policy)
-    if len(hide.encode("ascii")) > 255 or not {"Weather", "WeatherWidget", "locationd"} <= set(hide.split(",")):
+    if len(hide.encode("ascii")) > 255 or not {"Weather", "WeatherWidget", "locationd", "AppleIDSettings"} <= set(hide.split(",")):
         raise SystemExit("vmm-hide: missing Weather/location processes or exceeds the kernel's 255 bytes")
-    print(f"PASS: vmm-hide includes Weather, WeatherWidget and locationd ({len(hide)}/255 bytes)")
+    print(f"PASS: vmm-hide includes Weather, WeatherWidget, locationd and AppleIDSettings ({len(hide)}/255 bytes)")
 
     script = (ROOT / "scripts/build-mac.sh").read_text(encoding="utf-8")
     check_release("package()", body(script, "package"))

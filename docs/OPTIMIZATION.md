@@ -30,9 +30,9 @@
 **已修复，主机回归通过，未在真机验证。** [MiPadTools](../status/profile.json5) 只检查 ClozyA 仓库的发布，更新说明指向 [TM512 文档](TM512.md)，重启目标只保留 Fastboot。版本文件目录不变。
 
 - [安装器](../installer/tablet/setup.py) 默认拒绝在线更新，写入前核对本地包的机型、容量和触控固件参数。[打包脚本](../scripts/make-installer-pack.py) 从配置的 `[board]` 读取机型描述。
-- [0.1.7 重打包脚本](../scripts/tm512.py) 将 `disk.py`、`setup.py` 和 `system.py` 统一为 LF 换行后一起替换，再从生成的镜像中逐一比对内容并检查语法，避免新版安装器调用旧版恢复模块。
-- [状态栏检查](../scripts/check-status.py)和 [TM512 测试](../scripts/check-tm512.py)覆盖配置、首页入口、默认拒绝联网、错误包及非 TM512 分区。[恢复测试](../scripts/check-installer-recovery.py)核对本地更新中断续传后用户数据保持不变。
-- [VM 脚本](../scripts/check-installer-vm.py)用本地更新场景替代原在线场景。本机无 QEMU，仅检查了脚本语法和场景逻辑。
+- [统一安装器](../scripts/build-installer.py) 支持复用兼容的 Linux 环境，更新全部平板模块和两份面板固件。最终镜像检查同时核对安装脚本、APFS 模块、两份触控固件和版本元数据。
+- [状态栏检查](../scripts/check-status.py)和 [TM512 测试](../scripts/check-tm512.py)覆盖配置、首页入口、默认拒绝联网、错误包及三种容量的分区往返。[恢复测试](../scripts/check-installer-recovery.py)核对本地更新中断续传后用户数据保持不变。
+- [VM 脚本](../scripts/check-installer-vm.py)默认测试本地更新，另可选模拟服务器的在线场景。本机无 QEMU，仅检查了脚本语法和场景逻辑。
 
 ---
 
@@ -152,7 +152,7 @@ TurnipMetal 此前在第一次使用任意一种内置转换时，一次性创�
 4. **显示送显与 GPU 调度管线**：
    - **送显**已实现[输入唤醒与送显](#输入唤醒与送显)中的查找缓存和旋转命令复用。每帧仍按序列号导入，未跨帧保留源图像。
    - **中长期**：推进硬件鼠标指针、DPU 硬件扫描输出（当前 `dpu-scanout=0`）、物理高刷或静止降刷（当前仅支持软件定时），以及将 [GpuScheduler.cpp](../drivers/LiuqinGpu/core/GpuScheduler.cpp) 拆分为桌面合成器 + 应用双硬件队列，缓解重 GPU 负载下掉帧并实现单进程挂死隔离。
-5. **后续维护（P2 / P3）**：集中维护机型、面板、GPT 边界与默认空间配置并保留写盘前独立校验；文档明确区分 [0.1.7 重打包](TM512.md) 与 [0.1.8 系列源码构建](../.github/workflows/build-tm512-installer.yml)；按模块拆分过长驱动函数并统一 LF 换行符、测试入口与编译器配置（重构前保持行为测试覆盖）。
+5. **后续维护（P2 / P3）**：集中维护机型、面板、GPT 边界与默认空间配置并保留写盘前独立校验；保持[多机型构建说明](TM512.md)与[源码构建流程](../.github/workflows/build-tm512-installer.yml)一致；按模块拆分过长驱动函数并统一 LF 换行符、测试入口与编译器配置（重构前保持行为测试覆盖）。
 
 ---
 

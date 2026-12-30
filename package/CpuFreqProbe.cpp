@@ -87,6 +87,7 @@ extern volatile uint32_t native_keyboard_input_count __attribute__((weak_import)
 extern volatile uint32_t native_heat_limit_pm[4] __attribute__((weak_import));   // ThermalProbe.cpp
 uint64_t sheng_cpu_idle_mach(int cpu);
 void sheng_wifi_awdl_panel_power(int on) __attribute__((weak_import));   // WifiAwdl.cpp
+void liuqin_memory_speed(uint32_t busyPm, int touched, int screenOff, uint64_t ns);   // MemorySpeed.cpp
 }
 static_assert(sizeof(native_cpufreq_rec) == 32, "cpufreq record");
 enum {kCpuFreqRing = 32768};   // BootDiagExport.c CpuFreqRing
@@ -399,11 +400,13 @@ void governorThread(void *, wait_result_t) {
         gInputWake.acknowledge();
         const bool activity = idlePolicy.enabled && gInputWake.takeActivity();
         uint64_t busy[3] = {};   // per mille of the busiest CPU
+        uint32_t busyAll = 0;    // of all of them together
         for (unsigned c = 0; c < kCpus; ++c) {
             const uint64_t idle = sheng_cpu_idle_mach((int)c), di = idle - lastIdle[c];
             lastIdle[c] = idle;
             const uint64_t b = di >= dt ? 0 : (dt - di) * 1000 / dt;
             const int d = kCpuDomain[c];
+            busyAll += (uint32_t)b;
             if (b > busy[d]) busy[d] = b;
         }
         uint64_t ns = 0;
@@ -434,6 +437,8 @@ void governorThread(void *, wait_result_t) {
         const bool framing = !screenOff && !sleeping && (t < frameEnd);
         if (framing) native_cpufreq_frame[1] = native_cpufreq_frame[1] + 1;
         const bool boost = !screenOff && !sleeping && (t < boostEnd);
+        // Serialize DDR with sleep quiesce and the CPU/L3 decisions for this sample.
+        liuqin_memory_speed(busyAll, boost, screenOff || sleeping, ns);
         rec.flags = (boost ? 1 : 0) | (framing ? 2 : 0);
         auto &cur = gCur;
         for (unsigned d = 0; d <= 3; ++d) {
@@ -556,6 +561,7 @@ void governorThread(void *, wait_result_t) {
 extern "C" void sheng_cpufreq_sleep_quiesce(void) {
     if (!gLock) return;
     IOLockLock(gLock);
+    liuqin_memory_speed(0, false, true, 0);
     for (unsigned d = 0; d < 3; ++d) {
         if (gDomain[d].va && (rd32(gDomain[d].va, kRegEnable) & 1) && gLevels[d].count) {
             setLevel(d, 0);

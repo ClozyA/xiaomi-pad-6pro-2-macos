@@ -3,6 +3,7 @@
 order PongRecovery.c switches the radio off and on, on stand-ins for ath11k and the MHI host."""
 import os
 import subprocess
+from host_flags import ASAN
 import tempfile
 from pathlib import Path
 
@@ -223,7 +224,7 @@ def main():
             (work / name).write_text('#include "standin.h"\n')
         (work / 'main.c').write_text(MAIN)
         subprocess.run([os.environ.get('CC', 'cc'), '-std=gnu11', '-Wall', '-Wextra', '-Werror', '-Wno-sign-compare', '-Wno-unused-parameter',
-                        '-g', '-fsanitize=address,undefined', '-fno-sanitize-recover=all', '-I', str(work), '-I', str(RECOVERY),
+                        '-g', *ASAN, '-fno-sanitize-recover=all', '-I', str(work), '-I', str(RECOVERY),
                         str(work / 'main.c'), '-o', str(work / 'check')], check=True)
         subprocess.run([str(work / 'check')], check=True)
 

@@ -90,8 +90,8 @@ def check_storage(code):
     with patch.dict(sys.modules, {"fcntl": ModuleType("fcntl")}):
         exec(code, scope)
     first, last = 2758144, 124212218
-    for start, end in ((first, last), (first + 1, last), (first, 61734906)):
-        user = SimpleNamespace(name="userdata", first=start, last=end)
+    for start, end in ((first, last), (first + 1, last), (first, last - 1)):
+        user = SimpleNamespace(name="userdata", first=start, last=end, index=34, kind=None, guid=None, flags=0)
         parts = [SimpleNamespace(name=name) for name in scope["BEFORE"]] + [user]
         table = SimpleNamespace(parts=parts, last_usable=end, part={"userdata": user}.get)
         scope["Table"] = lambda path: table
@@ -134,6 +134,10 @@ def verify(raw, meta, version):
         require(version == actual, "pack.json version mismatch with --version")
     board = info["board"]
     require(isinstance(board, str) and "liuqin" in board and "12GB/512GB" in board, "invalid pack.json board")
+    require(info.get("memory") == 12, "invalid base memory")
+    models = dict(memory=[12, *map(int, info.get("variants", {}))], touch=[0, 1])
+    if meta is not None:
+        require(meta.get("models") == models, "installer.json models mismatch")
     check_args(info["kernel_args"])
     environment = info["environment"]
     require(environment["initrd"] == len(compressed), "environment.initrd size mismatch")
@@ -141,15 +145,24 @@ def verify(raw, meta, version):
     hashes = info["files"]
     require(isinstance(hashes, dict), "invalid pack.json files")
     # Match the tablet's Pack.ready() before checking every declared digest.
-    for name in ("installer.dtb", "start.bin", "linux.gz", "front.bin", "tail.dtb",
-                 "page.bin", "payload.zst", "manifest.bin"):
+    build = ("front.bin", "tail.dtb", "page.bin", "payload.zst")
+    required = ["installer.dtb", "start.bin", "linux.gz", "manifest.bin", "touch-0.bin", "touch-1.bin", *build]
+    for memory in info.get("variants", {}):
+        require(memory == "8", "unexpected memory variant")
+        variant = info["variants"][memory]
+        require("liuqin" in variant["board"] and "8GB/128GB" in variant["board"], "invalid variant board")
+        check_args(variant["kernel_args"])
+        required.extend(f"memory-{memory}/{name}" for name in build)
+    for name in required:
         require(name in hashes, f"pack.json files missing {name}")
     for name, digest in hashes.items():
         path = "pack/" + name
         require(path in files, f"missing {path}")
         require(sha(files[path]) == digest, f"{path} sha256 mismatch")
     for label, data in (("boot DTB", tree), ("pack/installer.dtb", files["pack/installer.dtb"])):
-        require(PANEL in data and b"m81_fw_csot.bin" not in data, f"{label}: expected Tianma firmware path only")
+        # The live init script replaces the CSOT file on Tianma. The installed DTB is patched per panel.
+        require(data.count(PANEL.replace(b"_tm.", b"_csot.") + b"\0") == 1 and PANEL not in data,
+                f"{label}: expected selectable CSOT firmware path")
     firmware = ROOT / "firmware/novatek"
     tm = (firmware / "novatek_nt36532_m81_fw_tm.bin").read_bytes()
     csot = (firmware / "novatek_nt36532_m81_fw_csot.bin").read_bytes()
@@ -158,8 +171,12 @@ def verify(raw, meta, version):
     sources = archive(env, "initrd_env")
     touch = "usr/lib/firmware/" + PANEL.decode()
     require(sources.get(touch) == tm, f"initrd_env: {touch} missing or differs from repository")
-    require(csot not in env, "initrd_env: unexpected CSOT firmware")
-    for name in ("setup.py", "system.py", "disk.py"):
+    require(sources.get(touch.replace("_tm.", "_csot.")) == csot, "initrd_env: CSOT firmware missing or differs")
+    require(files["pack/touch-0.bin"] == csot and files["pack/touch-1.bin"] == tm, "incorrect panel firmware")
+    for name in ("installer/apfs.ko", "scripts/start_image.py"):
+        require(sources.get("opt/installer/" + name) == (ROOT / name).read_bytes(), f"{name}: missing or differs")
+    require(sources.get("init") == (ROOT / "installer/init").read_bytes(), "init script mismatch")
+    for name in sorted(p.name for p in (ROOT / "installer/tablet").glob("*.py")):
         path = "opt/installer/installer/tablet/" + name
         expected = (ROOT / "installer/tablet" / name).read_bytes().replace(b"\r\n", b"\n")
         require(sources.get(path) == expected, f"{path}: missing or differs from repository")

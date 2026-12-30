@@ -11,6 +11,12 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 TESTS = Path(__file__).resolve().parents[1] / 'userland/metal/tests'
+driver = TESTS.parent / 'driver'
+for file, symbol in [('Pipeline.mm', 'MTLForwardProgressUsage'), ('TransferCommon.inc', 'MTLTensorPlaneType')]:
+    source = (driver / file).read_text()
+    typed = source.split('#if __MAC_OS_X_VERSION_MAX_ALLOWED >= 270300', 1)[1].split('#else', 1)[0]
+    assert symbol in typed and symbol not in source.replace(typed, '')
+assert (driver / 'Texture.mm').read_text().count('- (float)minLOD {') == 1
 PROGRAMS = {
     'range checks': ['range_check.cpp'],
     'heap placement': ['heap_placement.cpp'],

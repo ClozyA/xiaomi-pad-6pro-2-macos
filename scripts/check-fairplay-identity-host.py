@@ -2,6 +2,7 @@
 """Host ASan/UBSan verification for FairPlayIdentity.h and the gates of FairPlayIdentity.cpp (FairPlay-only identity)."""
 import hashlib
 import subprocess
+from host_flags import ASAN
 import tempfile
 from pathlib import Path
 
@@ -148,7 +149,7 @@ def main() -> None:
         tmp = Path(tmp_s)
         src, binary = tmp / 'fp_identity_test.c', tmp / 'fp_identity_test'
         src.write_text(TEST)
-        subprocess.run(['cc', '-std=c11', '-Wall', '-Wextra', '-Werror', '-fsanitize=address,undefined',
+        subprocess.run(['cc', '-std=c11', '-Wall', '-Wextra', '-Werror', *ASAN,
                         '-fno-sanitize-recover=all', f'-I{PACKAGE}', str(src), '-o', str(binary)], check=True)
         out = subprocess.run([str(binary)], check=True, capture_output=True, text=True).stdout.split()
     digest = bytes((i * 37 + 11) & 0xff for i in range(32))
@@ -166,7 +167,7 @@ def main() -> None:
     sample = hashlib.sha256(b'UniXNU FairPlay serial-number' + (0x1122334455667788).to_bytes(8, 'little')).digest()
     require(len(sample) == 32, 'SHA-256 length')
     print('PASS: FairPlayIdentity.h key and caller gates (root serial/mlb, FairPlayIOKit-only device-id/product-id, bounded '
-          'bundle names), serial/mlb/device id from the digest under ASan and UBSan; FairPlayIdentity.cpp gate order; '
+          'bundle names), serial/mlb/device id from the digest; FairPlayIdentity.cpp gate order; '
           'built on macOS by build-liuqin-gop-display-27.py')
 
 

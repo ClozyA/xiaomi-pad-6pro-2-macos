@@ -12,27 +12,29 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS = ROOT / "scripts"
 
-# Each name belongs to exactly one group. Linux-only harnesses hard-code
-# sanitizer flags or Clang, which the Windows MinGW toolchain cannot supply.
+# Each name belongs to exactly one group. MinGW runs the same models without sanitizers.
 PORTABLE = {
     "Python": ("bootlog-period", "build-args", "input-boost", "installer-recovery", "installer-verify", "low-memory", "pack-range", "tm512", "xnu-series"),
     "CC": ("gpu-hfi", "gpu-levels", "sched-topology", "status", "touch-charger", "usb-log", "wifi-scan"),
     "CXX": ("backlight-curve", "cpufreq-idle", "gpu-feedback", "gpu-sched-stats", "gpu-watchdog", "metal-driver", "refresh", "screen-off-policy", "telemetry-sync", "touch-doze", "usb-dock", "wifi-sleep"),
     "CC + CXX": ("audio-safety", "heat-limit", "l3-sleep-power", "power-mode"),
+    "C / C++ host models": (
+        "charge-auth", "cpu-log", "login-first", "login-log", "memory-speed",
+        "wifi-address", "wifi-published-address", "wifi-reorder",
+    ),
+    "C / C++ simulations": (
+        "audio-volume", "battery-reserve", "crash-report-log", "sleep", "wifi-recovery",
+        "fairplay-identity-host", "start-menu", "start-touch", "boot-screen", "keyboard",
+    ),
 }
-LINUX = {
-    "CC + sanitizers": ("audio-volume", "battery-reserve", "crash-report-log", "sleep", "wifi-recovery"),
-    "cc + sanitizers": ("fairplay-identity-host", "start-menu", "start-touch"),
-    "cc + c++ + sanitizers": ("boot-screen", "frame-times"),
-    "clang + clang++": ("keyboard",),
-}
+LINUX = {"POSIX shell and sanitizers": ("frame-times",)}
 EXTERNAL = {
     "audio-storage": "macOS xcrun, CoreFoundation, IOKit and CoreAudio",
-    "gpu-core": "UniXNU GPU core (--unixnu), C and C++23",
+    "gpu-core": "POSIX mmap, UniXNU GPU core (--unixnu), C and C++23",
     "installer": "UniXNU RamBlock, clang++, libssl-dev, mtools and dosfstools",
     "installer-vm": "AArch64 QEMU, UniXNU, installer image, UI and font",
     "liuqin": "prepared uefi-sheng overlay, generated DTB and fdtget",
-    "securetoken": "UniXNU AppleKeyStoreState sources, clang++ and libssl-dev",
+    "securetoken": "UniXNU AppleKeyStoreState sources, C++20 and OpenSSL",
     "start-stage": "qemu-system-aarch64, clang, ld.lld, llvm-objcopy and dtc",
     "wifi-awdl-host": "Ath12kWifi/include/nw_abi.h via WifiAwdlCore.h",
     "wifi-control": "Ath12kWifi sources and shim, patch and clang",
@@ -61,6 +63,7 @@ def environment(folder):
             env["PATH"] = str(Path(compiler).parent) + os.pathsep + env["PATH"]
         else:
             # Some tests pass only the compiler executable, ignoring CFLAGS.
+            env["HOST_" + key] = compiler
             wrapper = folder / key
             wrapper.write_text(f'#!/bin/sh\nexec {shlex.quote(compiler)} -fsanitize=address,undefined "$@"\n')
             wrapper.chmod(0o755)
@@ -101,7 +104,12 @@ def main():
                 print(f"{'LIST' if args.list else 'RUN'} {script} [{group}]", flush=True)
                 if args.list:
                     continue
-                result = subprocess.run([sys.executable, "-B", SCRIPTS / script], cwd=ROOT, env=env)
+                # ctypes loads the charger model into Python. Its own UBSan flags
+                # work without injecting an ASan runtime into the interpreter.
+                child = env
+                if name == "charge-auth" and "HOST_CC" in env:
+                    child = dict(env, CC=env["HOST_CC"])
+                result = subprocess.run([sys.executable, "-B", SCRIPTS / script], cwd=ROOT, env=child)
                 if result.returncode:
                     failed.append(script)
                     print(f"FAIL {script} (exit {result.returncode})")

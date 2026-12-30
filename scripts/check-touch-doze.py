@@ -54,7 +54,9 @@ void IOLog(const char *,...) {}
 void IOSleep(unsigned ms) {now+=ms;}
 void publish(int,const nvt_contact *) {}
 struct Map {unsigned event_buf;};
-struct Chip {Map *map;};
+struct Chip {Map *map; unsigned dl_attempt=0, dl_stage=0, dl_polls=0, dl_wait_value=0, dl_reset_state[5]={};};
+unsigned identifies;
+int nvt_identify(Chip *) {assert(!gSpiWait.armed);++identifies;return 0;}
 int nvt_read(Chip *,unsigned,uint8_t *p,size_t len) {memset(p,mode==BadPacket?0x77:0,len);return 0;}
 int nvt_set_doze_delay(Chip *,int value) {assert(value==120);return 0;}
 int nvt_set_custom_cmd(Chip *,int cmd,int value) {
@@ -71,7 +73,8 @@ int nvt_set_charger_mode(Chip *,int on) {
 int nvt_download_firmware(Chip *,int *) {
     assert(!gSpiWait.armed && !gDozeEnabled);
     calls.push_back(-1); ++downloads;
-    return mode==BadReload;
+    assert(identifies==downloads);
+    return mode==BadReload && downloads<=66;
 }
 enum {THREAD_UNINT,THREAD_AWAKENED,THREAD_CONTINUE_NULL};
 int current_thread() {return 0;}
@@ -80,6 +83,11 @@ void assert_wait_deadline(event_t,int,uint64_t t) {deadline=t;}
 void assert_wait(event_t,int) {deadline=0;}
 void thread_block(int) {
     if(!deadline) {assert(!gDozeEnabled);throw 1;}
+    if(mode==BadReload && downloads) {
+        assert(deadline==now+(downloads==33?1000:2000));
+        now=deadline;
+        return;
+    }
     assert(++step<=4);
     if(step==1) {assert(deadline==3000);now=deadline;return;}
     if(step==2) {
@@ -104,7 +112,7 @@ void run() {
 }
 int main() {
     for(auto scenario : {Off,ExplicitOff,DefaultInfo,Panel,Resume,Gap,Timeout,BadInfo,BadCharger,BadEntry,BadReload}) {
-        mode=scenario; step=downloads=now=0; calls.clear(); gDozeEnabled=false;
+        mode=scenario; step=downloads=identifies=now=0; calls.clear(); gDozeEnabled=false;
         gTouchChargerWanted=mode==Panel?0:1;
         try {run();assert(false);} catch(int stop) {
             if(mode<=DefaultInfo) {assert(stop==1 && calls==std::vector<int>{0x53});continue;}
@@ -113,7 +121,7 @@ int main() {
                 assert(stop==2 && calls==std::vector<int>({charger,0x102,0x100,0x1900,charger}));
             } else {
                 assert(stop==1 && !gDozeEnabled && gSpiWait.armed);
-                if(mode==BadReload)assert(downloads==3 && calls.back()==-1);
+                if(mode==BadReload)assert(downloads==67 && calls.back()==0x53);
                 else assert(downloads==1 && calls.back()==0x53 && calls[calls.size()-2]==-1);
             }
         }

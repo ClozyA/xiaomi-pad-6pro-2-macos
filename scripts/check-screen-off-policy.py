@@ -198,6 +198,11 @@ void publishBrightness(int32_t level) {
 void light() { publishBrightness(42); }
 void dark() { publishBrightness(0); }
 uint64_t mach_absolute_time() { return elapsed; }
+bool ddrOff;
+void liuqin_memory_speed(uint32_t, bool boost, bool off, uint64_t) {
+    assert(!off || !boost);
+    ddrOff = off;
+}
 void cycle(void (*action)(), bool before = false) {
     static bool wasOff;
     static uint32_t seen, touches, submits, recent = 1;
@@ -209,7 +214,10 @@ void cycle(void (*action)(), bool before = false) {
         // WAIT
         (void)activity;
         const bool sleeping = false;
+        const uint32_t busyAll = 8000;
+        const uint64_t ns = 16000000;
         // FEEDBACK
+        assert(ddrOff == screenOff);
         Levels l = {12, {}};
         for (unsigned i = 0; i < l.count; ++i) l.khz[i] = (i + 1) * 100000;
         for (unsigned d = 0; d < 3; ++d) tick(l, d, screenOff, 1000, 11, framing, boost);

@@ -6,6 +6,7 @@ import os
 import re
 import shutil
 import subprocess
+from host_flags import ASAN
 import sys
 import tempfile
 from pathlib import Path
@@ -1272,9 +1273,9 @@ def main():
         cmd = [
             compiler, "-std=c++17", "-O1", "-g",
             "-Wall", "-Wextra", "-Werror",
-            "-fsanitize=address,undefined", "-fno-omit-frame-pointer",
+            *ASAN, "-fno-omit-frame-pointer",
             "-I", str(ROOT / "package"),
-            "-I", str(ROOT / ".cache/liuqin-wifi/Ath12kWifi/include"),
+            "-I", str(Path(os.environ.get("ATH12K_WIFI", ROOT / ".cache/liuqin-wifi/Ath12kWifi")) / "include"),
             str(src), str(ROOT / "package/WifiAwdl.cpp"), "-o", str(exe),
         ]
         r = subprocess.run(cmd, capture_output=True, text=True)

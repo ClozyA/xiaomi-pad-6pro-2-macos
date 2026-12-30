@@ -2,6 +2,7 @@
 """Host checks of hal/ShengAudioVolume.h: the output volume over macOS's volume steps."""
 import os
 import subprocess
+from host_flags import ASAN
 import tempfile
 from pathlib import Path
 
@@ -43,6 +44,6 @@ int main(void) {
 with tempfile.TemporaryDirectory() as folder:
     source = Path(folder) / 'main.c'
     source.write_text(MAIN)
-    subprocess.run([os.environ.get('CC') or 'cc', '-std=c11', '-Wall', '-Wextra', '-Werror', '-fsanitize=address,undefined', '-I',
+    subprocess.run([os.environ.get('CC') or 'cc', '-std=c11', '-Wall', '-Wextra', '-Werror', *ASAN, '-I',
                     str(ROOT / 'hal'), str(source), '-o', folder + '/t', '-lm'], check=True)
     subprocess.run([folder + '/t'], check=True)

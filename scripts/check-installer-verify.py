@@ -12,6 +12,8 @@ import tempfile
 import tomllib
 from pathlib import Path
 
+import start_image
+
 ROOT = Path(__file__).resolve().parents[1]
 VERSION = "1.2.3-test"
 TOUCH = "usr/lib/firmware/novatek/liuqin/novatek_nt36532_m81_fw_tm.bin"
@@ -50,23 +52,26 @@ def dtb(panel):
                        len(strings), len(nodes)) + bytes(16) + nodes + strings
 
 
-def pack_files(panel="tm", stage=TM):
-    return {"installer.dtb": dtb(panel), "start.bin": b"menu" + stage, "linux.gz": gzip.compress(b"linux"),
+def pack_files(panel="csot", stage=TM):
+    return {"touch-0.bin": CSOT, "touch-1.bin": TM, "installer.dtb": dtb(panel), "start.bin": b"menu" + stage, "linux.gz": gzip.compress(b"linux"),
             "front.bin": b"front", "tail.dtb": dtb("tm"), "page.bin": bytes(4096),
             "payload.zst": b"payload", "manifest.bin": b"manifest"}
 
 
-def image(*, boot=4, tree="tm", panel="tm", stage=TM, firmware=None, args=ARGS,
+def image(*, boot=4, tree="csot", panel="csot", stage=TM, firmware=None, args=ARGS,
           disk=None, corrupt=None, environment=None, omit=None, missing=None, board=None):
-    env = {TOUCH: TM} if firmware is None else dict(firmware)
-    for name in ("disk.py", "setup.py", "system.py"):
+    env = {TOUCH: TM, TOUCH.replace("_tm.", "_csot."): CSOT} if firmware is None else dict(firmware)
+    env["init"] = (ROOT / "installer/init").read_bytes()
+    for name in ("installer/apfs.ko", "scripts/start_image.py"):
+        env["opt/installer/" + name] = (ROOT / name).read_bytes()
+    for name in sorted(p.name for p in (ROOT / "installer/tablet").glob("*.py")):
         source = (ROOT / "installer/tablet" / name).read_bytes().replace(b"\r\n", b"\n")
         if name == "disk.py" and disk:
             source = source.replace(b"124212218", disk)
         env["opt/installer/installer/tablet/" + name] = source
     first = packed(env)
     files = pack_files(panel, stage)
-    info = dict(version=VERSION, board=board or BOARD["board"]["description"], kernel_args=args,
+    info = dict(version=VERSION, memory=12, board=board or BOARD["board"]["description"], kernel_args=args,
                 environment=dict(initrd=len(first), initrd_sha256=sha(first)),
                 files={name: sha(data) for name, data in files.items()})
     if environment:
@@ -79,7 +84,7 @@ def image(*, boot=4, tree="tm", panel="tm", stage=TM, firmware=None, args=ARGS,
         files[corrupt] += b"!"
     files["pack.json"] = json.dumps(info).encode()
     both = first + packed({"pack/" + name: data for name, data in files.items()})
-    kernel, tail = b"kernel", dtb(tree)
+    kernel, tail = gzip.compress(b"kernel"), dtb(tree)
     head = bytearray(4096)
     struct.pack_into("<8sI", head, 0, b"ANDROID!", len(kernel))
     struct.pack_into("<I", head, 40, boot)
@@ -100,7 +105,7 @@ def main():
         def check(error=None, *, metadata=None, version=VERSION, **changes):
             raw = image(**changes)
             img.write_bytes(raw)
-            meta = dict(size=len(raw), sha256=sha(raw), version=VERSION)
+            meta = dict(models=dict(memory=[12], touch=[0, 1]), size=len(raw), sha256=sha(raw), version=VERSION)
             desc.write_text(json.dumps(meta | (metadata or {})), encoding="utf-8")
             result = subprocess.run([sys.executable, "-B", ROOT / "scripts/verify-installer-image.py",
                                      img, "--json", desc, "--version", version], capture_output=True, text=True)
@@ -112,6 +117,44 @@ def main():
 
         check()
         check(boot=2)
+
+        # Exercise the real --linux-of path and verify its output, including both
+        # panels and a second RAM build, without a cross compiler or Apple files.
+        base = Path(folder) / "base"
+        base.mkdir()
+        files = pack_files()
+        files["linux.gz"] = start_image.boot_parts(img.read_bytes())[1]
+        variant = base / "memory-8"
+        variant.mkdir()
+        for name in ("front.bin", "tail.dtb", "page.bin", "payload.zst"):
+            files["memory-8/" + name] = b"8gb:" + files[name]
+        for name, data in files.items():
+            (base / name).write_bytes(data)
+        info = dict(version=VERSION, memory=12, system={}, board=BOARD["board"]["description"], kernel_args=ARGS,
+                    variants={"8": dict(board="liuqin 8GB/128GB", kernel_args=ARGS)},
+                    files={name: sha(data) for name, data in files.items()})
+        (base / "pack.json").write_text(json.dumps(info))
+        out = Path(folder) / "rebuilt.img"
+        subprocess.run([sys.executable, "-B", ROOT / "scripts/build-installer.py", "--linux-of", img,
+                        "--work", Path(folder) / "work", "--level", "1", "--pack", base, out], check=True)
+        subprocess.run([sys.executable, "-B", ROOT / "scripts/verify-installer-image.py", out, "--json"], check=True)
+        sys.path.insert(0, str(ROOT / "installer/tablet"))
+        import bootimage
+        from disk import Refused
+        from unittest import TestCase
+        pack = bootimage.Pack(Path(folder) / "work/pack/pack")
+        pack.ready()
+        pack.choose(8)
+        assert pack.part("payload.zst") == files["memory-8/payload.zst"]
+        pack.choose(12)
+        assert pack.part("payload.zst") == files["payload.zst"]
+        for field, bad in (("board", "liuqin 12GB/256GB"), ("board", "other 12GB/512GB"),
+                           ("kernel_args", "touch-fw=0"), ("kernel_args", "touch-fw=1 touch-fw=1")):
+            old, pack.info[field] = pack.info[field], bad
+            with TestCase().assertRaises(Refused):
+                pack.ready()
+            pack.info[field] = old
+        print("PASS --linux-of with both panels and both memory sizes")
         for token in ("vsync=60", "vsync-fixed=1", "dpu-scanout=0"):
             for bad in ("", token + " " + token, token.split("=")[0] + "=2"):
                 check(f"expected exactly one {token}", args=ARGS.replace(token, bad))
@@ -119,12 +162,13 @@ def main():
             check("expected exactly one vsync=60", args=ARGS.replace("vsync=60", f"vsync={hz}"))
         for arg in ("dpu=2", "panel-hz=144", "touch-doze=1"):
             check(f"forbidden {arg}", args=ARGS + " " + arg)
-        check("boot DTB", tree="csot")
-        check("pack/installer.dtb: expected Tianma", panel="csot")
+        check("boot DTB", tree="tm")
+        check("pack/installer.dtb: expected selectable", panel="tm")
         check("pack/start.bin: expected Tianma", stage=CSOT)
         for firmware in ({}, {"other": TM}, {TOUCH: b"wrong", "other": TM}, {TOUCH: TM + b"!"}):
             check(f"initrd_env: {TOUCH} missing or differs", firmware=firmware)
-        check("initrd_env: unexpected CSOT", firmware={TOUCH: TM, "other": CSOT})
+        check("installer.json models mismatch", metadata={"models": {"memory": [8], "touch": [1]}})
+        check("initrd_env: CSOT firmware missing", firmware={TOUCH: TM, "other": CSOT})
         check("forbidden touch-fw=0", args=ARGS.replace("touch-fw=1", "touch-fw=0"))
         check("forbidden usb=4", args=ARGS + " usb=4")
         check("forbidden exec-log=1", args=ARGS + " exec-log=1")

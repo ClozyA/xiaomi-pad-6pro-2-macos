@@ -4,15 +4,15 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: Installer version (e.g. 0.1.8-clozya)
+        description: Installer version (e.g. 0.2.6-clozya)
         type: string
         required: true
-        default: "0.1.8-clozya"
+        default: "0.2.6-clozya"
       changes:
         description: Short release notes written into installer.json
         type: string
         required: false
-        default: "TM512 power/sched wave 0-1 verification build"
+        default: "TM512 0.2.6 unified installer"
       zstd_level:
         description: zstd compression level for installer.img (19=smallest, 9=faster)
         type: choice
@@ -417,6 +417,8 @@ jobs:
           python3 scripts/check-installer-verify.py
           python3 scripts/check-build-args.py
           python3 scripts/check-tm512.py
+          python3 scripts/check-installer-recovery.py
+          LIUQIN_RAM_GB=8 python3 scripts/check-low-memory.py
 
       - name: Upload installer.img artifact
         uses: actions/upload-artifact@v4

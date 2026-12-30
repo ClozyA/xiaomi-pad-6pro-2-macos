@@ -9,6 +9,7 @@ a restart. What a verifier holds is also computed here with hashlib, apart from 
 import hashlib
 import hmac
 import subprocess
+from host_flags import ASAN
 import sys
 import tempfile
 from pathlib import Path
@@ -27,6 +28,7 @@ STUB = r'''
 #include <string>
 #include <vector>
 #include <openssl/sha.h>
+#include <openssl/rand.h>
 #define SHA512_BLOCK_LENGTH 128
 #define SHA256_BLOCK_LENGTH 64
 using IOReturn = int32_t; using IOByteCount = size_t; using user_addr_t = uint64_t; using UInt32 = uint32_t;
@@ -83,7 +85,7 @@ static int gAllocated;
 static void *IOMallocData(size_t n) { ++gAllocated; return malloc(n); }
 static void IOFreeData(void *p, size_t) { --gAllocated; free(p); }
 static int copyin(user_addr_t a, void *p, size_t n) { if (!a) return 14; memcpy(p, (const void *)a, n); return 0; }
-static void read_random(void *p, unsigned n) { FILE *f = fopen("/dev/urandom", "rb"); assert(f && fread(p, 1, n, f) == n); fclose(f); }
+static void read_random(void *p, unsigned n) { assert(RAND_bytes(static_cast<unsigned char *>(p), n) == 1); }
 static std::vector<uint8_t> gIdentity;
 extern "C" size_t native_aks_device_id(uint8_t *out, size_t cap) {
     if (gIdentity.size() > cap) return 0;
@@ -198,8 +200,8 @@ def main():
         print('ok   the patch applies')
         (work / 'stub.h').write_text('#pragma once\n' + STUB)
         (work / 'test.cpp').write_text(TEST)
-        subprocess.run(['clang++', '-std=c++20', '-O2', '-g', '-Wall', '-Wextra', '-Werror', '-Wno-unused-function', '-DNATIVE_AKS_HOST_TEST=1',
-                        '-DOPENSSL_SUPPRESS_DEPRECATED', '-fsanitize=address,undefined', '-fno-sanitize-recover=all',
+        subprocess.run(['g++' if sys.platform == 'win32' else 'clang++', '-std=c++20', '-O2', '-g', '-Wall', '-Wextra', '-Werror', '-Wno-unused-function', '-DNATIVE_AKS_HOST_TEST=1',
+                        '-DOPENSSL_SUPPRESS_DEPRECATED', *ASAN, '-fno-sanitize-recover=all',
                         work / 'test.cpp', '-lcrypto', '-o', work / 'test'], check=True)
         out = subprocess.run([work / 'test'], check=True, stdout=subprocess.PIPE, text=True).stdout.split()
         print('ok   an account gets a token; right and wrong passwords, the change of the password, a restart, who may ask')

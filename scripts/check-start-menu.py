@@ -5,6 +5,7 @@ touches.
 --preview FOLDER writes the pictures the code itself drew, turned the way the tablet is held (needs Pillow)."""
 import argparse
 import subprocess
+from host_flags import ASAN
 import tempfile
 from pathlib import Path
 
@@ -118,9 +119,9 @@ def main():
     with tempfile.TemporaryDirectory() as name:
         folder = Path(name)
         (folder / 'test.c').write_text(TEST)
-        subprocess.run(['cc', '-std=gnu11', '-O1', '-g', '-Wall', '-Wextra', '-Werror', '-Wno-unused-const-variable', '-fsanitize=address,undefined',
+        subprocess.run(['cc', '-std=gnu11', '-O1', '-g', '-Wall', '-Wextra', '-Werror', '-Wno-unused-const-variable', *ASAN,
                         '-I', str(MENU), 'test.c', '-o', 'test'], cwd=folder, check=True)
-        got = subprocess.run(['./test'], cwd=folder, capture_output=True, text=True, check=True, timeout=60).stdout
+        got = subprocess.run([str(folder / 'test')], cwd=folder, capture_output=True, text=True, check=True, timeout=60).stdout
         if args.preview:
             from PIL import Image
             for which in ('keys', 'touch', 'marked', 'setup', 'alone'):

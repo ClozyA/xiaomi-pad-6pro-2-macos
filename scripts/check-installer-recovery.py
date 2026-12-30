@@ -328,14 +328,18 @@ class Recovery(unittest.TestCase):
         self.start = self.path.stat().st_size - system.RESERVE - 4 * B
         self.boot = folder / 'boot'
         self.boot.write_bytes(b'original boot')
-        self.present = SimpleNamespace(macos=b'old', volume=Mock(return_value=(BLOB, 42)))
-        self.tablet = SimpleNamespace(present=self.present, storage=Mock(macos=True, room=463),
+        self.present = SimpleNamespace(android=b'android', macos=b'old', volume=Mock(return_value=(BLOB, 42)))
+        self.tablet = SimpleNamespace(present=self.present, model=SimpleNamespace(storage=512),
+                                      storage=Mock(macos=SimpleNamespace(bytes=self.path.stat().st_size), room=463),
                                       macos_device=self.path, mounted_macos=lambda: False, macos_in_userdata=lambda: False,
                                       nodes=dict(boot_a=(self.boot, None), userdata=('userdata',), metadata=('metadata',)),
                                       slot='boot_a', changed=set(), words={}, disk='disk', open_storage=Mock())
         pack = SimpleNamespace(system=PACK, manifest=lambda: MANIFEST, seeds=folder)
         self.i = setup.Installer(Mock(), self.tablet, pack)
         self.i.ui.ask.return_value = dict(value=128)
+        self.i.fitting = Mock()
+        self.i.settings = setup.seedcfg.settings
+        self.enterContext(patch.object(setup.seedcfg, 'apply', side_effect=lambda blob, identity, settings: (blob, identity)))
         self.i.ready = self.i.network = self.i.message = Mock()
         self.i.boot_image = Mock(return_value=b'new boot')
         self.i.write_boot = Mock()
@@ -379,7 +383,7 @@ class Recovery(unittest.TestCase):
     def interrupt_install(self):
         with patch.object(self.i, 'put_system', side_effect=InterruptedError), self.assertRaises(InterruptedError):
             self.i.install()
-        self.i.do_install.assert_called_once_with(128)
+        self.i.do_install.assert_called_once_with(128, setup.seedcfg.settings())
         self.i.do_install.reset_mock()
         setup.wipe.reset_mock()
         with self.open() as target:
@@ -441,14 +445,27 @@ class Recovery(unittest.TestCase):
             system.write_all(target.fd, bytes(4 * B), self.start)
         self.interrupt_install()
         self.i.go_on()
-        self.i.do_install.assert_called_once_with(None)
+        self.i.do_install.assert_called_once_with(None, setup.seedcfg.settings())
         self.new_store.assert_called_once()
         setup.wipe.assert_not_called()
+
+    def test_single_system_configured_seed(self):
+        # After GPT reread, a stale userdata node may still name the old range.
+        self.tablet.storage.userdata = None
+        self.present.macos = None
+        custom = seed.pack(SIZE, {0: b'Z' * B})
+        identity = seed.identity(SIZE, {0: b'Z' * B})
+        with patch.object(setup.seedcfg, 'apply', return_value=(custom, identity)):
+            self.i.do_install(0, dict(region='en_US', user='tester', password='x'))
+        setup.wipe.assert_called_once_with('metadata')
+        self.assertEqual(self.i.boot_image.call_args.args[0], custom)
+        with self.open() as target:
+            self.assertTrue(target.has_store(SIZE, identity))
 
     def test_confirmed_reinstall(self):
         self.interrupt_install()
         self.i.go_on()
-        self.i.do_install.assert_called_once_with(None)
+        self.i.do_install.assert_called_once_with(None, setup.seedcfg.settings())
         self.new_store.assert_called_once()
         setup.wipe.assert_not_called()
 

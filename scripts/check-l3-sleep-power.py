@@ -129,6 +129,12 @@ void IOLockLock(IOLock *l) { assert(!l->held); l->held = true; }
 void IOLockUnlock(IOLock *l) { assert(l->held); l->held = false; }
 """ + fragment(CPU, "constexpr unsigned kDomainCpus", "uint32_t rd32(") + r"""
 static_assert(kL3Base == 0x17d90000);
+bool ddrRest;
+void liuqin_memory_speed(uint32_t load, bool boost, bool off, uint64_t ns) {
+    assert(gLock->held);
+    if (sheng_system_sleeping || !ns) assert(off && !boost);
+    ddrRest = off || (!boost && !load);
+}
 uint32_t regs[5][kWindowSize / 4];
 uint32_t rd32(uintptr_t va, uint32_t reg) { return regs[va][reg / 4]; }
 void wr32(uintptr_t va, uint32_t reg, uint32_t value) {
@@ -166,6 +172,7 @@ void cpuSleep() {
         ++t;
         if (!idle) { ++inputs; ++::submits; }
         bool settling = false;
+        const uint32_t busyAll = idle ? 0 : 8000;
         uint64_t busy[3] = {};
         if (!idle) busy[0] = busy[1] = busy[2] = 1000;
         native_cpufreq_rec rec = {};
@@ -173,6 +180,7 @@ void cpuSleep() {
                "        __atomic_store_n(&native_cpufreq_sum_ns") + r"""
         assert(!gLock->held);
         if (idle) return;
+        assert(ddrRest == !!sheng_system_sleeping);
         const unsigned expected = sheng_system_sleeping ? 0 : 2;
         for (unsigned d = 0; d < 3; ++d)
             assert(ready[d] && gCur[d] == expected && gDomain[d].voted == gLevels[d].index[expected]);
@@ -295,7 +303,7 @@ int main() {
     tick();
     assert(gL3Cur == 3);
     sheng_cpufreq_sleep_quiesce();
-    assert(!lock.held && gL3Cur == 0 && rd32(4, kRegL3Vote) == 1);
+    assert(ddrRest && !lock.held && gL3Cur == 0 && rd32(4, kRegL3Vote) == 1);
     for (unsigned d = 0; d < 3; ++d)
         assert(gCur[d] == 0 && rd32(d + 1, kRegPerfState) == 7);
     cpuSleep();

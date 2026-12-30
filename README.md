@@ -75,7 +75,7 @@
 
 | 问题 | 现在的情况 |
 | --- | --- |
-| 8 GB 内存 + 华星屏，装好后卡在苹果标志 | 请先不要装，见[支持的机型](#支持的机型) |
+| 8 GB 内存 + 华星屏，装好后卡在苹果标志 | 请先不要装，见[支持的机型](#支持的机型)。修复已经合进代码，但 0.2.6 的安装包里还没有，要等下一个版本；已经装了的，到时在选择页点“安装与更新”更新，应该不用重装 |
 | 开机后日期不对 | 没有联网时日期是错的（项目的平板上每次都从 12 月 24 日开始），连上网自动改正 |
 | 连不上要用户名和密码的 Wi‑Fi（802.1X，常见于学校和公司） | 还不支持，安装程序和 macOS 里都一样，可以改用手机热点（[#12](https://github.com/fangjiejiee/xiaomi-pad-6pro-2-macos/issues/12)） |
 | 连接 SMB 网络存储失败 | 有人反映，原因还没有查（[#15](https://github.com/fangjiejiee/xiaomi-pad-6pro-2-macos/issues/15)） |
@@ -92,11 +92,11 @@
 | 12 GB | 256 GB | 华星屏 | ✅ 项目自己的平板，实机测试 |
 | 12 GB | 其他容量 | 华星屏 | 🟡 **社区适配**，有人在 512 GB 的平板上装好并能正常开机（[#19](https://github.com/fangjiejiee/xiaomi-pad-6pro-2-macos/issues/19)） |
 | 12 GB | 不限 | 天马屏 | 🟡 **社区适配**，[@ClozyA](https://github.com/ClozyA) 的 512 GB 平板用自己改的 0.1.7 进过桌面 |
-| 8 GB | 不限 | 天马屏 | 🟡 **社区适配**，[@Dimerry](https://github.com/Dimerry) 在自己的 128 GB 平板上用过自己构建的镜像。安装包从 0.1.20 起带 8 GB 版本 |
-| 8 GB | 不限 | 华星屏 | ❌ **请先不要装**。两台 128 GB 的平板用发布的安装包，装好后都卡在苹果标志：0.1.20 上两台都是（[#17](https://github.com/fangjiejiee/xiaomi-pad-6pro-2-macos/issues/17)、[#18](https://github.com/fangjiejiee/xiaomi-pad-6pro-2-macos/pull/18)），0.2.6 上其中一台停在进度条 22 %（[#20](https://github.com/fangjiejiee/xiaomi-pad-6pro-2-macos/pull/20)）。[@Cocoeasy](https://github.com/Cocoeasy) 的修复 #18 在自己的平板上进了桌面，还没有合进来。[@qyxxw998](https://github.com/qyxxw998) 的 256 GB 平板也没有确认进过桌面 |
+| 8 GB | 不限 | 天马屏 | 🟡 **社区适配**，[@Dimerry](https://github.com/Dimerry) 在自己的 128 GB 平板上用过自己构建的镜像。安装包从 0.1.20 起带 8 GB 版本。它和下面的华星屏用同一份内存表，也可能遇到同样的问题，不过还没有人反映 |
+| 8 GB | 不限 | 华星屏 | ❌ **请先不要装**。两台 128 GB 的平板用 0.1.20 装好后都卡在苹果标志（[#17](https://github.com/fangjiejiee/xiaomi-pad-6pro-2-macos/issues/17)、[#18](https://github.com/fangjiejiee/xiaomi-pad-6pro-2-macos/pull/18)），其中一台换 0.2.6 也进不去（[#20](https://github.com/fangjiejiee/xiaomi-pad-6pro-2-macos/pull/20)）。原因在这一台上查到了：有几块内存固件自己留着，安装包却当成了空闲的；另一台症状相同，还没有确认。[@Cocoeasy](https://github.com/Cocoeasy) 的修复 #18 已经合进代码，还没有随安装包发布；对方用带这个修复的 0.1.20 [进了桌面](reports/ram-starts.md#8-gb-华星屏社区实测)。[@qyxxw998](https://github.com/qyxxw998) 的 256 GB 平板也没有确认进过桌面 |
 | 其他内存、没见过的屏幕 | | | ❌ 安装程序会提示并停下 |
 
-**社区适配**的意思是：由贡献者按自己的平板写成，项目作者没有这种平板，没有测试过。可能有功能不正常，也可能进不了 macOS。安装程序会先说明，由你决定要不要继续。8 GB 华星屏也只会看到这个说明，不会被拦下，而安装会清空平板，所以请先等修复。请先备份，准备好小米的官方线刷包；试过以后欢迎提 Issue 说说结果。
+**社区适配**的意思是：由贡献者按自己的平板写成，项目作者没有这种平板，没有测试过。可能有功能不正常，也可能进不了 macOS。安装程序会先说明，由你决定要不要继续。8 GB 华星屏也只会看到这个说明，不会被拦下，而安装会清空平板，所以请等带修复的新安装包。请先备份，准备好小米的官方线刷包；试过以后欢迎提 Issue 说说结果。
 
 0.1.7 和更早的安装包没有这个检测，只适合 12 GB 华星屏。
 
@@ -112,7 +112,7 @@
 
 ### 准备
 
-- 小米平板 6 Pro（`liuqin`，23046RP50C），已解锁 Bootloader；内存和屏幕见[支持的机型](#支持的机型)，8 GB 内存 + 华星屏的先不要装
+- 小米平板 6 Pro（`liuqin`，23046RP50C），已解锁 Bootloader；内存和屏幕见[支持的机型](#支持的机型)，8 GB 内存 + 华星屏的先不要装，等 0.2.6 之后的新安装包
 - 一台装有 Google [Platform-Tools](https://developer.android.com/tools/releases/platform-tools)（`fastboot`）的电脑，Windows、macOS 或 Linux 都可以；一根 USB-C 数据线
 - 能上网的 Wi‑Fi：平板从 Apple 的服务器下载约 14 GB 系统文件
 - 充电器；先备份平板上的全部数据，安装会清空它
@@ -138,13 +138,7 @@
 
 每一页怎么点、会写哪些分区、出错时怎么办，都在[安装说明](docs/INSTALL.md)。
 
-开发者自己构建和仓库结构见[构建说明](docs/BUILD.md)。
-
-### 开发者注意：非默认设置安装后要回读数据种子
-
-普通用户通过安装器安装或“更新 macOS”不受影响：安装器会为当前平板生成并使用匹配的种子，更新时也会保留当前启动分区里的种子。
-
-如果自行用 `scripts/build-mac.sh boot` 等构建启动镜像并写入 `boot_a`，而平板上是用非默认账户、密码或语言/地区安装的，则必须先从 `boot_a` 回读实际使用的数据种子，否则镜像里的默认种子与 persistent store 不匹配，Data 会只读、系统可能卡在登录或首次设置界面。详细说明和回读步骤见 [非默认设置安装后的数据种子回读](docs/SEED-READBACK.md)。
+开发者自己构建和仓库结构见[构建说明](docs/BUILD.md)。平板是用安装程序装的，又想换上自己构建的启动镜像，要先[读回平板上的数据种子](docs/SEED-READBACK.md)，否则镜像认不出原来的数据。用安装程序安装和更新的不用管这个。
 
 ## 关于 Mac & Android 双系统
 
@@ -237,7 +231,7 @@ macOS 自己的“软件更新”装不上，请在系统设置里关掉自动�
 | [UniXNU/UniXNU-sheng](https://github.com/UniXNU/UniXNU-sheng) | 小米平板 6S Pro 的移植，音频、电池、Wi-Fi 接口等许多部分以它为底 |
 | [Dimerry/UniXNU-liuqin](https://github.com/Dimerry/UniXNU-liuqin) | 小米平板 6 Pro 的移植，本仓库从它开始 |
 | [jcs66/UniXNU-liuqin-ipados27](https://github.com/jcs66/UniXNU-liuqin-ipados27) | 同型号平板的移植：存储、USB、Wi-Fi 底层和睡眠唤醒的实机参数 |
-| [Dimerry](https://github.com/Dimerry)、[ClozyA](https://github.com/ClozyA)、[qyxxw998](https://github.com/qyxxw998) | 本仓库的社区适配：8 GB 内存的布局、天马屏、其他容量；安装时自己设置账户、语言和地区，以及只装 macOS（Dimerry） |
+| [Dimerry](https://github.com/Dimerry)、[ClozyA](https://github.com/ClozyA)、[qyxxw998](https://github.com/qyxxw998)、[Cocoeasy](https://github.com/Cocoeasy) | 本仓库的社区适配：8 GB 内存的布局、天马屏、其他容量；找到并修复 8 GB 华星屏卡在苹果标志的原因（Cocoeasy）；安装时自己设置账户、语言和地区，以及只装 macOS（Dimerry） |
 | [1696108518/UniXNU-liuqin-ipados27](https://github.com/1696108518/UniXNU-liuqin-ipados27) | 同型号平板的移植：12 GB 型号的内存布局 |
 | [verssionhack/unixnu-liuqin](https://github.com/verssionhack/unixnu-liuqin) | 同型号平板的移植，参考了它的实机结果 |
 | [yzddmr6/onepluspad-2pro-macos](https://github.com/yzddmr6/onepluspad-2pro-macos) | 一加平板 2 Pro 的移植：TurnipMetal 显卡驱动、弹出式屏幕键盘、内存和睡眠的做法，以及在平板上安装和更新的方式。本页的结构也参照它的首页 |

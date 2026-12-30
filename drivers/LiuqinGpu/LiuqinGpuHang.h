@@ -5,10 +5,15 @@
 #include "GpuDevice.h"
 #include "LiuqinGpuBoard.h"
 
-/* When the GPU counts as hung although it does not say so (the source's A830Recovery::watchdogTick). One look() every LookMs. */
+/* When the GPU counts as hung although it does not say so (the source's A830Recovery::watchdogTick). Poll every LookMs while active. */
 class LiuqinGpuWatchdog final {
 public:
-    enum : unsigned {LookMs=250,QuietLooks=2,EndlessLooks=10000/LookMs};
+    enum : unsigned {LookMs=250,IdleLookMs=1000,ScreenOffIdleLookMs=2000,QuietLooks=2,EndlessLooks=10000/LookMs};
+    static constexpr unsigned waitMs(bool idle,bool busy,bool screenOff)
+    {
+        if(!idle || busy)return LookMs;
+        return screenOff?ScreenOffIdleLookMs:IdleLookMs;
+    }
     /* idle: nothing is unfinished. progress: what board.progress() says, and the fence. busy: something behind the CP works, so a long
      * shader may be running; an endless one is not told from it before EndlessLooks. The reason, null while all is well. */
     const char *look(bool idle,uint64_t progress,bool busy)

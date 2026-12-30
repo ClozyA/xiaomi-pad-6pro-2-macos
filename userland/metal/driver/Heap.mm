@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
 #import "Heap.h"
+#include "HeapPlacement.h"
 #import "Buffer.h"
 #import "Texture.h"
 
@@ -10,8 +11,6 @@
 namespace {
 
 constexpr NSUInteger nowhere = NSUIntegerMax;
-
-constexpr NSUInteger alignUp(NSUInteger value, NSUInteger alignment) { return (value + alignment - 1) / alignment * alignment; }
 
 struct Range {
     NSUInteger offset, bytes;
@@ -76,8 +75,8 @@ struct Range {
     os_unfair_lock_lock(&_lock);
     __block NSUInteger most = 0;
     [self forEachGap:^(NSUInteger from, NSUInteger to, BOOL *stop) {
-        from = alignUp(from, std::max<NSUInteger>(alignment, 1));
-        if (to > from) most = std::max(most, to - from);
+        const auto aligned = heap::alignUp(from, std::max<NSUInteger>(alignment, 1));
+        if (aligned && *aligned < to) most = std::max(most, to - *aligned);
     }];
     os_unfair_lock_unlock(&_lock);
     return most;
@@ -89,12 +88,12 @@ struct Range {
     __block NSUInteger found = offset;
     if (offset == nowhere) {
         [self forEachGap:^(NSUInteger from, NSUInteger to, BOOL *stop) {
-            from = alignUp(from, size.align);
-            if (from + size.size > to) return;
-            found = from;
+            const auto place = heap::inGap(from, to, size.size, size.align);
+            if (!place) return;
+            found = *place;
             *stop = YES;
         }];
-    } else if (offset % size.align || offset + size.size > _size) {
+    } else if (!size.align || offset % size.align || !heap::fits(offset, size.size, _size)) {
         found = nowhere;
     }
     if (found != nowhere) _live[(__bridge const void *)resource] = {found, size.size};
@@ -120,6 +119,7 @@ struct Range {
 - (id<MTLBuffer>)bufferWithLength:(NSUInteger)length options:(MTLResourceOptions)options at:(NSUInteger)offset {
     if (![self accepts:options at:offset]) return nil;
     AdrenoBuffer *buffer = [[AdrenoBuffer alloc] initInHeapOf:_device memory:_memory length:length options:options];
+    if (!buffer) return nil;
     const MTLSizeAndAlign size = [_device heapBufferSizeAndAlignWithLength:length options:options];
     const NSUInteger place = [self place:buffer size:size at:offset];
     if (place == nowhere) return nil;
@@ -140,12 +140,14 @@ struct Range {
     return [self bufferWithLength:length options:options at:nowhere];
 }
 - (id<MTLBuffer>)newBufferWithLength:(NSUInteger)length options:(MTLResourceOptions)options offset:(NSUInteger)offset {
+    if (offset == nowhere) return nil;
     return [self bufferWithLength:length options:options at:offset];
 }
 - (id<MTLTexture>)newTextureWithDescriptor:(MTLTextureDescriptor *)descriptor {
     return [self textureWithDescriptor:descriptor at:nowhere];
 }
 - (id<MTLTexture>)newTextureWithDescriptor:(MTLTextureDescriptor *)descriptor offset:(NSUInteger)offset {
+    if (offset == nowhere) return nil;
     return [self textureWithDescriptor:descriptor at:offset];
 }
 

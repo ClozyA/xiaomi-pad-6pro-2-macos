@@ -58,6 +58,8 @@ extern "C" {volatile int32_t native_keyboard_stats[17];}
 extern "C" {volatile int32_t native_keyboard_touch_range[4] = {-1, -1, -1, -1};}
 // Reports with a key, button or finger in them: the CPU and GPU governors take them as user input, like touches on the screen.
 extern "C" {volatile uint32_t native_keyboard_input_count;}
+extern "C" void sheng_cpufreq_input_wake(void) __attribute__((weak_import));
+extern "C" void sheng_gpu_dcvs_input_wake(void) __attribute__((weak_import));
 
 namespace {
 constexpr uint64_t kSe = 0x00a94000ULL, kRsc = 0x17a20000ULL, kCmdDb = 0x80860000ULL;
@@ -358,7 +360,9 @@ void publishAttached(bool attached) {
 
 // A key, a button or a finger counts as the user being there, so it keeps the display on and wakes it.
 void noteUser(uint64_t now) {
-    native_keyboard_input_count = native_keyboard_input_count + 1;
+    __atomic_fetch_add(&native_keyboard_input_count, 1u, __ATOMIC_RELAXED);
+    if (sheng_cpufreq_input_wake) sheng_cpufreq_input_wake();
+    if (sheng_gpu_dcvs_input_wake) sheng_gpu_dcvs_input_wake();
 #if defined(XNU_TARGET_OS_OSX) && XNU_TARGET_OS_OSX
     Keyboard *kb = gKb;
     if (!wn8030_rate_limit_elapsed(kb->lastActivityMs, now, WN8030_USER_ACTIVITY_MIN_MS)) return;

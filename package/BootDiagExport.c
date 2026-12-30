@@ -14,6 +14,7 @@
 #include <sys/sysctl.h>
 #include <IOKit/IOLib.h>
 #include <pexpert/pexpert.h>
+#include "LegacyDisplayTiming.h"
 
 #define BDE_DC __attribute__((section("__DATA_CONST,__const")))
 
@@ -359,10 +360,12 @@ SYSCTL_PROC(_kern, OID_AUTO, unixnu_fp_calls, CTLTYPE_STRING | CTLFLAG_RD | CTLF
 extern volatile int32_t native_battery_stats[16] __attribute__((weak_import));
 extern volatile int32_t native_battery_raw[10] __attribute__((weak_import));
 extern volatile int32_t native_charger_stats[16] __attribute__((weak_import));
-extern volatile int32_t native_charger_auth_stats[32] __attribute__((weak_import));
+extern volatile int32_t native_charger_auth_stats[44] __attribute__((weak_import));
+extern volatile uint32_t native_usb_stats[56] __attribute__((weak_import));
+extern volatile uint32_t native_ucsi_role_stats[4] __attribute__((weak_import));
 static int unixnu_charger_diag SYSCTL_HANDLER_ARGS {
 #pragma unused(oidp, arg1, arg2)
-  char text[1024];
+  char text[1408];
   size_t at = 0;
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wformat-nonliteral"
@@ -394,9 +397,11 @@ static int unixnu_charger_diag SYSCTL_HANDLER_ARGS {
     static const char f_auth[] BDE_DC =
       "charger-auth: state=%d attach=%d result=%d last=%d gauges=%x adapter=%d pending=%x read=%d write=%d errors=%d timeout=%d retry=%d host=%d valid=%x\n";
     static const char f_pd[] BDE_DC =
-      "charger-pd: svid=%x pdo2=%x id=%x apdo=%d watts=%d fast=%d quick=%d pps_ptf=%d fg_fast=%d version=%x adapter_mv=%d adapter_temp=%d\n";
+      "charger-pd: svid=%x pdo2=%x id=%x apdo=%d watts=%d fast=%d quick=%d real=%d port=%d version=%x adapter_mv=%d adapter_temp=%d\n";
     static const char f_pump[] BDE_DC =
       "charger-pumps: ok=%d/%d bus_current=%d/%d bus_voltage=%d battery_voltage=%d\n";
+    static const char f_guard[] BDE_DC =
+      "charger-guard: permitted=%d blocked=%x connector=%d adc=%d fed=%d tries=%d battery=%d given=%d stop=%d stopped=%d again=%d level=%d\n";
     const volatile int32_t *a = native_charger_auth_stats;
     int n = snprintf(text + at, sizeof text - at, f_auth,
                      a[0], a[1], a[2], a[3], a[4], a[5], a[6], a[7], a[8], a[9], a[10], a[11], a[12], a[13]);
@@ -406,6 +411,16 @@ static int unixnu_charger_diag SYSCTL_HANDLER_ARGS {
     if (n > 0) at += (size_t)n < sizeof text - at ? (size_t)n : sizeof text - at - 1;
     n = snprintf(text + at, sizeof text - at, f_pump,
                  a[22], a[23], a[24], a[25], a[26], a[27]);
+    if (n > 0) at += (size_t)n < sizeof text - at ? (size_t)n : sizeof text - at - 1;
+    n = snprintf(text + at, sizeof text - at, f_guard, a[32], a[33], a[34], a[35], a[36], a[37], a[38], a[39], a[40], a[41], a[42], a[43]);
+    if (n > 0) at += (size_t)n < sizeof text - at ? (size_t)n : sizeof text - at - 1;
+  }
+  // QcomUcsi.h: the port manager, and what became of the host data role that Xiaomi's chargers are asked for.
+  if (&native_usb_stats && &native_ucsi_role_stats) {
+    static const char f_role[] BDE_DC =
+      "charger-role: ucsi=%x status=%x cci=%x changes=%x connections=%u asked=%u busy=%u why=%x\n";
+    const volatile uint32_t *u = native_usb_stats, *r = native_ucsi_role_stats;
+    int n = snprintf(text + at, sizeof text - at, f_role, u[40], u[41], u[42], u[43], r[0], r[1], r[2], r[3]);
     if (n > 0) at += (size_t)n < sizeof text - at ? (size_t)n : sizeof text - at - 1;
   }
 #pragma clang diagnostic pop
@@ -572,6 +587,7 @@ extern volatile uint32_t native_touch_frames __attribute__((weak_import));
 extern volatile int native_touch_error __attribute__((weak_import));
 extern volatile uint32_t native_touch_irq_stats[4] __attribute__((weak_import));
 extern volatile uint32_t native_touch_wake_diag[6] __attribute__((weak_import));
+extern volatile int32_t native_touch_charger_diag[4] __attribute__((weak_import));
 
 static int unixnu_require_root(const struct sysctl_req *req) {
   if (!req->newptr) return 0;
@@ -798,6 +814,22 @@ static int unixnu_charge_limit SYSCTL_HANDLER_ARGS {
 static const char d_charge_limit[] BDE_DC = "Opt-in battery charge limit percent (0=off, 60..95)";
 SYSCTL_PROC(_kern, OID_AUTO, unixnu_charge_limit, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, NULL, 0, unixnu_charge_limit, "I",
             d_charge_limit);
+
+// ShengBattery.cpp. A name without underscores: it is typed on the tablet.
+extern int sheng_battery_fast_charge(int set, int value) __attribute__((weak_import));
+static int unixnu_fast_charge SYSCTL_HANDLER_ARGS {
+#pragma unused(arg1, arg2)
+  if (!&sheng_battery_fast_charge) return ENOTSUP;
+  int value = sheng_battery_fast_charge(0, 0);
+  const int error = sysctl_handle_int(oidp, &value, 0, req);
+  if (error || !req->newptr) return error;
+  const int auth = unixnu_require_root(req);
+  if (auth) return auth;
+  return sheng_battery_fast_charge(1, value) < 0 ? EINVAL : 0;
+}
+static const char d_fast_charge[] BDE_DC = "Fast charging, until the next restart (0=off, 1=on as at the start, 2=Xiaomi's chargers only, 3=PPS without Xiaomi's handshake; 11 to 13 the same with the battery counted 10 degrees warmer)";
+SYSCTL_PROC(_kern, OID_AUTO, fastcharge, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, NULL, 0, unixnu_fast_charge, "I",
+            d_fast_charge);
 
 static int unixnu_kb_backlight SYSCTL_HANDLER_ARGS {
 #pragma unused(oidp, arg1, arg2)
@@ -1256,6 +1288,25 @@ extern volatile int32_t sheng_sleep_stats[8] __attribute__((weak_import));
 extern volatile int32_t native_buttons_stats[10] __attribute__((weak_import));
 extern unsigned sheng_thermal_row(unsigned index, char *row, unsigned size) __attribute__((weak_import));
 
+// Fixed-size, read-only window for scripts/show-frame-times.sh on dpu-scanout=0.
+extern int liuqin_gop_snapshot(void *out, unsigned bytes) __attribute__((weak_import));
+static int unixnu_gop_times SYSCTL_HANDLER_ARGS {
+#pragma unused(oidp, arg1, arg2)
+  if (!&liuqin_gop_snapshot) return ENOENT;
+  const unsigned bytes = sizeof(struct lq_gop_sample);
+  if (!req->oldptr) return SYSCTL_OUT(req, NULL, bytes);
+  struct lq_gop_sample *buf = IOMallocData(bytes);
+  if (!buf) return ENOMEM;
+  // A build without the display provider can link a weak default returning -1.
+  const int captured = liuqin_gop_snapshot(buf, bytes);
+  const int error = captured == 1 ? SYSCTL_OUT(req, buf, bytes) : (captured < 0 ? ENOENT : EBUSY);
+  IOFreeData(buf, bytes);
+  return error;
+}
+static const char d_gop_times[] BDE_DC = "GOP validation and transfer timestamps (read enables 15 seconds)";
+SYSCTL_PROC(_kern, OID_AUTO, unixnu_gop_times, CTLTYPE_OPAQUE | CTLFLAG_RD | CTLFLAG_LOCKED, NULL, 0, unixnu_gop_times,
+            "S", d_gop_times);
+
 // Live read-only display/GPU telemetry snapshot for SSH 120 Hz A/B benchmarking without rebooting into linux-log.
 // Read with `sysctl -n kern.unixnu_disp_diag` and `sysctl -b kern.unixnu_p1disp01 > p1disp01.bin`.
 static int unixnu_p1disp01 SYSCTL_HANDLER_ARGS {
@@ -1502,7 +1553,7 @@ static int unixnu_disp_diag SYSCTL_HANDLER_ARGS {
   }
   if (&native_touch_stage_done) {
     static const char f_touch[] BL_DC_STR =
-      "[touch] st=%u fr=%u err=%d irq=%u/%u/%u wake=%u/%u/%u/%u rc=%d fw=0x%x\n";
+      "[touch] st=%u fr=%u err=%d irq=%u/%u/%u wake=%u/%u/%u/%u rc=%d fw=0x%x chg=%d/%d/%d/%d\n";
     const uint32_t i0 = &native_touch_irq_stats ? native_touch_irq_stats[0] : 0u;
     const uint32_t i1 = &native_touch_irq_stats ? native_touch_irq_stats[1] : 0u;
     const uint32_t i2 = &native_touch_irq_stats ? native_touch_irq_stats[2] : 0u;
@@ -1512,8 +1563,12 @@ static int unixnu_disp_diag SYSCTL_HANDLER_ARGS {
     const uint32_t w3 = &native_touch_wake_diag ? native_touch_wake_diag[3] : 0u;
     const int32_t w4 = &native_touch_wake_diag ? (int32_t)native_touch_wake_diag[4] : 0;
     const uint32_t w5 = &native_touch_wake_diag ? native_touch_wake_diag[5] : 0u;
+    const int32_t c0 = &native_touch_charger_diag ? native_touch_charger_diag[0] : -1;
+    const int32_t c1 = &native_touch_charger_diag ? native_touch_charger_diag[1] : 0;
+    const int32_t c2 = &native_touch_charger_diag ? native_touch_charger_diag[2] : 0;
+    const int32_t c3 = &native_touch_charger_diag ? native_touch_charger_diag[3] : 0;
     DD_PUT(f_touch, native_touch_stage_done, &native_touch_frames ? native_touch_frames : 0u,
-           &native_touch_error ? native_touch_error : 0, i0, i1, i2, w0, w1, w2, w3, w4, w5);
+           &native_touch_error ? native_touch_error : 0, i0, i1, i2, w0, w1, w2, w3, w4, w5, c0, c1, c2, c3);
   }
 #pragma clang diagnostic pop
   text[len] = 0;

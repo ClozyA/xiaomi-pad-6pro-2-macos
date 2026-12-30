@@ -12,6 +12,8 @@
 #include <kern/thread.h>
 #include <sys/proc.h>
 #include <pexpert/pexpert.h>
+#include "RefreshPolicy.h"
+#include "LegacyDisplayTiming.h"
 #include <mach/kmod.h>
 #include <machine/machine_routines.h>
 extern "C" kmod_info_t g_kernel_kmod_info;
@@ -199,8 +201,14 @@ void native_legacy_frame_colors_observed(const uint32_t *colors,const uint64_t *
 // and retired. Times are microseconds since boot; the last 64 are kept.
 struct SwapEvent {uint64_t submitted,offered,done;uint32_t number;};
 static SwapEvent swapEvents[64];static uint32_t swapEventCount;
+static lq_gop_recorder gopRecorder;
+int liuqin_gop_snapshot(void *out,unsigned bytes) {
+    if(!out || bytes!=sizeof(lq_gop_sample))return 0;
+    return lq_gop_read(&gopRecorder,static_cast<lq_gop_sample *>(out),probeNowUs());
+}
 extern "C" void native_legacy_swap_stage(unsigned stage) {
     const uint64_t now=probeNowUs();
+    lq_gop_record(&gopRecorder,stage,now);
     uint32_t total=swapEventCount;
     if(stage==0) {
         SwapEvent &e=swapEvents[total%64];e={now,0,0,total+1};swapEventCount=total+1;return;
@@ -231,7 +239,17 @@ static volatile unsigned vsyncHz;
 // Each tick event while the diagnostic export holds a ring (BootDiagExport.c kernel.vsync.bin): (mach time << 3) | event, events as above
 // (0 armed, 1 sent, 2 idle stop, 3 late, 4 started, 5 refresh reported). native_legacy_vsync_count counts every one.
 extern "C" {uint64_t *native_legacy_vsync_ring;volatile uint32_t native_legacy_vsync_count;}
+unsigned native_legacy_refresh_hz(void) {
+    static unsigned cached;
+    unsigned hz = __atomic_load_n(&cached, __ATOMIC_ACQUIRE);
+    if (!hz) {
+        hz = liuqin::refresh(PE_boot_args()).hz;
+        __atomic_store_n(&cached, hz, __ATOMIC_RELEASE);
+    }
+    return hz;
+}
 void native_legacy_vsync_observed(unsigned event,unsigned hz) {
+    if(event==4)IOLog("liuqin-display: software timer ready %uHz (client driven)\n",hz);
     if(event<6)vsyncEvents[event]=vsyncEvents[event]+1;
     vsyncHz=hz;
     if(uint64_t *ring=native_legacy_vsync_ring) {
@@ -539,12 +557,15 @@ extern "C" void sheng_software_aes_probe(void) __attribute__((weak_import));
 extern void liuqin_adreno_start_optional(void);
 extern void liuqin_wifi_start_optional(void) __attribute__((weak_import));
 extern "C" void liuqin_crash_report_log_start(void);
+extern "C" void liuqin_cpu_log_start(void);
+extern "C" void liuqin_login_log_start(void);
+extern "C" void liuqin_login_first_start(void);
 extern void native_hid_input_probe(void);
 extern volatile uint32_t armcpu_smp_running, armcpu_gic_boot[8], armcpu_smp_step[8], armcpu_smp_fail[8];
 extern volatile uint32_t armcpu_core_timer[8], armcpu_core_sgi[8];
 extern volatile int32_t native_buttons_stats[10], native_backlight_stats[16];
 extern volatile int32_t native_adsp_stats[16], native_battery_stats[16];
-extern volatile uint32_t native_usb_stats[54], native_board_clock[16];
+extern volatile uint32_t native_usb_stats[56], native_board_clock[16];
 extern volatile uint32_t native_liuqin_gpu_stats[8];
 extern char native_liuqin_gpu_phase[64];
 extern uint32_t native_adreno_publish_stats(uint32_t *);
@@ -683,6 +704,9 @@ void native_legacy_display_late_probe(void) {
     liuqin_adreno_start_optional();
     if (liuqin_wifi_start_optional) liuqin_wifi_start_optional();
     liuqin_crash_report_log_start();
+    liuqin_cpu_log_start();
+    liuqin_login_log_start();
+    liuqin_login_first_start();
     if (sheng_bluetooth_probe) sheng_bluetooth_probe();
     sheng_buttons_probe();
 #if defined(XNU_TARGET_OS_OSX) && XNU_TARGET_OS_OSX

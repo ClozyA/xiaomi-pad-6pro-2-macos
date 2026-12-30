@@ -267,7 +267,15 @@ static uint32_t shared_fault(uint64_t *address)
     if (cp) note("CP error", cp, __atomic_exchange_n(&gpu->irq_protect_status, 0, __ATOMIC_RELAXED), rd(GEN7_CP_HW_FAULT));
     uint32_t fault[4] = {};
     if (NativeAdrenoGpuContextObject()->endFault(fault)) return 0;
-    if (fault[0]) *address = (uint64_t(fault[2]) << 32) | fault[1];
+    if (fault[0]) {
+        *address = (uint64_t(fault[2]) << 32) | fault[1];
+        // endFault has acknowledged the bank. Preserve its syndrome before the next poll.
+        static uint32_t samples;
+        const uint32_t n = __atomic_add_fetch(&samples, 1u, __ATOMIC_RELAXED);
+        if (n && !(n & (n - 1)))
+            IOLog("LIUQIN ADRENO: SMMU #%u IAS=%u FSR=%#x FAR=%#llx FSYNR0=%#x\n",
+                  n, gpu->input_bits, fault[0], (unsigned long long)*address, fault[3]);
+    }
     return fault[0];
 }
 static IOReturn shared_cut(void *)

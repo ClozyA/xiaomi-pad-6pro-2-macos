@@ -5,6 +5,8 @@
 #import "CounterHeap.h"
 #import "RenderEncoder4.h"
 
+#include "../RangeCheck.h"
+
 #include <iterator>
 
 void OpenPass::join(OpenPass &&next) {
@@ -79,6 +81,7 @@ void Recorded::add(OpenPass &&encoded, MTL4RenderEncoderOptions options) {
 
 - (void)writeTimestampIntoHeap:(id<MTL4CounterHeap>)counterHeap atIndex:(NSUInteger)index {
     AdrenoCounterHeap *heap = (AdrenoCounterHeap *)counterHeap;
+    if (index >= heap.count) return [self refuse:_cmd];
     _recorded->recording->upkeep.retain(heap->_entries);
     adreno::writeTimestamp(_recorded->recording->commands(), [heap addressOf:index], true);
 }
@@ -88,6 +91,8 @@ void Recorded::add(OpenPass &&encoded, MTL4RenderEncoderOptions options) {
                  waitFence:(id<MTLFence>)waited
                updateFence:(id<MTLFence>)updated {
     AdrenoCounterHeap *heap = (AdrenoCounterHeap *)counterHeap;
+    const auto bytes = checked::byteRange(range.location, range.length, heap.count, sizeof(MTL4TimestampHeapEntry));
+    if (!heap || !bytes || !checked::destinationFits(buffer.bufferAddress, buffer.length, bytes->length)) return [self refuse:_cmd];
     Recording &recording = *_recorded->recording;
     constexpr Units transfer = bit(UnitTransfer);
     recording.upkeep.retain(heap->_entries);
@@ -95,8 +100,10 @@ void Recorded::add(OpenPass &&encoded, MTL4RenderEncoderOptions options) {
     if (waited) recording.waitForFence((AdrenoFence *)waited, transfer);
     recording.hazards.wait(transfer, transfer);        // for caches without older entries
     recording.recordBarrier();
-    adreno::waitForTimestamps(recording.commands());
-    adreno::copy(recording.commands(), [heap addressOf:range.location], buffer.bufferAddress, range.length * sizeof(MTL4TimestampHeapEntry));
+    if (bytes->length) {
+        adreno::waitForTimestamps(recording.commands());
+        adreno::copy(recording.commands(), [heap addressOf:range.location], buffer.bufferAddress, bytes->length);
+    }
     if (updated) recording.updateFence((AdrenoFence *)updated, transfer);
 }
 - (void)resolveCounterHeap:(id<MTL4CounterHeap>)counterHeap
@@ -105,7 +112,11 @@ void Recorded::add(OpenPass &&encoded, MTL4RenderEncoderOptions options) {
                   atOffset:(NSUInteger)offset
                  waitFence:(id<MTLFence>)waited
                updateFence:(id<MTLFence>)updated {
-    const MTL4BufferRange destination = {buffer.gpuAddress + offset, buffer.length - offset};
+    const NSUInteger length = buffer.length;
+    const MTLGPUAddress address = buffer.gpuAddress;
+    const auto remaining = checked::remainingBytes(address, offset, length);
+    if (!remaining) return [self refuse:_cmd];
+    const MTL4BufferRange destination = {address + offset, *remaining};
     [self resolveCounterHeap:counterHeap withRange:range intoBuffer:destination waitFence:waited updateFence:updated];
 }
 

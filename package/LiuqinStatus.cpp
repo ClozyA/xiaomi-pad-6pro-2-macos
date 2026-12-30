@@ -12,7 +12,8 @@
 //   cpu-limit-pct                    lowest effective CPU ceiling in percent
 //   gpu-mhz, gpu-max-mhz             two-second mean GPU clock (current if unavailable) and maximum clock in MHz
 //   gpu-busy-pct                     GPU busy share over the last two seconds while DCVS is active
-//   refresh-hz                       the panel's refresh rate (boot argument vsync)
+//   launch-cpu, launch-gpu           input floor extensions accepted since boot (not an app or frame count)
+//   refresh-hz                       software refresh target (60 Hz fallback)
 //   pending-next                     "fastboot" or "update" while the next restart goes there
 // Settable by root and by the user at the screen:
 //   request-next = "fastboot"        the next restart goes to fastboot: the reboot reason in the power chip (BootReset.c), the same cell
@@ -32,16 +33,23 @@
 #include <mach/mach_time.h>
 #include <pexpert/pexpert.h>
 #include "LiuqinStatus.h"
+#include "GpuSchedStats.h"
+// Zero readings in builds without the Turnip scheduler.
+__attribute__((weak, visibility("hidden"))) GpuSchedStats liuqinGpuStats{};
+#include "RefreshPolicy.h"
 #include "ThermalProbe.h"
 #include "ShengPowerPolicy.h"
 #include "HeatLimit.h"
 
+extern "C" volatile uint32_t native_usb_stats[56] __attribute__((weak_import));
 extern kmod_info_t g_kernel_kmod_info;
 extern "C" {
 // CpuFreqProbe.cpp: per cluster the sum of MHz x ns since the governor started, the ns it covers, and the highest level in MHz
 extern volatile uint64_t native_cpufreq_sum[3], native_cpufreq_sum_ns;
 extern volatile uint64_t native_cpufreq_state_sum[3];
 extern volatile uint32_t native_cpufreq_max[3];
+uint32_t liuqin_cpu_launch_count(void);
+uint32_t liuqin_gpu_launch_count(void);
 // ThermalProbe.cpp: the hottest sensor of each group at the last sample; [0] is 2 once there was one
 bool sheng_thermal_snapshot(int32_t out[THERMAL_GROUPS]);
 extern volatile uint32_t native_thermal_info[9];
@@ -68,6 +76,28 @@ class LiuqinStatus : public IOService {
         const uint64_t now = mach_absolute_time();
         if (last && now - last < interval) {IOLockUnlock(lock); return;}
         last = now;
+        if (&native_usb_stats) {
+            const uint32_t dp = native_usb_stats[54], us = native_usb_stats[41];
+            const uint32_t role = native_usb_stats[44];
+            number("usb-role", role & 255);
+            number("usb-requested-role", (role >> 8) & 255);
+            number("usb-role-failures", role >> 24);
+            number("usb-host-inferred", (dp >> 20) & 1);
+            number("usb-devices", (role & 255) == 2 ? native_usb_stats[52] : 0);
+            number("usb-vid-pid", (role & 255) == 2 ? native_usb_stats[53] : 0);
+            number("usb-orientation", native_usb_stats[34]);
+            number("usb-connected", (us >> 19) & 1);
+            number("usb-partner", us >> 29);
+            number("usb-source", (us >> 20) & 1);
+            number("usb-power-mode", (us >> 16) & 7);
+            number("dp-capability", dp & 3);
+            number("dp-active", (dp >> 2) & 3);
+            number("dp-pins", (dp >> 4) & 31);
+            number("dp-pin", (dp >> 9) & 31);
+            number("dp-lanes", (dp >> 14) & 7);
+            number("dp-hpd", (dp >> 17) & 3);
+            number("dp-irq", (dp >> 19) & 1);
+        }
         uint32_t limit = HEAT_FULL;
         const uint64_t ns = __atomic_load_n(&native_cpufreq_sum_ns, __ATOMIC_ACQUIRE);
         for (unsigned d = 0; d < 3; ++d) {
@@ -88,6 +118,8 @@ class LiuqinStatus : public IOService {
         }
         sumNs = ns;
         number("power-mode", sheng_power_read_mode());
+        number("launch-cpu", liuqin_cpu_launch_count());
+        number("launch-gpu", liuqin_gpu_launch_count());
         number("cpu-limit-pct", limit / 10);
         int32_t groups[THERMAL_GROUPS];
         sheng_thermal_sample();
@@ -103,6 +135,23 @@ class LiuqinStatus : public IOService {
         }
         const uint32_t gpu = native_gpu_dcvs[5] ? native_gpu_dcvs[5] : native_liuqin_gpu_stats[4];
         if (gpu) number("gpu-mhz", gpu);
+        const auto &sched = liuqinGpuStats;
+        number("gpu-pending", GpuSchedStats::read(sched.pending));
+        number("gpu-pending-peak", GpuSchedStats::read(sched.pendingPeak));
+        number("gpu-running", GpuSchedStats::read(sched.running));
+        number("gpu-running-peak", GpuSchedStats::read(sched.runningPeak));
+        number("gpu-block-prepare", GpuSchedStats::read(sched.prepare));
+        number("gpu-block-order", GpuSchedStats::read(sched.order));
+        number("gpu-block-fence", GpuSchedStats::read(sched.fence));
+        number("gpu-block-depth", GpuSchedStats::read(sched.depth));
+        number("gpu-ring-full", GpuSchedStats::read(sched.full));
+        number("gpu-halted", GpuSchedStats::read(sched.halted));
+        number("gpu-faults", GpuSchedStats::read(sched.faults));
+        number("gpu-submits", GpuSchedStats::read(sched.submits));
+        number("gpu-completed", GpuSchedStats::read(sched.completed));
+        number("gpu-replayed", GpuSchedStats::read(sched.replayed));
+        number("gpu-waits", GpuSchedStats::read(sched.waits));
+        number("gpu-timeouts", GpuSchedStats::read(sched.timeouts));
         if (native_gpu_dcvs[6]) number("gpu-max-mhz", native_gpu_dcvs[6]);
         if (native_gpu_dcvs[0]) number("gpu-busy-pct", native_gpu_dcvs[4]);
         IOLockUnlock(lock);
@@ -115,8 +164,7 @@ public:
         lock = IOLockAlloc();
         if (!lock) return false;
         nanoseconds_to_absolutetime(500 * 1000 * 1000ull, &interval);
-        uint32_t hz = 0;
-        if (PE_parse_boot_argn("vsync", &hz, sizeof hz) && hz) number("refresh-hz", hz);
+        number("refresh-hz", liuqin::refresh(PE_boot_args()).hz);
         update();
         return true;
     }

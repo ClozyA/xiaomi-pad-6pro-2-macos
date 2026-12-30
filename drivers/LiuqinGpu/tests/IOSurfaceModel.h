@@ -35,7 +35,7 @@ public:
     void *const accelerator;
     const unsigned buffer,plane;
     IOSurfaceDeviceCache(IOSurface *s,void *a,unsigned b,unsigned p):surface(s),accelerator(a),buffer(b),plane(p) {}
-    void setControlFunc(void *,DeviceCacheControl f) {control_=f;}
+    void modelSetControl(void *,DeviceCacheControl f) {control_=f;}
     void retain() {++references_;}
     void release() override;
     void call(unsigned operation,unsigned long long argument=0) {if(control_)control_(accelerator,this,operation,argument,0);}
@@ -77,7 +77,8 @@ public:
     void retain() {++references;}
     void release() override {--references;}
 
-    IOSurfaceDeviceCache *deviceCacheForAccelerator(void *accelerator,unsigned buffer,unsigned plane)
+    // On Mach-O only the bridge below may use the kernel's mangled name.
+    IOSurfaceDeviceCache *modelCacheForAccelerator(void *accelerator,unsigned buffer,unsigned plane)
     {
         lock.lock();
         IOSurfaceDeviceCache *found=nullptr;
@@ -141,9 +142,9 @@ void cacheMemoryValid(IOSurfaceDeviceCache *,bool) __asm("__ZN20IOSurfaceDeviceC
 void eventSignal(IOSurfaceSharedEvent *,uint64_t) __asm("__ZN20IOSurfaceSharedEvent15signalCompletedEy");
 IOSurfaceDeviceCache *cacheOf(OSObject *s,void *accelerator,unsigned buffer,unsigned plane)
 {
-    return static_cast<IOSurface *>(s)->deviceCacheForAccelerator(accelerator,buffer,plane);
+    return static_cast<IOSurface *>(s)->modelCacheForAccelerator(accelerator,buffer,plane);
 }
-void cacheSetControl(IOSurfaceDeviceCache *cache,void *context,DeviceCacheControl f) {cache->setControlFunc(context,f);}
+void cacheSetControl(IOSurfaceDeviceCache *cache,void *context,DeviceCacheControl f) {cache->modelSetControl(context,f);}
 int cacheSetCurrent(IOSurfaceDeviceCache *cache)
 {
     IOSurface &s=*cache->surface;

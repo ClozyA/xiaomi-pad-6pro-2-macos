@@ -149,6 +149,7 @@ IOReturn GpuSpace::reserve(GpuRange *range,uint64_t bytes,uint64_t kept)
     const IOReturn status=insert(range,at);
     if(status)return status;
     range->iova=iova;range->bytes=bytes;taken_+=bytes;
+    if(iova+bytes>peakEnd_)peakEnd_=iova+bytes;
     if(iova==hint_)hint_=alignUp(iova+bytes,PoolAlign);
     return kIOReturnSuccess;
 }
@@ -282,9 +283,10 @@ bool GpuSpace::readable(uint32_t owner,uint64_t iova,uint64_t bytes)
     const GpuRange &r=*ranges_[at];
     return r.mapped && r.owner==owner && iova>=r.iova && bytes<=r.bytes && iova-r.iova<=r.bytes-bytes;
 }
-uint32_t GpuSpace::ownerAt(uint64_t iova)
+uint32_t GpuSpace::ownerAt(uint64_t iova,uint64_t &peakEnd)
 {
     GpuHeld held(lock_);
+    peakEnd=peakEnd_;
     const size_t at=after(iova);
     return at<count_ && ranges_[at]->iova<=iova?ranges_[at]->owner:0;
 }

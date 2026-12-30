@@ -98,7 +98,7 @@ static const char boot_log_dc_fmt_46[] __attribute__((section("__DATA_CONST,__co
 static const char boot_log_dc_fmt_47[] __attribute__((section("__DATA_CONST,__const"))) = "[touch edge] installed=%u contacts=%u from_edge=%u skipped=%u install=%u/%u/%u";
 static const char boot_log_dc_fmt_48[] __attribute__((section("__DATA_CONST,__const"))) = "[submit us] n=%llu validate=%llu audit=%llu publish=%llu log=%llu ring=%llu total=%llu";
 static const char boot_log_dc_fmt_49[] __attribute__((section("__DATA_CONST,__const"))) = "[cpu throttle] busy/throttled windows, lowest MHz: d0 %u/%u %u | d1 %u/%u %u | d2 %u/%u %u";
-static const char boot_log_dc_fmt_50[] __attribute__((section("__DATA_CONST,__const"))) = "[touch doze] requests=%u refused=%u wakes after the last=%u last frame type=%u";
+static const char boot_log_dc_fmt_50[] __attribute__((section("__DATA_CONST,__const"))) = "[touch doze] requests=%u failures=%u wakes=%u disabled=%u";
 static const char boot_log_dc_fmt_51[] __attribute__((section("__DATA_CONST,__const"))) = "[export] pieces=%u refused=%u generation=%u bytes=%u | complete generation=%u bytes=%u";
 static const char boot_log_dc_fmt_52[] __attribute__((section("__DATA_CONST,__const"))) = "[wifi] st=%d v8=%x v0=%x gdsc=%x off=%x gpio=%06x ltssm=%x id=%08x lnk=%08x phy=%x";
 static const char boot_log_dc_fmt_53[] __attribute__((section("__DATA_CONST,__const"))) = "[wifi-pmic] arb=%x apids=%u regs=%u/%u gpio3=%x before=%08x.%08x.%08x write=%x after=%08x.%08x.%08x";
@@ -450,7 +450,7 @@ extern volatile uint32_t native_touch_edge_stats[4] __attribute__((weak_import))
 extern volatile uint32_t native_touch_edge_install[3] __attribute__((weak_import));
 extern volatile uint32_t native_touch_hid_multi[3] __attribute__((weak_import));
 extern volatile int32_t native_backlight_request[6] __attribute__((weak_import));
-extern volatile uint32_t native_usb_stats[54] __attribute__((weak_import));
+extern volatile uint32_t native_usb_stats[56] __attribute__((weak_import));
 extern volatile uint64_t native_adreno_reassert_ticks __attribute__((weak_import));
 extern volatile uint64_t native_adreno_cache_stats[5] __attribute__((weak_import));
 // NativeAdrenoPublish.cpp: per process name that opened the GPU, and the processes that asked the Metal discovery for its plugin.
@@ -1069,7 +1069,7 @@ static size_t compose(char *out, size_t cap, uint32_t slot, unsigned now) {
   }
   // Threads stuck in an uninterruptible kernel wait for 20 s or more, in any process (BootUiTraceProbe.c boot_stuck_scan).
   LOG_AT("stuck scan");
-  if (&boot_stuck_scan && &boot_stuck_rows) {
+  if (log_diag_on && &boot_stuck_scan && &boot_stuck_rows) {
     static char rows[40][120];
     boot_stuck_scan(now);
     unsigned n = boot_stuck_rows(rows, 40);
@@ -1078,7 +1078,7 @@ static size_t compose(char *out, size_t cap, uint32_t slot, unsigned now) {
   }
   // The busiest kernel threads of the last interval (BootUiTraceProbe.c boot_kcpu_scan).
   LOG_AT("kernel cpu scan");
-  if (&boot_kcpu_scan && &boot_kcpu_rows) {
+  if (log_diag_on && &boot_kcpu_scan && &boot_kcpu_rows) {
     static char rows[6][120];
     boot_kcpu_scan(now);
     unsigned n = boot_kcpu_rows(rows, 6);
@@ -2295,9 +2295,14 @@ static size_t compose(char *out, size_t cap, uint32_t slot, unsigned now) {
                native_usb_stats[23], native_usb_stats[24], native_usb_stats[25], native_usb_stats[26], native_usb_stats[27], native_usb_stats[28],
                native_usb_stats[29], native_usb_stats[30], native_usb_stats[31]);
       at = put(out, at, cap, row, sizeof row);
-      snprintf(row, sizeof row, "[usb ss] retimer=%x pcs=%x reverse=%u vbus=%x ltssm=%x/%x pipe=%x cycle=%u", native_usb_stats[32], native_usb_stats[33], native_usb_stats[34], native_usb_stats[35], native_usb_stats[36], native_usb_stats[37], native_usb_stats[38], native_usb_stats[39]);
+      snprintf(row, sizeof row, "[usb ss] retimer=%x pcs=%x orientation=%u vbus=%x ltssm=%x/%x pipe=%x cycle=%u", native_usb_stats[32], native_usb_stats[33], native_usb_stats[34], native_usb_stats[35], native_usb_stats[36], native_usb_stats[37], native_usb_stats[38], native_usb_stats[39]);
       at = put(out, at, cap, row, sizeof row);
       snprintf(row, sizeof row, "[usb ucsi] state=%x status=%x cci=%x changes=%x", native_usb_stats[40], native_usb_stats[41], native_usb_stats[42], native_usb_stats[43]);
+      at = put(out, at, cap, row, sizeof row);
+      const uint32_t dp = native_usb_stats[54], us = native_usb_stats[41];
+      snprintf(row, sizeof row, "[usb dock] cc=%u partner=%u source=%u op=%u dp=%u active=%u mode=%x pins=%x pin=%x lanes=%u hpd=%u irq=%u",
+               native_usb_stats[34], us >> 29, (us >> 20) & 1, (us >> 16) & 7, dp & 3, (dp >> 2) & 3,
+               native_usb_stats[55], (dp >> 4) & 31, (dp >> 9) & 31, (dp >> 14) & 7, (dp >> 17) & 3, (dp >> 19) & 1);
       at = put(out, at, cap, row, sizeof row);
       snprintf(row, sizeof row, "[usb host] role=%x n=%u xhci=%x cmd=%x sts=%x port=%x/%x hcs=%x dev=%u last=%x", native_usb_stats[44], native_usb_stats[45], native_usb_stats[46], native_usb_stats[47], native_usb_stats[48], native_usb_stats[49], native_usb_stats[50], native_usb_stats[51], native_usb_stats[52], native_usb_stats[53]);
       at = put(out, at, cap, row, sizeof row);
@@ -3172,7 +3177,7 @@ static void writer(void *arg, wait_result_t result) {
   uint32_t rounds_slow = 0;
   boot_log_live = &h;
   boot_log_state = 2;
-  round_watch_start();
+  if (diag == 1) round_watch_start();
   uint64_t hci_committed = 0;
   uint32_t bluetooth_log = 0;
   PE_parse_boot_argn("log-bluetooth", &bluetooth_log, sizeof bluetooth_log);

@@ -9,7 +9,6 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 MAIN = r"""
 #include <math.h>
-#include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include "HeatLimit.h"
@@ -50,6 +49,16 @@ static struct run play(struct heat_limit *s, double start, double hot, double lo
 }
 
 int main(void) {
+    // Cross each group's cool, boundary, hot and missing readings with both flags.
+    const int32_t readings[] = {64999, 65000, 90000, INT32_MIN};
+    for (unsigned pattern = 0; pattern < 256; ++pattern) {
+        int32_t mc[4];
+        for (unsigned i = 0; i < 4; ++i) mc[i] = readings[(pattern >> (2 * i)) & 3u];
+        for (unsigned off = 0; off < 2; ++off)
+            for (unsigned limited = 0; limited < 2; ++limited)
+                check(heat_limit_period_ms(off, limited, mc) == (off && !limited && pattern == 0 ? 1000u : 250u),
+                      "screen, thermal cap and four sensor groups select the sampling period");
+    }
     struct heat_limit s = {HEAT_FULL, 0};
     struct run r = play(&s, 95, 95, 1, 600);
     printf("95 degrees without a limit: %.1f at most later, %.0f per mille in the mean, %u at least, %.1f changes a minute\n", r.end,

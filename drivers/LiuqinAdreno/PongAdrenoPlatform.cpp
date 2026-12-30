@@ -9,6 +9,7 @@
 #include <kern/clock.h>
 #include <mach/mach_time.h>
 #include <kern/thread.h>
+#include <kern/sched_prim.h>
 #include <kern/task.h>
 #include <libkern/c++/OSSharedPtr.h>
 #include <pexpert/pexpert.h>
@@ -20,7 +21,9 @@
 #include "PongAdrenoCp.h"
 #include "GpuLevelPolicy.h"
 #include "../../package/HeatLimit.h"
+#include "../../package/ShengPowerPolicy.h"
 
+extern "C" volatile uint32_t sheng_system_sleeping __attribute__((weak_import));
 extern "C" const uint8_t PongAdrenoGmuFirmware[];
 extern "C" const size_t PongAdrenoGmuFirmwareBytes;
 /* [0]=stage (0=idle,1=db,2=parents,3=clks,4=smmu,5=cp_prep,6=gmu,7=pwr,8=cp_ok,9=pub_ok),
@@ -34,6 +37,20 @@ extern volatile uint32_t native_hid_input_events[8] __attribute__((weak_import))
 extern volatile uint32_t native_keyboard_input_count __attribute__((weak_import)); // LiuqinKeyboard.cpp
 extern volatile uint32_t native_heat_limit_pm[4] __attribute__((weak_import)); // ThermalProbe.cpp
 extern volatile int32_t native_backlight_stats[16] __attribute__((weak_import));
+}
+
+#include "../../package/InputWake.h"
+#include "../../package/RefreshPolicy.h"
+
+static InputWake gInputWake;
+extern "C" void sheng_gpu_dcvs_input_wake(void) {
+    gInputWake.notify();
+}
+extern "C" void liuqin_gpu_launch(void) {
+    if (sheng_power_read_mode() != SHENG_PM_LOW_POWER) gInputWake.launch();
+}
+extern "C" uint32_t liuqin_gpu_launch_count(void) {
+    return __atomic_load_n(&gInputWake.extensions, __ATOMIC_RELAXED);
 }
 
 namespace {
@@ -662,8 +679,8 @@ static uint64_t gmu_busy_ticks()
 // Touches on the screen and input from the keyboard cover.
 static uint32_t user_inputs()
 {
-    return ((&native_hid_input_events != nullptr) ? native_hid_input_events[6] : 0) +
-           ((&native_keyboard_input_count != nullptr) ? native_keyboard_input_count : 0);
+    return ((&native_hid_input_events != nullptr) ? __atomic_load_n(&native_hid_input_events[6], __ATOMIC_RELAXED) : 0) +
+           ((&native_keyboard_input_count != nullptr) ? __atomic_load_n(&native_keyboard_input_count, __ATOMIC_RELAXED) : 0);
 }
 
 static void gpu_dcvs_loop(void *, wait_result_t)
@@ -702,12 +719,23 @@ static void gpu_dcvs_loop(void *, wait_result_t)
     uint64_t last_t = mach_absolute_time();
     uint64_t idle_since = last_t, touch_end = 0, wake_end = 0;
     uint64_t win_busy = 0, win_ns = 0, win_mhz = 0;
+    unsigned inputWake = 1;
+    PE_parse_boot_argn("gpu-dcvs-input-wake", &inputWake, sizeof(inputWake));
     uint32_t touches = user_inputs();
+    unsigned launch = 1;
+    PE_parse_boot_argn("app-boost", &launch, sizeof(launch));
+    uint64_t window = 0, pulse = 0;
+    nanoseconds_to_absolutetime(1200000000ull, &window);
+    nanoseconds_to_absolutetime(80000000ull, &pulse);
+    gInputWake.configure(inputWake, boost_abs, launch ? window : 0, pulse);
     bool idle = false;
-    bool was_screen_off = false;
+    const auto refresh = liuqin::refresh(PE_boot_args());
+    bool pacing = false;
+    bool was_screen_off = false, was_sleeping = false;
 
     for (;;) {
-        IOSleep(was_screen_off ? 128 : 16);
+        if (was_sleeping || was_screen_off) IOSleep(was_sleeping ? 250 : 128);
+        else gInputWake.wait(touch_end, refresh.pollMs(pacing));
         const uint64_t busy = gmu_busy_ticks();
         const uint64_t t = mach_absolute_time();
         uint64_t ns = 0;
@@ -717,6 +745,7 @@ static void gpu_dcvs_loop(void *, wait_result_t)
         last_busy = busy;
         last_t = t;
         if (!ns) continue;
+        gInputWake.acknowledge();
 
         win_busy += busy_ns;
         win_ns += ns;
@@ -729,12 +758,16 @@ static void gpu_dcvs_loop(void *, wait_result_t)
                             (rd(windows[PongGpuCore], 0x2018u) != rd(windows[PongGpuCore], 0x201cu));
 
         IOLockLock(g_dcvs_lock);
+        const bool sleeping = &sheng_system_sleeping != nullptr &&
+                              __atomic_load_n(&sheng_system_sleeping, __ATOMIC_ACQUIRE);
+        was_sleeping = sleeping;
         cur = g_gpu_cur;
         bool &vote_dirty = g_gpu_vote_dirty;
         win_mhz += ns * mhz[cur];
         unsigned want = cur;
-        if (screen_off) {
-            // Drop to absolute lowest OPP (220 MHz, bus 2) immediately while display is off.
+        gInputWake.extend(t, !screen_off && !sleeping, touch_end);
+        if (screen_off || sleeping) {
+            // Keep the lowest OPP even if the panel has not faded yet.
             want = 1;
             idle = true;
             load = {};
@@ -772,6 +805,9 @@ static void gpu_dcvs_loop(void *, wait_result_t)
             if (want > top) want = top;
         }
 
+        // A single quiet sample between frames should not double the next
+        // wait. Return to the idle cadence after the existing 80 ms grace.
+        pacing = !screen_off && !sleeping && (!idle || t < touch_end);
         if (want != cur || vote_dirty) {
             const unsigned bus = PongAdrenoPowerLevels[PongAdrenoPowerLevelCount - want].bus;
             if (PongAdrenoGmuVotePerfLevel(&gmu, want, bus) == PongGpuSuccess) {

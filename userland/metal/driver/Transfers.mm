@@ -164,7 +164,7 @@ void Transfers::generateMipmaps(AdrenoTexture *texture) {
 void Transfers::copyRows(const adreno::CopiedRows &rows, uint32_t words, NSUInteger count, AdrenoIndirectCommands *source,
                          AdrenoIndirectCommands *destination) {
     adreno::Device *gpu = _recording.device->_gpu;
-    if (!adreno::canConvert(gpu)) return _recording.failWithoutMemoryFor(@"a pipeline");
+    if (!adreno::canConvert(gpu, adreno::Conversion::Copy)) return _recording.failWithoutMemoryFor(@"a pipeline");
     Hazards &hazards = _recording.hazards;
     if (_serial) hazards.beginScope();
     _recording.upkeep.retain(source);
@@ -177,8 +177,8 @@ void Transfers::copyRows(const adreno::CopiedRows &rows, uint32_t words, NSUInte
 }
 
 bool Transfers::reset(AdrenoIndirectCommands *commands, NSRange range) {
+    if (!checked::rangeFits(range.location, range.length, commands.size)) return false;
     [commands forget:range];
-    if (NSMaxRange(range) > commands.size) return false;
     if (!commands->_layout.count || !range.length) return true;
     uint32_t nothing[shader::DrawCommands::drawWords];
     std::ranges::fill(nothing, shader::nothing);
@@ -191,9 +191,12 @@ bool Transfers::reset(AdrenoIndirectCommands *commands, NSRange range) {
 }
 bool Transfers::copy(AdrenoIndirectCommands *source, NSRange range, AdrenoIndirectCommands *destination, NSUInteger index) {
     const shader::DrawCommands &layout = source->_layout;
-    if (NSMaxRange(range) > source.size || index + range.length > destination.size || !layout.isLike(destination->_layout)) return false;
+    if (!checked::rangeFits(range.location, range.length, source.size) ||
+        !checked::rangeFits(index, range.length, destination.size) || !layout.isLike(destination->_layout) ||
+        bool(layout.count) != bool(destination->_layout.count)) return false;
+    if (!range.length) return true;
     [destination recall:range of:source at:index];
-    if (!layout.count || !range.length) return true;
+    if (!layout.count) return true;
     const uint32_t copied = layout.copied();
     copyRows({
         .from = [source addressOfCommand:range.location] + copied,

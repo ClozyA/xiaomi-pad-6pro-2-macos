@@ -11,23 +11,52 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 TESTS = Path(__file__).resolve().parents[1] / 'userland/metal/tests'
+driver = TESTS.parent / 'driver'
+for file, symbol in [('Pipeline.mm', 'MTLForwardProgressUsage'), ('TransferCommon.inc', 'MTLTensorPlaneType')]:
+    source = (driver / file).read_text()
+    typed = source.split('#if __MAC_OS_X_VERSION_MAX_ALLOWED >= 270300', 1)[1].split('#else', 1)[0]
+    assert symbol in typed and symbol not in source.replace(typed, '')
+assert (driver / 'Texture.mm').read_text().count('- (float)minLOD {') == 1
 PROGRAMS = {
+    'range checks': ['range_check.cpp'],
+    'heap placement': ['heap_placement.cpp'],
+    'argument layout': ['argument_layout.cpp'],
+    'texture layout': ['texture_layout.cpp'],
+    'sampler cache': ['sampler_cache.cpp'],
+    'submission': ['submission.cpp'],
+    'completion': ['completion.cpp'],
+    'submission batch': ['submission_batch.cpp'],
+    'batch surfaces': ['batch_surfaces.cpp'],
+    'surface usage': ['surface_usage.cpp'],
     'hazards': ['hazards.cpp'],
     'retirement': ['retirement.cpp'],
     'notifications': ['notifications.cpp'],
+    'transfer queue': ['transfer_queue.cpp'],
     'pipeline variants': ['pipeline_variants.cpp'],
     'coded variants': ['coded_variants.cpp'],
+    'function stages': ['function_stage.cpp'],
     'conformance, expectations': ['conformance/host/test_expect.cpp'],
     'conformance, runner': ['conformance/host/test_runner.cpp', 'conformance/Runner.cpp'],
 }
+
+flags = ['-fsanitize=address,undefined', '-fno-sanitize-recover=all']
+if os.name == 'nt':
+    # MinGW lacks fork/poll and the sanitizer runtimes. subprocess supplies the deadlock timeout.
+    del PROGRAMS['conformance, runner']
+    print('SKIP metal conformance runner (POSIX), ASan/UBSan')
+    flags = []
 
 with tempfile.TemporaryDirectory(prefix='liuqin-metal-') as directory:
     def check(item):
         name, sources = item
         program = Path(directory) / name.replace(' ', '-')
-        built = subprocess.run([os.environ.get('CXX', 'c++'), '-std=c++20', '-Wall', '-Wextra', '-Werror', '-pthread', '-fsanitize=address,undefined',
-                                '-fno-sanitize-recover=all', *(str(TESTS / source) for source in sources), '-o', str(program)], capture_output=True, text=True)
-        ran = built if built.returncode else subprocess.run([str(program)], capture_output=True, text=True, timeout=120)
+        options = ['-Dalarm(seconds)=((void)0)'] if os.name == 'nt' and name in ('retirement', 'notifications') else flags
+        if name == 'range checks':
+            options = [*options, '-fno-exceptions']
+        built = subprocess.run([os.environ.get('CXX', 'c++'), '-std=c++20', '-Wall', '-Wextra', '-Werror', '-pthread',
+                                *options, '-I', str(TESTS.parents[2] / 'drivers/LiuqinGpu/core'),
+                                *(str(TESTS / source) for source in sources), '-o', str(program)], capture_output=True, text=True)
+        ran = built if built.returncode else subprocess.run([str(program)], capture_output=True, text=True, timeout=60 if os.name == "nt" else 120)
         return name, ran
 
     with ThreadPoolExecutor(os.cpu_count()) as pool:

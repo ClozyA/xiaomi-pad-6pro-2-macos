@@ -2,6 +2,8 @@
 #import "IndirectCommands.h"
 #import "Dispatches.h"
 
+#include "RangeCheck.h"
+
 #include <algorithm>
 
 namespace {
@@ -61,29 +63,26 @@ enum Setting : uint32_t { SetPipeline, SetRegion, SetKernelBuffer = 0x100, SetTh
 }
 
 - (void)resetWithRange:(NSRange)range {
+    if (!checked::rangeFits(range.location, range.length, self.size)) return;
     [self forget:range];
     for (NSUInteger i = range.location; i < std::min<NSUInteger>(NSMaxRange(range), _layout.count); i++)
         adreno::setDraw(_layout, [self commandAtIndex:i], nullptr);
 }
 
 - (void)forget:(NSRange)range {
-    for (NSUInteger i = range.location; i < NSMaxRange(range); i++) {
-        if (i < _pipelines.size()) _pipelines[i] = nil;
-        if (i < _dispatches.size()) _dispatches[i] = {};
-    }
+    checked::resetCommands(_pipelines, range.location, range.length);
+    checked::resetCommands(_dispatches, range.location, range.length);
 }
 - (void)recall:(NSRange)range of:(AdrenoIndirectCommands *)other at:(NSUInteger)index {
-    const auto copy = [&](const auto &from, auto &to) {
-        if (NSMaxRange(range) <= from.size() && index + range.length <= to.size())
-            std::copy_n(from.begin() + range.location, range.length, to.begin() + index);
-    };
-    copy(other->_pipelines, _pipelines);
-    copy(other->_dispatches, _dispatches);
+    if (!range.length || !checked::rangeFits(range.location, range.length, other.size) ||
+        !checked::rangeFits(index, range.length, self.size)) return;
+    checked::copyCommands(other->_pipelines, range.location, range.length, _pipelines, index);
+    checked::copyCommands(other->_dispatches, range.location, range.length, _dispatches, index);
     _refused = _refused ?: other->_refused;
 }
 
 - (bool)forEachPartOf:(NSRange)range draw:(NS_NOESCAPE void (^)(AdrenoRenderPipeline *, NSRange))draw {
-    if (_refused || NSMaxRange(range) > _layout.count) return false;
+    if (_refused || !checked::rangeFits(range.location, range.length, _layout.count)) return false;
     if (_pipelines.empty()) {
         if (range.length) draw(nil, range);
         return true;
@@ -103,7 +102,7 @@ enum Setting : uint32_t { SetPipeline, SetRegion, SetKernelBuffer = 0x100, SetTh
 }
 
 - (bool)executeRange:(NSRange)range with:(Dispatches &)dispatches {
-    if (_refused || NSMaxRange(range) > _dispatches.size()) return false;
+    if (_refused || !checked::rangeFits(range.location, range.length, _dispatches.size())) return false;
     for (NSUInteger i = range.location; i < NSMaxRange(range); i++) {
         const IndirectDispatch &command = _dispatches[i];
         if (command.barrier) dispatches.wait(bit(UnitCompute), bit(UnitCompute));

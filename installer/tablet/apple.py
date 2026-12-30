@@ -62,6 +62,7 @@ class Remote:
         self.at = self.asked = 0
         self.pieces, self.buffer = deque(), b''
         self.pool, self.ahead = ThreadPoolExecutor(ahead), ahead
+        self.progress_lock = threading.Lock()
         self.stop, self.progress = threading.Event(), progress or (lambda count: None)
 
     def _get(self, at, count):
@@ -80,7 +81,9 @@ class Remote:
                     if not data:
                         raise OSError('the connection ended early')
                     got.extend(data)
-                    self.progress(len(data))
+                    # Pieces arrive concurrently. Publish each increment and its new total together.
+                    with self.progress_lock:
+                        self.progress(len(data))
         persistent(attempt, self.stop)
         return bytes(got)
 
@@ -208,8 +211,7 @@ def ready():
 
 
 class Archive:
-    """An Apple Encrypted Archive (profile 1) read in order from STREAM. clusters() gives one list of (offset, plain bytes) futures after the
-    other; `state` between two of them is enough to go on later from there."""
+    """Read a profile 1 archive in order. Save state between clusters to resume with a new archive."""
 
     def __init__(self, stream, total, key=None, workers=4):
         self.stream, self.total = stream, total
@@ -306,8 +308,9 @@ class Archive:
                 while jobs:
                     jobs.popleft().result()
             except BaseException:
-                for job in jobs:
-                    job.cancel()
+                # No segment may outlive the stream or the partition fd. Joining the
+                # pool also covers an interrupted result() on an already popped job.
+                self.pool.shutdown(wait=True, cancel_futures=True)
                 raise
             self.mac, self.done = macs[:32], offset
             self.cluster += 1

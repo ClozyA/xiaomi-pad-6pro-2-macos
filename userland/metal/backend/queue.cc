@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
 #include <algorithm>
 #include "device.h"
+#include "submission.h"
 #include "tu_cmd_buffer.h"
 
 namespace adreno {
@@ -44,36 +45,19 @@ static void moveToHeap(tu_cmd_buffer *cmd, uint64_t address) {
     }
 }
 
-static std::vector<GpuPoint> points(std::span<const EventPoint> events) {
-    std::vector<GpuPoint> result;
-    for (const EventPoint &point : events)
-        result.push_back({point.event->handle, point.value});
-    return result;
-}
-
 uint64_t submit(Device *d, Queue *queue, std::span<const VkCommandBuffer> commands, std::span<const SurfaceUse> surfaces,
                 std::span<const EventPoint> waits, std::span<const EventPoint> signals) {
-    std::vector<GpuSurfaceUse> uses;
-    for (const SurfaceUse &use : surfaces)
-        uses.push_back({.bo = tu_darwin_handle(tu_device_memory_from_handle(use.surface)->bo),
-                        .access = uint32_t(use.written ? GpuSurfaceRead | GpuSurfaceWrite : GpuSurfaceRead)});
-    const std::vector<GpuPoint> waited = points(waits), signalled = points(signals);
-    std::vector<vk_command_buffer *> buffers;
-    for (VkCommandBuffer handle : commands)
-        buffers.push_back(vk_command_buffer_from_handle(handle));
-    vk_queue_submit job = {.command_buffer_count = uint32_t(buffers.size()), .command_buffers = buffers.data()};
+    PackedSubmission<vk_command_buffer *> packed(commands, surfaces, waits, signals,
+        [](VkDeviceMemory surface) { return tu_darwin_handle(tu_device_memory_from_handle(surface)->bo); },
+        [](VkCommandBuffer handle) { return vk_command_buffer_from_handle(handle); });
 
     std::lock_guard lock(state(d).submitting);
     for (VkCommandBuffer handle : commands)
         moveToHeap(tu_cmd_buffer_from_handle(handle), heapAddress(d));
-    queue->surfaces = uses;
-    queue->waits = waited;
-    queue->signals = signalled;
-    queue->value = 0;
-    const bool accepted = queue->tu.vk.driver_submit(&queue->tu.vk, &job) == VK_SUCCESS;
-    if (queue->value)                                  // the first jobs of a refused submission may be running
-        state(d).jobs.add(queue, queue->value);
-    return accepted ? queue->value : 0;
+    return submitPacked(queue, state(d).jobs, packed, [&](auto buffers) {
+        vk_queue_submit job = {.command_buffer_count = uint32_t(buffers.size()), .command_buffers = buffers.data()};
+        return queue->tu.vk.driver_submit(&queue->tu.vk, &job) == VK_SUCCESS;
+    });
 }
 
 uint64_t completed(const Queue *queue) { return kernel::slot(queue->kernel.value_slot); }

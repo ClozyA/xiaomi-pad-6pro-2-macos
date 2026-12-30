@@ -2,6 +2,7 @@
 """Host checks of package/BatteryReserve.h: when macOS is told that the tablet runs on its battery, and when it has to sleep."""
 import os
 import subprocess
+from host_flags import ASAN
 import tempfile
 from pathlib import Path
 
@@ -63,6 +64,6 @@ int main(void) {
 with tempfile.TemporaryDirectory() as folder:
     source, binary = Path(folder, 'main.c'), Path(folder, 't')
     source.write_text(MAIN)
-    subprocess.run([os.environ.get('CC') or 'cc', '-std=c11', '-Wall', '-Wextra', '-Werror', '-fsanitize=address,undefined', '-I',
+    subprocess.run([os.environ.get('CC') or 'cc', '-std=c11', '-Wall', '-Wextra', '-Werror', *ASAN, '-I',
                     str(ROOT / 'package'), str(source), '-o', str(binary)], check=True)
     raise SystemExit(subprocess.run([str(binary)]).returncode)

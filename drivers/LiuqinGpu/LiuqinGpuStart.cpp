@@ -5,9 +5,11 @@
 #include <IOKit/IOLib.h>
 #include <kern/thread.h>
 #include <mach/vm_param.h>
+#include <pexpert/pexpert.h>
+
+extern "C" volatile int32_t native_backlight_stats[16] __attribute__((weak_import));
 
 namespace {
-enum : uint32_t {LooksPerSecond=1000/LiuqinGpuWatchdog::LookMs,DescribeLooks=60*LooksPerSecond};
 enum : uint32_t {HangReported=1,HangRing=2};           /* the GPU says it stands still; the ring takes nothing any more */
 struct LiuqinGpu {
     LiuqinGpuBoard board;
@@ -45,19 +47,35 @@ void watch(void *self,wait_result_t)
     auto *g=static_cast<LiuqinGpu *>(self);
     thread_set_thread_name(current_thread(),"liuqin-gpu-watch");
     LiuqinGpuWatchdog dog;
-    for(unsigned look=1;;++look) {
-        assert_wait_timeout(event_t(&g->hang),THREAD_UNINT,LiuqinGpuWatchdog::LookMs,NSEC_PER_MSEC);
+    int diag=0;
+    PE_parse_boot_argn("diag",&diag,sizeof diag);
+    unsigned wait=LiuqinGpuWatchdog::LookMs;
+    uint64_t lastTick=a830Now(),lastDescribe=lastTick;
+    for(;;) {
+        assert_wait_timeout(event_t(&g->hang),THREAD_UNINT,wait,NSEC_PER_MSEC);
         if(__atomic_load_n(&g->hang,__ATOMIC_ACQUIRE))thread_wakeup(event_t(&g->hang));   /* it came before the wait */
         thread_block(THREAD_CONTINUE_NULL);
         uint64_t address=0;
-        if(g->board.fault(&address))g->device.faulted(address);
-        if(look%LooksPerSecond==0)g->device.tick();
+        const bool fault=g->board.fault(&address);
+        if(fault)g->device.faulted(address);
+        uint64_t now=a830Now();
+        if(a830AbsToNs(now-lastTick)>=NSEC_PER_SEC) {
+            lastTick=now;
+            g->device.tick();
+        }
         const uint32_t fence=__atomic_load_n(g->board.fence,__ATOMIC_ACQUIRE);
-        const char *stuck=dog.look(fence==g->board.ring->lastSubmitted(),g->board.progress()*31+fence,g->board.busy());
-        if(const uint32_t how=__atomic_exchange_n(&g->hang,0,__ATOMIC_ACQ_REL))
+        const bool idle=fence==g->board.ring->lastSubmitted(),busy=g->board.busy();
+        const char *stuck=dog.look(idle,g->board.progress()*31+fence,busy);
+        const uint32_t how=__atomic_exchange_n(&g->hang,0,__ATOMIC_ACQ_REL);
+        if(how)
             recover(g,how&HangReported?"hang detected by the GPU":"the ring takes nothing any more",how&HangReported);
         else if(stuck)recover(g,stuck,true);
-        if(look%DescribeLooks==0) {
+        const bool screenOff=&native_backlight_stats!=nullptr && native_backlight_stats[0]>=3 &&
+                             __atomic_load_n(&native_backlight_stats[2],__ATOMIC_ACQUIRE)==0;
+        wait=fault || how || stuck?LiuqinGpuWatchdog::LookMs:LiuqinGpuWatchdog::waitMs(idle,busy,screenOff);
+        if(how || stuck)now=a830Now();
+        if(diag==1 && a830AbsToNs(now-lastDescribe)>=60ULL*NSEC_PER_SEC) {
+            lastDescribe=now;
             static char text[8192];
             g->device.describe(text,sizeof text);
             for(char *line=text,*end;*line;line=end) {

@@ -13,12 +13,13 @@ struct Screen {
     Queue *queue;
     GpuScreen shape;
     Allocation pixels, record;
+    VkCommandBuffer turn;
 };
 
 bool makeScreen(Device *d, Screen *out) {
     *out = {.device = d};
-    if (kernel::call(GpuMethodScreen, nullptr, 0, &out->shape, sizeof(out->shape)) != KERN_SUCCESS || !canConvert(d) ||
-        importScreen(d, &out->pixels) != KERN_SUCCESS)
+    if (kernel::call(GpuMethodScreen, nullptr, 0, &out->shape, sizeof(out->shape)) != KERN_SUCCESS ||
+        !canConvert(d, Conversion::Turn) || importScreen(d, &out->pixels) != KERN_SUCCESS)
         return false;
     if (uint64_t(out->shape.bytes_per_row) * out->shape.height <= out->pixels.bytes &&
         allocate(d, sizeof(ScreenRows), alignof(ScreenRows), Storage::Shared, &out->record)) {
@@ -38,16 +39,30 @@ bool fits(const Screen &screen, const GpuFrame &frame) {
            frame.height % screenBlock == 0 && frame.bytes_per_row / pixel >= frame.width && frame.bytes_per_row % 4 == 0;
 }
 
-bool show(const Screen &screen, const GpuFrame &frame) {
+// Only the record address and panel dimensions are encoded. The source address,
+// stride and format live in ScreenRows and are replaced after the preceding wait.
+bool prepareTurn(Screen &screen) {
+    if (screen.turn)
+        return true;
+    Device *d = screen.device;
+    screen.turn = begin(d, VK_COMMAND_BUFFER_LEVEL_PRIMARY, nullptr, true);
+    if (!screen.turn)
+        return false;
+    convert(d, screen.turn, Conversion::Turn, screen.record.address, screen.shape.width / screenBlock, screen.shape.height / screenBlock);
+    if (vkEndCommandBuffer(screen.turn) == VK_SUCCESS)
+        return true;
+    recycle(d, screen.turn);
+    screen.turn = VK_NULL_HANDLE;
+    return false;
+}
+
+bool show(Screen &screen, const GpuFrame &frame) {
     Device *d = screen.device;
     Allocation pixels;
     if (!fits(screen, frame) || importFrame(d, frame.sequence, &pixels) != KERN_SUCCESS)
         return false;
     uint64_t value = 0;
-    VkCommandBuffer commands = VK_NULL_HANDLE;
-    if (uint64_t(frame.bytes_per_row) * frame.height <= pixels.bytes)
-        commands = begin(d, VK_COMMAND_BUFFER_LEVEL_PRIMARY, nullptr);
-    if (commands) {
+    if (uint64_t(frame.bytes_per_row) * frame.height <= pixels.bytes && prepareTurn(screen)) {
         // The job before was waited for, so nothing reads the record.
         *static_cast<ScreenRows *>(screen.record.contents) = {
             .frame = pixels.address,
@@ -58,14 +73,14 @@ bool show(const Screen &screen, const GpuFrame &frame) {
             .half = frame.format != GpuFrameBgra,
             .linear = frame.format == GpuFrameHalfLinear,
         };
-        convert(d, commands, Conversion::Turn, screen.record.address, screen.shape.width / screenBlock, screen.shape.height / screenBlock);
         const SurfaceUse use = {pixels.memory, false};
-        if (vkEndCommandBuffer(commands) == VK_SUCCESS)
-            value = submit(d, screen.queue, {&commands, 1}, {&use, 1}, {}, {});
+        value = submit(d, screen.queue, {&screen.turn, 1}, {&use, 1}, {}, {});
     }
     const bool shown = value && wait(d, screen.queue, value, UINT64_MAX) && newestFault(screen.queue) < value;
-    if (commands)
-        recycle(d, commands);
+    if (!shown && screen.turn) {
+        recycle(d, screen.turn);
+        screen.turn = VK_NULL_HANDLE;
+    }
     free(d, pixels);
     return shown;
 }
@@ -87,6 +102,8 @@ void showFrames(Device *d) {
         kernel::call(GpuMethodFrameDone, GpuFrameDone{.sequence = frame.sequence, .status = uint32_t(status)});
     }
     kernel::call(GpuMethodFrameDone, GpuFrameDone{});  // no more from here
+    if (screen.turn)
+        recycle(d, screen.turn);
     freeQueue(d, screen.queue);
     free(d, screen.record);
     free(d, screen.pixels);

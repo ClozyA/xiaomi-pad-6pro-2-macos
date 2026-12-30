@@ -35,7 +35,7 @@ diff --git a/bsd/vm/vm_unix.c b/bsd/vm/vm_unix.c
  
  SYSCTL_INT(_vm, OID_AUTO, shared_region_unnest_logging, CTLFLAG_RW | CTLFLAG_LOCKED,
      &shared_region_unnest_logging, 0, "");
-@@ -831,6 +842,10 @@ log_unnest_badness(
+@@ -830,6 +841,10 @@ log_unnest_badness(
  {
  	struct timeval  tv;
  
@@ -43,9 +43,9 @@ diff --git a/bsd/vm/vm_unix.c b/bsd/vm/vm_unix.c
 +	if (s < lowest_unnestable_addr) {
 +		__atomic_fetch_add(&shared_region_unnest_unexpected, 1, __ATOMIC_RELAXED);
 +	}
- 	int mode = 0;
+ 	extern int lq_exec_log;
  	if (shared_region_unnest_logging == 0 ||
- 	    ((!strcmp(current_proc()->p_comm, "digest-service") || !strcmp(current_proc()->p_comm, "xpcproxy")) &&
+ 	    (lq_exec_log == 2 && (!strcmp(current_proc()->p_comm, "digest-service") ||
 diff --git a/osfmk/vm/vm_shared_region.c b/osfmk/vm/vm_shared_region.c
 --- a/osfmk/vm/vm_shared_region.c
 +++ b/osfmk/vm/vm_shared_region.c

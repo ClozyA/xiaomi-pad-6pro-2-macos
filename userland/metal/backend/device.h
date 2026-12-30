@@ -4,10 +4,11 @@
 #include <atomic>
 #include <deque>
 #include <mutex>
-#include <unordered_map>
 #include <vector>
 
 #include "adreno.h"
+#include "completion.h"
+#include "sampler_cache.h"
 #include "tu_device.h"
 #include "tu_knl_darwin.h"
 #include "util/vma.h"
@@ -21,22 +22,14 @@ struct Queue : tu_darwin_queue {
 
 // The jobs the GPU has not finished, oldest first. The kernel keeps whole allocations until the jobs that use them are done; this tells
 // when a part of one, a range of a shared block or a slot of the heap, can be used again.
-class Jobs {
+class Jobs : public JobFifo<Queue> {
 public:
-    uint64_t newest() const { return added.load(std::memory_order_acquire); }
-    bool done(uint64_t job);
-    void add(Queue *, uint64_t value);
-
+    uint64_t completedThrough();
     Queue *open(tu_device *);
     void close(Queue *);                               // for good once its last job is done
 
 private:
-    struct Job { Queue *queue; uint64_t value; };
     static void drop(Queue *);
-
-    std::mutex mutex;                                  // also guards Turnip's list of queues
-    std::deque<Job> unfinished;
-    std::atomic<uint64_t> added = 0;
 };
 
 // Memory cut into ranges, for requests too small to have their own.
@@ -53,8 +46,6 @@ struct Pool {
     std::deque<Range> freed;                           // and maybe still in use by the GPU
 };
 
-struct SamplerHash { size_t operator()(const shader::SamplerState &) const; };
-
 struct Heap {
     std::mutex mutex;
     Allocation memory{};
@@ -63,9 +54,7 @@ struct Heap {
     std::vector<uint32_t> free[2 + maxLevels];         // by how many slots there are in a row
     std::vector<uint8_t> counts;                       // which is kept at the first of them
     std::deque<std::pair<uint64_t, uint32_t>> freed;   // job, slot
-    struct Sampler { uint32_t slot, uses; };
-    std::unordered_map<shader::SamplerState, Sampler, SamplerHash> samplers;
-    std::unordered_map<uint32_t, shader::SamplerState> samplerAt;
+    SamplerCache samplerCache;
 };
 
 struct State : Device {
@@ -78,7 +67,7 @@ struct State : Device {
     std::mutex submitting;
     Jobs jobs;
     std::mutex conversionsMutex;
-    VkPipeline conversions[conversionCount] = {};                   // by Conversion
+    std::atomic<VkPipeline> conversions[conversionCount] = {};     // published once per Conversion, live with the device
 };
 
 inline State &state(Device *device) { return *static_cast<State *>(device); }

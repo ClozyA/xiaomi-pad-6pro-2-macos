@@ -39,9 +39,9 @@ IOSurfaceRef extendedSurface(NSUInteger width, NSUInteger height) {
 }
 constexpr NSUInteger RGB10A8_2P_XR10 = 550;                // which Metal's public header does not name
 
-id<MTLTexture> textureOf(IOSurfaceRef surface, MTLPixelFormat format, NSUInteger plane = 0) {
+id<MTLTexture> textureOf(IOSurfaceRef surface, MTLPixelFormat format, NSUInteger plane = 0, MTLTextureUsage usage = anyUse) {
     MTLTextureDescriptor *descriptor = textureDescriptor(format, IOSurfaceGetWidthOfPlane(surface, plane), IOSurfaceGetHeightOfPlane(surface, plane),
-                                                         anyUse);
+                                                         usage);
     descriptor.storageMode = MTLStorageModeShared;
     id<MTLTexture> made = [device newTextureWithDescriptor:descriptor iosurface:surface plane:plane];
     require(made, @"no texture of the surface: %zux%zu, format %lu, %zu bytes per row", IOSurfaceGetWidth(surface), IOSurfaceGetHeight(surface),
@@ -391,7 +391,7 @@ kernel void run(texture2d<float> image [[texture(0)]], texture2d<float, access::
     for (const auto &tested : formats) {
         const MTLPixelFormat format = MTLPixelFormat(tested.pixels);
         IOSurfaceRef made = tested.code ? surface(width, height, tested.code, tested.bytes) : extendedSurface(width, height);
-        id<MTLTexture> image = textureOf(made, format);
+        id<MTLTexture> image = textureOf(made, format, 0, tested.code ? MTLTextureUsageUnknown : anyUse);
         id<MTLRenderPipelineState> blend = pipeline(@R"metal(
 vertex float4 v(uint id [[vertex_id]]) { return cover(id); }
 fragment float4 f(float4 position [[position]], constant float4 &color [[buffer(0)]]) {
@@ -404,6 +404,13 @@ fragment float4 f(float4 position [[position]], constant float4 &color [[buffer(
             attachment.destinationRGBBlendFactor = attachment.destinationAlphaBlendFactor = MTLBlendFactorOneMinusSourceAlpha;
         });
         for (int pass = 0; pass < 2; pass++) {
+            // Load the first pass through the opposite transfer function's view of the same plane.
+            if (pass && tested.code) {
+                const MTLPixelFormat otherFormat = MTLPixelFormat(tested.pixels ^ 1);
+                id<MTLTexture> parent = textureOf(made, otherFormat, 0, anyUse | MTLTextureUsagePixelFormatView);
+                image = [parent newTextureViewWithPixelFormat:format];
+                require(image, @"no XR view from %lu to %lu", NSUInteger(otherFormat), tested.pixels);
+            }
             MTLRenderPassDescriptor *onto = passTo(image, MTLClearColorMake(under[0], under[1], under[2], under[3]));
             if (pass) onto.colorAttachments[0].loadAction = MTLLoadActionLoad;
             render(onto, ^(id<MTLRenderCommandEncoder> encoder) {

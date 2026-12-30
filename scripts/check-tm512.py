@@ -4,9 +4,14 @@
 import os
 import runpy
 import sys
+import tempfile
+import tomllib
 import types
 from pathlib import Path
-from unittest.mock import patch
+from unittest import TestCase
+from unittest.mock import Mock, patch
+
+import liuqin_variant
 
 ROOT = Path(__file__).resolve().parents[1]
 if not __debug__:
@@ -25,17 +30,21 @@ class Done(Exception):
 class UI:
     def choose(self, title, text, items, **kw):
         assert "online" not in {i["id"] for i in items}
-        assert "TM512" in kw["note"]
+        if title == "社区适配的版本":
+            return "go"
+        assert "天马屏" in kw["note"] and "512 GB" in kw["note"]
         print("menu", [i["id"] for i in items])
         raise Done
 
     def ask(self, kind, **kw):
         assert kind == "share" and kw["value"] == 128 and kw["total"] == 463
+        assert kw["least"] == 0 and kw["android_least"] == 16
         print("share default OK")
         raise Done
 
 
 tab = NS(
+    model=m["model"].Model(12 << 30, 124212218 * 4096, "dsi_display0=m81_36_02_0a"),
     battery=lambda: None,
     present=NS(android=True, macos=None, about={}),
     storage=NS(macos=None, room=463),
@@ -51,13 +60,41 @@ def check(fn):
     raise AssertionError
 
 
+test = TestCase()
+assert m["RELEASE"] == m["LATEST"] == ""
+with patch.object(m["net"], "fetch") as fetch:
+    with test.assertRaises(m["Refused"]):
+        i.newer()
+    for release, latest in (("", ""), ("http://localhost/api", ""), ("", "http://localhost/")):
+        with patch.dict(i.open.__globals__, RELEASE=release, LATEST=latest), test.assertRaises(m["Refused"]):
+            i.open("installer.json")
+    fetch.assert_not_called()
+
 check(i.home)
 i.asked()
-i.pack = NS(version="0.1.7", system={"image_bytes": 17603493888})
+i.pack = NS(version="0.2.6", models=dict(memory=[12], touch=[0, 1]), choose=Mock(), system={"image_bytes": 17603493888})
 i.unfinished = lambda: None
 i.ready = lambda: None
 check(i.home)
 check(i.install)
+tab.present.macos = b"installed"
+tab.mounted_macos = lambda: True
+check(i.home)
+
+i.pack.choose.assert_called_once_with(12)
+for memory, touch in (([8], [0, 1]), ([12], [0])):
+    wrong = NS(models=dict(memory=memory, touch=touch))
+    with test.assertRaises(m["Refused"]):
+        m["Installer"](UI(), tab, wrong).update()
+for ram, last in ((12, 124212218), (8, 30491642)):
+    config = liuqin_variant.board_for(ROOT, ram)
+    assert tomllib.loads(liuqin_variant.toml_text(config)) == config
+    assert config["userdata"]["last_lba"] == last
+    defaults = config["payload"]["kernel_args"]
+    assert [a for a in defaults if a.startswith("touch-fw=")] == ["touch-fw=1"]
+    assert sorted(a for a in defaults if a.partition("=")[0] in {"vsync", "vsync-fixed", "dpu-scanout"}) == [
+        "dpu-scanout=0", "vsync-fixed=1", "vsync=60"]
+print("PASS: TM512 refuses online updates and mismatched packs")
 
 # Run the upstream partition round trips without allocating a 512 GB file.
 import disk
@@ -71,7 +108,7 @@ class Sparse:
         self.at = 0
 
     def __call__(self, path, mode):
-        assert str(path) == "disk.img"
+        assert Path(path).name == "disk.img"
         if mode == "wb":
             self.sectors.clear()
         self.at = 0
@@ -92,8 +129,10 @@ class Sparse:
     def truncate(self, size):
         self.size = size
 
-    def seek(self, offset):
-        self.at = offset
+    def seek(self, offset, whence=os.SEEK_SET):
+        assert whence in (os.SEEK_SET, os.SEEK_END)
+        self.at = offset + (self.size if whence == os.SEEK_END else 0)
+        return self.at
 
     def write(self, data):
         assert self.at + len(data) <= self.size
@@ -107,6 +146,15 @@ class Sparse:
         return bytes(self.sectors.get(at, 0) for at in range(self.at - n, self.at))
 
 
+checks["tablets"]()
+checks["accounts"]()
+checks["crowded"]()
+checks["passwords"]()
+
+with tempfile.TemporaryDirectory() as folder:
+    checks["releases"](Path(folder))
+    checks["pages"]()
+
 drive = Sparse()
 with (
     patch.object(disk, "open", drive, create=True),
@@ -114,3 +162,11 @@ with (
     patch.object(os, "fsync", lambda fd: None),
 ):
     checks["partitions"](Path("."))
+    with tempfile.TemporaryDirectory() as folder:
+        def write_at(fd, data, at):
+            os.lseek(fd, at, os.SEEK_SET)
+            return os.write(fd, data)
+
+        # GPT stays in Sparse. The Android wipe targets are tiny files in this folder.
+        with patch.object(os, "pwrite", write_at, create=True):
+            checks["given_back"](Path(folder))

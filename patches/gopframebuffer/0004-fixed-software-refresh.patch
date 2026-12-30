@@ -1,0 +1,57 @@
+diff --git a/NativeLegacyDisplay.cpp b/NativeLegacyDisplay.cpp
+--- a/NativeLegacyDisplay.cpp
++++ b/NativeLegacyDisplay.cpp
+@@ -376,11 +376,8 @@
+ // work-loop timer stands in for it while at least one client has vsync notifications enabled. Events: 0 armed, 1 sent, 2 idle (no client),
+ // 3 late (deadline passed, cadence restarted), 4 started, 5 refresh properties reported at that rate.
+ extern "C" void native_legacy_vsync_notify(void *display,uint64_t timestamp,uint64_t continuousTime,uint64_t interval);
+-// The panel's refresh rate in Hz for the tick and the refresh properties below (0: none, the render server's own 1/60 s). By default
+-// boot-arg vsync; a platform may answer otherwise (its display device's mode).
+-extern "C" __attribute__((weak)) unsigned native_legacy_refresh_hz(void) {
+-    unsigned hz=0;PE_parse_boot_argn("vsync",&hz,sizeof(hz));return hz;
+-}
++// liuqin validates one fixed software target for all timing consumers.
++extern "C" unsigned native_legacy_refresh_hz(void);
+ // The unchanged original setDisplayRefreshProperties: publishes IOMFBDisplayRefresh from slot 301 (getRefreshAttributes below).
+ extern "C" bool native_legacy_set_refresh_properties(void *display);
+ extern "C" void native_legacy_vsync_observed(unsigned event,unsigned hz);
+@@ -774,7 +771,8 @@
+ #endif
+     }
+     void startDirect() {
+-        unsigned mode=0;PE_parse_boot_argn("dpu-scanout",&mode,sizeof(mode));
++        // Never map the SM8550 direct-scanout backend on SM8475.
++        const unsigned mode=0;
+         if(mode<2 || !&native_ufs_dpu_map || !&native_ufs_dpu_state || !(native_ufs_dpu_state>>31) || !primary)return;
+         if(native_legacy_turned)return;   // the pipes would show the compositor's landscape surfaces unturned
+         IODeviceMemory *memory=IODeviceMemory::withRange(0xae01000,0x8f000);
+@@ -1514,7 +1512,7 @@
+         nanoseconds_to_absolutetime(150000ull,&latchPollAbs);
+         if(vsyncInterval && vsyncPllMaxSlew>vsyncInterval/4)vsyncPllMaxSlew=vsyncInterval/4;
+         vsyncHz=hz;vsyncTimer=timer;native_legacy_vsync_observed(4,hz);
+-        unsigned hwVb=1;PE_parse_boot_argn("gop-hw-vblank",&hwVb,sizeof(hwVb));
++        const unsigned hwVb=0; // ABL/GOP has no verified vblank source.
+         if(hwVb && &sheng_dpu_vblank_register) {
+             vblankWakeSource=IOInterruptEventSource::interruptEventSource(this,&NativeLegacyDisplay::hwVblankFired);
+             if(vblankWakeSource && loop->addEventSource(vblankWakeSource)==kIOReturnSuccess) {
+@@ -2374,7 +2372,7 @@
+     // has no timing generator), and the pixel clock from it. The color element is 8-bit RGB SDR with sRGB chromaticities. The
+     // physical size comes only from the provider's dot pitch; without one it is left out, as no panel size is known here.
+     bool publishDisplayAttributes(uint32_t width,uint32_t height) {
+-        unsigned hz=60;PE_parse_boot_argn("vsync",&hz,sizeof(hz));if(!hz || hz>240)hz=60;
++        const unsigned hz=native_legacy_refresh_hz();
+         uint8_t timingData[80]={};
+         uint32_t hTotal=width+160,vTotal=height+23;
+         auto word=[&](unsigned offset,uint32_t value){memcpy(timingData+offset,&value,4);};
+@@ -2470,7 +2468,10 @@
+         memcpy(edid+25,srgb,10);
+         for(unsigned i=38;i<54;++i)edid[i]=0x01;   // no standard timings
+         // Detailed timing: the derived reduced-blanking timing of publishDisplayAttributes (blanking 160 x 23, sync 32 x 6, front 48 x 3).
+-        unsigned hz=60;PE_parse_boot_argn("vsync",&hz,sizeof(hz));if(!hz || hz>240)hz=60;
++        // EDID 1.4's 16-bit clock cannot encode either high rate at
++        // 2880x1800. Keep a valid compatibility DTD instead of clipping
++        // to a fictitious rate. IOAV and IOMFB carry the software target.
++        const unsigned hz=60;
+         const uint32_t hBlank=160,vBlank=23,hFront=48,hSync=32,vFront=3,vSync=6;
+         uint64_t clock=(uint64_t)(width+hBlank)*(height+vBlank)*hz/10000;if(clock>0xffff)clock=0xffff;
+         uint8_t *d=edid+54;

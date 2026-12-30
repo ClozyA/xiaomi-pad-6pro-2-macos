@@ -102,9 +102,9 @@ static void lock(P *p) {w(p, CS35_TEST_KEY, 0xccu); w(p, CS35_TEST_KEY, 0x33u);}
 unsigned cs35_init_program(Cs35Step *out, unsigned slot, unsigned gain, int vol)
 {
     P p = {out, 0};
-    if (gain > 20u) gain = 20u;
+    if (gain > CS35_GAIN_MAX) gain = CS35_GAIN_MAX;
     if (vol > 0) vol = 0;
-    if (vol < -816) vol = -816;
+    if (vol < CS35_VOL_MIN) vol = CS35_VOL_MIN;
     r(&p, CS35_DEVID);
     r(&p, CS35_REVID);
     r(&p, CS35_IRQ1_STATUS4);                       /* OTP_BOOT_DONE */

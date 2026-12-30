@@ -185,6 +185,12 @@ private:
     A830Call *sweeper_=nullptr,*worker_=nullptr;
     GpuConnection *connections_=nullptr;
     GpuSurface *surfaces_=nullptr;
+    // Borrowed under lock_. Only descriptor lookups establish the first matching frame.
+    struct SurfaceLookup {
+        GpuSurface *objects[3],*frames[3];
+    } recent_{};
+    GpuSurface *lookupLocked(void *surface,IOMemoryDescriptor *frame);
+    void forgetLocked(GpuSurface *);
     GpuSurface *asked_=nullptr,**asked_last_=&asked_;  /* in the order they were asked for */
     GpuTimes submits_,arrivals_;                       /* of a submission's call; from asking for a surface's pages until they are the GPU's */
     uint32_t longest_[3]={};                           /* the longest submission's parts, us: its place in the line, the marks, the ring */

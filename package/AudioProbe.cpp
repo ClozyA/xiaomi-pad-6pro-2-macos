@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
 // liuqin: 16 identifies amps, 17 probes an unstarted DSP sink, 18 compares factory trim against reset-state registers while muted.
-// The retained playback implementation below is not selectable until board-specific protection has been verified.
-// Original sheng playback modes (bits: 1 serve, 2 play a test tone first, 4 bring up the microphone
+// audio=5 serves playback and capture. setupAmps() configures direct ASP RX1 playback via cs35_init_program();
+// software gain limits do not establish speaker excursion or thermal protection.
+// Modes (bits: 1 serve, 2 play a test tone first, 4 bring up the microphone
 // path, 8 press the power button once at 150 s for the lock sound; needs adsp=2). One kernel thread brings the path up in order:
 //   1  pass-through stream mapping in the apps SMMU for the DSP's audio streams, and the DSP's period buffers
-//   2  pins: secondary MI2S to the LPASS function, the two amplifier I2C buses, the shared amplifier reset (low 2 ms, then high)
-//   3  QUP clocks and the two GENI I2C engines (QUP1 SE5, QUP2 SE0) at 400 kHz from the 19.2 MHz DFS level
-//   4  the six CS35L43 amplifiers: identity and configuration (ShengCs35l43.c)
+//   2  tertiary MI2S, the two amplifier I2C buses and per-amplifier reset pins
+//   3  QUP clocks and the two GENI I2C engines (QUP2 SE0 and SE2)
+//   4  the four CS35L41 amplifiers: identity and configuration (LiuqinCs35l41.c)
 //   5  the audio DSP: "adsp_apps" packet router channel, framework readiness, speaker device and playback stream graphs
 //      (ShengAudioReach.c), buffer mapping
 //   6  the audio service (ShengAudioService.cpp) that iOS's audio server plug-in opens; with audio=2 a 750 Hz test tone plays first
@@ -158,7 +159,8 @@ struct Audio {
     uint32_t ringHead, ringCount, token, handle;
     volatile uint32_t up;
     uint32_t toneMs, atten, mode;
-    uint32_t ampGain, ampVolAtten;     // CS35L41 PCM gain code and digital attenuation (1/8 dB), audio-gain / audio-vol-att
+    uint32_t ampGain;
+    int ampVolume;                     // signed digital volume in 1/8 dB
     // The shared memory of the service (ShengAudioAbi.h).
     OSSharedPtr<IOBufferMemoryDescriptor> control, outRing, inRing;
     ShengAudioControl *ctl;
@@ -403,12 +405,20 @@ bool setupBus(unsigned b) {
     return true;
 }
 
+static int amplifierVolume() {
+    uint64_t attenuation = -CS35_VOL_DEFAULT;
+    PE_parse_boot_argn("audio-vol-att", &attenuation, sizeof attenuation);
+    // Saturate before narrowing or negating, including negative arguments parsed as unsigned.
+    if (attenuation > (uint64_t)(-CS35_VOL_MIN)) return CS35_VOL_MIN;
+    return -(int)attenuation;
+}
+
 bool setupAmps() {
     Cs35Step steps[CS35_MAX_STEPS];
     Cs35Run run;
     int32_t found = 0;
     for (unsigned amp = 0; amp < CS35_AMPS; ++amp) {
-        const unsigned n = cs35_init_program(steps, cs35_slot(amp), gAudio.ampGain, -(int)gAudio.ampVolAtten);
+        const unsigned n = cs35_init_program(steps, cs35_slot(amp), gAudio.ampGain, gAudio.ampVolume);
         const bool ok = runProgram(amp, steps, n, run);
         native_audio_amps[amp][0] = run.reads[0];
         native_audio_amps[amp][1] = run.reads[1];
@@ -1322,11 +1332,10 @@ extern "C" void sheng_audio_probe(void) {
     gAudio.toneMs = (mode & 2) ? 1500 : 0;
     gAudio.atten = 30;
     gAudio.ampGain = CS35_GAIN_DEFAULT;
-    gAudio.ampVolAtten = (uint32_t)(-CS35_VOL_DEFAULT);
     PE_parse_boot_argn("audio-tone-ms", &gAudio.toneMs, sizeof gAudio.toneMs);
     PE_parse_boot_argn("audio-atten", &gAudio.atten, sizeof gAudio.atten);
     PE_parse_boot_argn("audio-gain", &gAudio.ampGain, sizeof gAudio.ampGain);
-    PE_parse_boot_argn("audio-vol-att", &gAudio.ampVolAtten, sizeof gAudio.ampVolAtten);
+    gAudio.ampVolume = amplifierVolume();
     PE_parse_boot_argn("audio-intf", &ar_speaker_intf, sizeof ar_speaker_intf);
     PE_parse_boot_argn("audio-sd", &ar_speaker_sd, sizeof ar_speaker_sd);
     native_audio_stats[0] = 1;

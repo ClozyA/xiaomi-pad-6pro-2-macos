@@ -1,16 +1,10 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
 #include "device.h"
-#include "util/hash_table.h"
 
 namespace adreno {
 
 // What an unbound texture is read and written through is a descriptor of zeroes, so these are never given to anyone.
 constexpr uint32_t emptySlots = 1 + maxLevels, firstCapacity = 1024;
-
-size_t SamplerHash::operator()(const shader::SamplerState &state) const {
-    static_assert(std::is_trivially_copyable_v<shader::SamplerState> && sizeof(shader::SamplerState) == 24, "hashed as bytes");
-    return _mesa_hash_data(&state, sizeof(state));
-}
 
 uint64_t heapAddress(Device *d) { return state(d).heap.address.load(std::memory_order_acquire); }
 
@@ -47,11 +41,10 @@ bool makeHeap(Device *d) {
 // COUNT slots in a row. They stay together, for the next one who wants as many.
 static uint32_t reserve(Device *d, uint32_t count) {
     Heap &heap = state(d).heap;
-    while (!heap.freed.empty() && state(d).jobs.done(heap.freed.front().first)) {
-        const uint32_t slot = heap.freed.front().second;
+    drainCompleted(state(d).jobs, heap.freed, [](const auto &entry) { return entry.first; }, [&](const auto &entry) {
+        const uint32_t slot = entry.second;
         heap.free[heap.counts[slot]].push_back(slot);
-        heap.freed.pop_front();
-    }
+    });
     if (std::vector<uint32_t> &free = heap.free[count]; !free.empty()) {
         const uint32_t slot = free.back();
         free.pop_back();
@@ -109,32 +102,23 @@ static bool writeSampler(Device *d, const shader::SamplerState &s, void *to) {
 uint32_t reserveSampler(Device *d, const shader::SamplerState &wanted) {
     Heap &heap = state(d).heap;
     std::lock_guard lock(heap.mutex);
-    if (auto found = heap.samplers.find(wanted); found != heap.samplers.end()) {
-        found->second.uses++;
-        return found->second.slot;
-    }
-    const uint32_t slot = reserve(d, 1);
-    if (!slot)
-        return 0;
-    if (!writeSampler(d, wanted, descriptor(heap, slot))) {
-        heap.free[1].push_back(slot);
-        return 0;
-    }
-    heap.samplers[wanted] = {.slot = slot, .uses = 1};
-    heap.samplerAt[slot] = wanted;
-    return slot;
+    return heap.samplerCache.reserve(wanted, [&]() -> uint32_t {
+        const uint32_t slot = reserve(d, 1);
+        if (!slot)
+            return 0;
+        if (!writeSampler(d, wanted, descriptor(heap, slot))) {
+            heap.free[1].push_back(slot);
+            return 0;
+        }
+        return slot;
+    });
 }
 
 void releaseSlot(Device *d, uint32_t slot) {
     Heap &heap = state(d).heap;
     std::lock_guard lock(heap.mutex);
-    if (auto sampler = heap.samplerAt.find(slot); sampler != heap.samplerAt.end()) {
-        auto shared = heap.samplers.find(sampler->second);
-        if (--shared->second.uses)
-            return;
-        heap.samplers.erase(shared);
-        heap.samplerAt.erase(sampler);
-    }
+    if (!heap.samplerCache.release(slot))
+        return;
     heap.freed.push_back({state(d).jobs.newest(), slot});
 }
 

@@ -586,8 +586,23 @@ void *alloc(size_t n) {if(n>SIZE_MAX-16)return nullptr;auto p=static_cast<uint8_
 void freeHeap(void *p) {if(p){auto b=static_cast<uint8_t *>(p)-16;IOFreeData(b,*reinterpret_cast<size_t *>(b));}}
 void halt() {stopped=1;if(hostMmioReady){dbi.w(MsiEnable,0);parf.w(0x22c,0);}if(tlmm.v)pin(94,1u|1u<<9,0);IOLog("LiuqinWifi: worker stopped; DMA retained until reset\n");thread_terminate(current_thread());thread_block(THREAD_CONTINUE_NULL);__builtin_unreachable();}
 void poll() {native_wifi_stats[4]=(int32_t)__atomic_load_n(&msiArrivals,__ATOMIC_RELAXED);nw_wifi_irq_mode(msiAttached!=0);if(const uint32_t bits=__atomic_exchange_n(&msiPending,0u,__ATOMIC_ACQ_REL))nw_wifi_irq_pending(bits);nw_wifi_poll();if(initDeadline&&now()>initDeadline){log(3,"firmware initialization exceeded deadline");halt();}if(dmaOwned){unsigned fs=smmu.r(cbOffset+0x58);if(fs&0xc00001fe){IOLog("PongWifi: owned SMMU fault=%x FAR=%x%08x FSYNR0=%x\n",fs,smmu.r(cbOffset+0x64),smmu.r(cbOffset+0x60),smmu.r(cbOffset+0x68));halt();}}}
-void waitWorker(unsigned ms);
-void sleep(unsigned ms) {while(ms){poll();unsigned part=ms>100?100:ms;if(__atomic_load_n(&msiArrivals,__ATOMIC_RELAXED))waitWorker(part);else IOSleep(part);ms-=part;}poll();}
+bool waitWorker(unsigned ms);
+// lx_platform.sleep_ms backs lx_idle: return on work so lx_pump can run.
+// lx_delay_ms enforces its own minimum delay across these early returns.
+void sleep(unsigned ms) {
+ if(!ms){poll();return;}
+ const uint64_t start=now();
+ for(;;){
+  poll();
+  const uint64_t elapsed=now()-start;
+  if(elapsed>=ms)break;
+  const unsigned part=ms-elapsed>100?100u:unsigned(ms-elapsed);
+  if(__atomic_load_n(&msiArrivals,__ATOMIC_RELAXED)){
+   if(waitWorker(part))break;
+  }else IOSleep(part);
+ }
+ poll();
+}
 int fwGet(const char *path,const uint8_t **data,size_t *size) {
  const char *name=path;for(const char *p=path;*p;p++)if(*p=='/')name=p+1;
  if(!strcmp(name,"wlan_mac.bin")) {
@@ -659,16 +674,17 @@ int cfgWrite(int o,int n,uint32_t v) {unsigned off=unsigned(o);if(off&0x80000000
 int msiTarget(uint32_t *lo,uint32_t *hi,uint32_t *data) {if(!dmaOwned)return -1;*lo=uint32_t(Iova+0x40);*hi=0;*data=0;return 0;}
 void *mapPhys(uint64_t pa,size_t n) {if(pa>=0x60200000&&pa<0x60400000&&n<=0x60400000-pa)return const_cast<uint8_t *>(bar.v)+pa-0x60200000;return nullptr;}
 void signalWorker() {__atomic_store_n(&wake,1,__ATOMIC_RELEASE);thread_wakeup(reinterpret_cast<event_t>(const_cast<uint32_t *>(&wake)));}
-void waitWorker(unsigned ms) {
- // UniXNU's MSI/TX wait: arm before rechecking, so an event in the gap
- // cannot be lost. Leave events arriving after thread_block for the next
- // iteration instead of unconditionally clearing them on return.
- if(__atomic_exchange_n(&wake,0u,__ATOMIC_ACQ_REL))return;
+bool waitWorker(unsigned ms) {
+ // Arm before rechecking so a signal in the gap cannot be lost.
+ if(__atomic_exchange_n(&wake,0u,__ATOMIC_ACQ_REL))return true;
  assert_wait_timeout(reinterpret_cast<event_t>(const_cast<uint32_t *>(&wake)),THREAD_UNINT,ms,kMillisecondScale);
  if(__atomic_exchange_n(&wake,0u,__ATOMIC_ACQ_REL)){
-  clear_wait(current_thread(),THREAD_AWAKENED);return;
+  clear_wait(current_thread(),THREAD_AWAKENED);return true;
  }
  thread_block(THREAD_CONTINUE_NULL);
+ // Only a published signal counts, even if it raced the timeout. Both
+ // callers poll next. Signals after this exchange stay pending.
+ return __atomic_exchange_n(&wake,0u,__ATOMIC_ACQ_REL)!=0;
 }
 void irq(void *) {
  unsigned pending=dbi.r(MsiStatus);
@@ -682,7 +698,7 @@ void irq(void *) {
  if(empty>=100000){dbi.w(MsiEnable,0);parf.w(0x22c,parf.r(0x22c)&~ParfMsi0);__atomic_store_n(&msiAttached,0u,__ATOMIC_RELEASE);}
  signalWorker();
 }
-#if !defined(XNU_TARGET_OS_OSX) || !XNU_TARGET_OS_OSX
+// The Wi-Fi address where a boot loader leaves it in the device tree and the system asks for it (MobileGestalt's WifiAddressData).
 void publishMacDT(const uint8_t m[6]) {
  if(auto chosen=IORegistryEntry::fromPath("/chosen",gIODTPlane)) {
   chosen->setProperty("mac-address-wifi0",const_cast<uint8_t *>(m),6);
@@ -693,10 +709,13 @@ void publishMacDT(const uint8_t m[6]) {
   wlan->release();
  }
 }
-#endif
 void worker(void *,wait_result_t) {
  thread_set_thread_name(current_thread(), "liuqin-wifi");
-#if !defined(XNU_TARGET_OS_OSX) || !XNU_TARGET_OS_OSX
+#if defined(XNU_TARGET_OS_OSX) && XNU_TARGET_OS_OSX
+ // en0's address, which the station joins with (wlan_mac.bin above). UniXNU-sheng's WifiProbe.cpp and the OnePlus Pad 2 Pro's loader leave
+ // it there on macOS as well; here it was left out, and was asked for twice in the minute a sign-in to an Apple Account failed (0.1.19).
+ {uint8_t m[6];sheng_ethernet_radio_address(m);publishMacDT(m);}
+#else
  // Publish MAC into /chosen before wifid/MobileGestalt starts (matches UniXNU-sheng WifiProbe.cpp). It stays:
  // the radio's own address changes with every boot and would change the device identity derived from it.
  {static const uint8_t kEarlyMac[6]={0x00,0x03,0x7f,0x12,0xbe,0x80};publishMacDT(kEarlyMac);}

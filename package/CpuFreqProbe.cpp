@@ -15,7 +15,9 @@
 // A cluster whose cores are all off reads enable 0 and state 0 (int-143 read at 7 s, before the secondary cores ran), so the
 // probe maps the windows once and sheng_cpufreq_poll(), called every log round, votes each domain the first time it reads
 // enabled and refreshes the row. Nothing here is validated on the device until a boot has shown it.
-// Mode 4 runs every 16 ms (128 ms screen-off). CPU busy share is 1 - idle time over the window (sheng_cpu_idle_mach, a kernel helper
+// Mode 4 normally waits up to 16 ms (128 ms screen-off). cpufreq-idle-backoff=1
+// permits 32/64 ms quiet waits with activity wake independent of input boost.
+// CPU busy share is 1 - idle time over the window (sheng_cpu_idle_mach, a kernel helper
 // over recount), a domain's the share of its busiest CPU. The domain gets the lowest LUT level at or above 1.25 x busy x its current
 // frequency (schedutil's margin), the highest allowed level once a CPU is 90 % busy (a hispeed jump). Upshifts are immediate.
 // Downshifts wait 4 consecutive windows unless the screen is off or the vote exceeds the thermal cap.
@@ -44,10 +46,14 @@
 #include <IOKit/IOMemoryDescriptor.h>
 #include <pexpert/pexpert.h>
 #include <kern/thread.h>
+#include <kern/sched_prim.h>
 #include <mach/mach_time.h>
 #include "HeatLimit.h"
+#include "ShengPowerPolicy.h"
 
-extern "C" volatile int32_t native_backlight_stats[8] __attribute__((weak_import));
+extern "C" volatile uint32_t sheng_system_sleeping __attribute__((weak_import));
+extern "C" volatile int32_t native_backlight_stats[16] __attribute__((weak_import));
+extern "C" uint32_t native_backlight_edges __attribute__((weak_import));
 
 extern "C" {
 char native_cpufreq_row[120];
@@ -61,7 +67,7 @@ volatile uint64_t native_cpufreq_state_sum[3];
 volatile uint32_t native_cpufreq_max[3];
 // Mode 4: touch boosts started since boot
 volatile uint32_t native_cpufreq_boosts;
-// Mode 4: frame floors started, 16 ms windows spent in one
+// Mode 4: frame floors started, sampling windows spent in one
 volatile uint32_t native_cpufreq_frame[2];
 // Mode 4, per domain: busy windows (busiest CPU >= 50 %), throttled ones among them, lowest domain state (MHz) in a throttled one
 volatile uint32_t native_cpufreq_throttle[9];
@@ -81,9 +87,36 @@ extern volatile uint32_t native_keyboard_input_count __attribute__((weak_import)
 extern volatile uint32_t native_heat_limit_pm[4] __attribute__((weak_import));   // ThermalProbe.cpp
 uint64_t sheng_cpu_idle_mach(int cpu);
 void sheng_wifi_awdl_panel_power(int on) __attribute__((weak_import));   // WifiAwdl.cpp
+void liuqin_memory_speed(uint32_t busyPm, int touched, int screenOff, uint64_t ns);   // MemorySpeed.cpp
 }
 static_assert(sizeof(native_cpufreq_rec) == 32, "cpufreq record");
 enum {kCpuFreqRing = 32768};   // BootDiagExport.c CpuFreqRing
+
+#include "InputWake.h"
+#include "CpuFreqIdle.h"
+
+static InputWake gInputWake;
+extern "C" void sheng_cpufreq_input_wake(void) {
+    gInputWake.notify();
+}
+extern "C" void liuqin_cpu_launch(void) {
+    if (sheng_power_read_mode() != SHENG_PM_LOW_POWER) gInputWake.launch();
+}
+extern "C" uint32_t liuqin_cpu_launch_count(void) {
+    return __atomic_load_n(&gInputWake.extensions, __ATOMIC_RELAXED);
+}
+
+static uint32_t gPanelWake;
+
+extern "C" void sheng_cpufreq_activity_wake(void) {
+    gInputWake.notifyActivity();
+}
+
+extern "C" void sheng_cpufreq_panel_wake(void) {
+    gInputWake.notifyActivity();
+    __atomic_store_n(&gPanelWake, 1u, __ATOMIC_RELEASE);
+    thread_wakeup(event_t(&gPanelWake));
+}
 
 namespace {
 // SM8475 (liuqin): 3 EPSS domains (4x A510 cpus 0-3, 3x A710 cpus 4-6, 1x X2 cpu 7).
@@ -249,12 +282,12 @@ void setL3Level(unsigned at) {
     gL3.votedKHz = gL3Levels.khz[at];
 }
 
-void updateL3(const bool ready[3], bool screenOff, bool &l3Ready, unsigned &l3Down) {
+void updateL3(const bool ready[3], bool screenOff, bool sleeping, bool &l3Ready, unsigned &l3Down) {
     if (!gL3.va || !(rd32(gL3.va, kRegEnable) & 1)) return;
     if (!l3Ready) {
         buildL3Levels();
         if (!gL3Levels.count) return;
-        gL3Cur = gL3Levels.count - 1;
+        gL3Cur = sleeping ? 0u : gL3Levels.count - 1;
         setL3Level(gL3Cur);
         l3Ready = true;
     }
@@ -266,9 +299,9 @@ void updateL3(const bool ready[3], bool screenOff, bool &l3Ready, unsigned &l3Do
         if (ratio > maxRatioPm) maxRatioPm = ratio;
     }
     const unsigned top = gL3Levels.count - 1u;
-    unsigned l3Want = screenOff ? 0u : (maxRatioPm * top + 500u) / 1000u;
+    unsigned l3Want = (screenOff || sleeping) ? 0u : (maxRatioPm * top + 500u) / 1000u;
     if (l3Want > top) l3Want = top;
-    if (screenOff && gL3Cur > l3Want) l3Down = 4;
+    if ((screenOff || sleeping) && gL3Cur > l3Want) l3Down = 4;
     if (l3Want > gL3Cur || (l3Want < gL3Cur && ++l3Down >= 4)) {
         gL3Cur = l3Want;
         l3Down = 0;
@@ -280,7 +313,33 @@ void updateL3(const bool ready[3], bool screenOff, bool &l3Ready, unsigned &l3Do
 
 // Touches on the screen and input from the keyboard cover.
 uint32_t userInputs() {
-    return (&native_hid_input_events ? native_hid_input_events[6] : 0) + (&native_keyboard_input_count ? native_keyboard_input_count : 0);
+    return (&native_hid_input_events ? __atomic_load_n(&native_hid_input_events[6], __ATOMIC_RELAXED) : 0)
+         + (&native_keyboard_input_count ? __atomic_load_n(&native_keyboard_input_count, __ATOMIC_RELAXED) : 0);
+}
+
+void syncPanelPower(bool screenOff, bool &wasOff) {
+    if (screenOff == wasOff) return;
+    wasOff = screenOff;
+    if (sheng_wifi_awdl_panel_power) sheng_wifi_awdl_panel_power(!screenOff);
+}
+
+bool samplePanel(bool &wasOff, uint32_t &seen) {
+    // Edges alternate from an initially lit panel. Replay even a full off/on
+    // cycle between samples, keeping AWDL work off the backlight work loop.
+    const uint32_t edges = &native_backlight_edges ? __atomic_load_n(&native_backlight_edges, __ATOMIC_ACQUIRE) : seen;
+    const bool screenOff = &native_backlight_stats && native_backlight_stats[0] >= 3 &&
+                           __atomic_load_n(&native_backlight_stats[2], __ATOMIC_ACQUIRE) == 0;
+    while (seen != edges) syncPanelPower((++seen & 1u) != 0, wasOff);
+    // Brightness can already reflect the next edge before its count is published.
+    syncPanelPower(screenOff, wasOff);
+    return screenOff;
+}
+
+void waitForPanelWake(unsigned ms) {
+    assert_wait_timeout(event_t(&gPanelWake), THREAD_UNINT, ms, NSEC_PER_MSEC);
+    // Register first so a wake between sampling and registration cannot be lost.
+    if (__atomic_load_n(&gPanelWake, __ATOMIC_ACQUIRE)) thread_wakeup(event_t(&gPanelWake));
+    thread_block(THREAD_CONTINUE_NULL);
 }
 
 uint32_t gpuSubmits() {
@@ -298,31 +357,75 @@ void governorThread(void *, wait_result_t) {
     bool ready[3] = {};
     uint64_t boostAbs = 0, boostEnd = 0;
     nanoseconds_to_absolutetime((uint64_t)gBoostMs * 1000000, &boostAbs);
+    unsigned inputWake = 1;
+    PE_parse_boot_argn("cpufreq-input-wake", &inputWake, sizeof(inputWake));
     uint32_t touches = userInputs();
+    unsigned launch = 1;
+    PE_parse_boot_argn("app-boost", &launch, sizeof(launch));
+    uint64_t window = 0, pulse = 0;
+    nanoseconds_to_absolutetime(1200000000ull, &window);
+    nanoseconds_to_absolutetime(150000000ull, &pulse);
+    gInputWake.configure(inputWake, boostAbs, launch ? window : 0, pulse);
     uint64_t frameAbs = 0, frameEnd = 0;
     nanoseconds_to_absolutetime((uint64_t)gFrameMs * 1000000, &frameAbs);
+    const auto refresh = liuqin::refresh(PE_boot_args());
+    unsigned backoff = 0;
+    PE_parse_boot_argn("cpufreq-idle-backoff", &backoff, sizeof(backoff));
+    liuqin::CpuFreqIdle idlePolicy{backoff == 1};
+    if (idlePolicy.enabled) {
+        gInputWake.enableActivity();
+        IOLog("CPUFREQ bright idle backoff enabled: 32 ms at 3 s, 64 ms at 10 s\n");
+    }
     uint32_t submits = gpuSubmits(), recent = 0;
     uint64_t winNs = 0, khzNs[3] = {}, busyNs[3] = {};
     uint32_t changes[3] = {};
     uint32_t full[3] = {}, late[3] = {};
     uint64_t fullVote[3] = {}, fullState[3] = {};   // sums of MHz over the windows counted in full
     bool wasOff = false;
+    uint32_t seen = 0;
     for (;;) {
-        const bool screenOff = (&native_backlight_stats && native_backlight_stats[0] >= 3 && native_backlight_stats[2] == 0);
-        if (screenOff != wasOff) {
-            wasOff = screenOff;
-            if (sheng_wifi_awdl_panel_power) sheng_wifi_awdl_panel_power(!screenOff);
-        }
-        IOSleep(screenOff ? 128 : 16);
+        __atomic_exchange_n(&gPanelWake, 0u, __ATOMIC_ACQUIRE);
+        const bool offBeforeWait = samplePanel(wasOff, seen);
+        const bool sleepPending = &sheng_system_sleeping != nullptr &&
+                                  __atomic_load_n(&sheng_system_sleeping, __ATOMIC_ACQUIRE);
+        const unsigned ms = idlePolicy.pollMs(refresh, offBeforeWait, sleepPending);
+        if (sleepPending) IOSleep(ms);
+        else if (offBeforeWait) waitForPanelWake(ms);
+        else if (idlePolicy.enabled) gInputWake.wait(boostEnd, ms);
+        else gInputWake.wait(boostEnd, refresh.pollMs(recent != 0 || lastT < boostEnd));
+        const bool screenOff = samplePanel(wasOff, seen);
         const uint64_t t = mach_absolute_time(), dt = t - lastT;
         lastT = t;
         if (!dt) continue;
-        if (!screenOff && boostAbs && userInputs() != touches) {
+        gInputWake.acknowledge();
+        const bool activity = idlePolicy.enabled && gInputWake.takeActivity();
+        uint64_t busy[3] = {};   // per mille of the busiest CPU
+        uint32_t busyAll = 0;    // of all of them together
+        for (unsigned c = 0; c < kCpus; ++c) {
+            const uint64_t idle = sheng_cpu_idle_mach((int)c), di = idle - lastIdle[c];
+            lastIdle[c] = idle;
+            const uint64_t b = di >= dt ? 0 : (dt - di) * 1000 / dt;
+            const int d = kCpuDomain[c];
+            busyAll += (uint32_t)b;
+            if (b > busy[d]) busy[d] = b;
+        }
+        uint64_t ns = 0;
+        absolutetime_to_nanoseconds(dt, &ns);
+        winNs += ns;
+        native_cpufreq_rec rec = {};
+        rec.abs = t;
+        bool settling = false;
+        IOLockLock(gLock);
+        // Quiesce may have run during the wait or while we sampled CPU load.
+        const bool sleeping = &sheng_system_sleeping != nullptr &&
+                              __atomic_load_n(&sheng_system_sleeping, __ATOMIC_ACQUIRE);
+        if (!screenOff && !sleeping && boostAbs && userInputs() != touches) {
             touches = userInputs();
             if (t >= boostEnd) native_cpufreq_boosts = native_cpufreq_boosts + 1;
             boostEnd = t + boostAbs;
         }
-        if (!screenOff && frameAbs && (&native_adreno_method_stats || &native_liuqin_gpu_submits)) {
+        gInputWake.extend(t, !screenOff && !sleeping, boostEnd);
+        if (!screenOff && !sleeping && frameAbs && (&native_adreno_method_stats || &native_liuqin_gpu_submits)) {
             const uint32_t now = gpuSubmits();
             recent = ((recent << 1) | (now != submits)) & 15;
             submits = now;
@@ -331,29 +434,17 @@ void governorThread(void *, wait_result_t) {
                 frameEnd = t + frameAbs;
             }
         }
-        const bool framing = !screenOff && (t < frameEnd);
+        const bool framing = !screenOff && !sleeping && (t < frameEnd);
         if (framing) native_cpufreq_frame[1] = native_cpufreq_frame[1] + 1;
-        const bool boost = !screenOff && (t < boostEnd);
-        uint64_t busy[3] = {};   // per mille of the busiest CPU
-        for (unsigned c = 0; c < kCpus; ++c) {
-            const uint64_t idle = sheng_cpu_idle_mach((int)c), di = idle - lastIdle[c];
-            lastIdle[c] = idle;
-            const uint64_t b = di >= dt ? 0 : (dt - di) * 1000 / dt;
-            const int d = kCpuDomain[c];
-            if (b > busy[d]) busy[d] = b;
-        }
-        uint64_t ns = 0;
-        absolutetime_to_nanoseconds(dt, &ns);
-        winNs += ns;
-        native_cpufreq_rec rec = {};
-        rec.abs = t;
+        const bool boost = !screenOff && !sleeping && (t < boostEnd);
+        // Serialize DDR with sleep quiesce and the CPU/L3 decisions for this sample.
+        liuqin_memory_speed(busyAll, boost, screenOff || sleeping, ns);
         rec.flags = (boost ? 1 : 0) | (framing ? 2 : 0);
-        IOLockLock(gLock);
         auto &cur = gCur;
         for (unsigned d = 0; d <= 3; ++d) {
             // Vote L3 last, even when the final CPU domain is disabled.
             if (d == 3) {
-                updateL3(ready, screenOff, l3Ready, l3Down);
+                updateL3(ready, screenOff, sleeping, l3Ready, l3Down);
                 break;
             }
             Window &w = gDomain[d];
@@ -364,7 +455,7 @@ void governorThread(void *, wait_result_t) {
                 buildLevels(d);
                 if (!l.count) continue;
                 w.preKHz = prevStateKHz;
-                cur[d] = l.count - 1;
+                cur[d] = sleeping ? 0u : l.count - 1;
                 native_cpufreq_max[d] = l.khz[l.count - 1] / 1000;
             }
             const unsigned prevCur = cur[d];
@@ -396,7 +487,9 @@ void governorThread(void *, wait_result_t) {
             }
             if (framing)
                 while (want + 1 < l.count && (uint64_t)l.khz[want] * 100 < (uint64_t)l.khz[l.count - 1] * gFramePct) ++want;
-            if (d == 0 && screenOff) {
+            if (sleeping) {
+                want = 0;
+            } else if (d == 0 && screenOff) {
                 if (want > l.count / 2) want = l.count / 2;
             } else if (d > 0) {
                 quiet[d] = busy[d] < 100 ? quiet[d] + 1 : 0;
@@ -408,7 +501,7 @@ void governorThread(void *, wait_result_t) {
                     while (want + 1 < l.count && l.khz[want] * 2 < l.khz[l.count - 1]) ++want;
             }
             if (want > top) want = top;
-            if (prevCur > top || (screenOff && prevCur > want)) down[d] = 4;   // at once
+            if (prevCur > top || ((screenOff || sleeping) && prevCur > want)) down[d] = 4;   // at once
             if (want > cur[d]) {
                 cur[d] = want; down[d] = 0; setLevel(d, want); ++changes[d];
             } else if (want < cur[d]) {
@@ -426,8 +519,22 @@ void governorThread(void *, wait_result_t) {
             rec.vote_mhz[d] = (uint16_t)(l.khz[prevCur] / 1000);
             rec.state_mhz[d] = (uint16_t)(prevStateKHz / 1000);
             rec.busy_pm[d] = (uint16_t)busy[d];
+            if (idlePolicy.enabled && (cur[d] != prevCur || down[d] || (d && quiet[d] < 12)))
+                settling = true;
         }
         IOLockUnlock(gLock);
+        if (idlePolicy.enabled) {
+            // Also sample legacy GPU counters when the frame floor is disabled.
+            bool gpu = recent != 0;
+            if (!frameAbs) {
+                const uint32_t now = gpuSubmits();
+                gpu = now != submits;
+                submits = now;
+            }
+            idlePolicy.sample(ns, activity || offBeforeWait || sleepPending || screenOff || sleeping,
+                              gpu, boost, framing, busy[0] >= 100 || busy[1] >= 100 || busy[2] >= 100,
+                              settling || l3Down);
+        }
         __atomic_store_n(&native_cpufreq_sum_ns, native_cpufreq_sum_ns + ns, __ATOMIC_RELEASE);
         if (native_cpufreq_rec *ring = native_cpufreq_ring) {
             const uint32_t n = __atomic_load_n(&native_cpufreq_count, __ATOMIC_RELAXED);
@@ -454,6 +561,7 @@ void governorThread(void *, wait_result_t) {
 extern "C" void sheng_cpufreq_sleep_quiesce(void) {
     if (!gLock) return;
     IOLockLock(gLock);
+    liuqin_memory_speed(0, false, true, 0);
     for (unsigned d = 0; d < 3; ++d) {
         if (gDomain[d].va && (rd32(gDomain[d].va, kRegEnable) & 1) && gLevels[d].count) {
             setLevel(d, 0);

@@ -345,6 +345,7 @@ int nvt_set_doze_delay(struct nvt_chip *c, uint16_t value) {
 // Stock NT36532E USB/AC charger noise-immunity mode (matches Linux nt36xxx.c
 // nvt_power_supply_work): 0x53 enables charger noise filtering, 0x51 restores battery mode.
 int nvt_set_charger_mode(struct nvt_chip *c, int supplied) {
+    if (!c || !c->map) return NVT_ERR_PARAM;
     const uint8_t cmd[2] = { supplied ? 0x53U : 0x51U, 0x00U };
     return nvt_write(c, c->map->event_buf + NVT_EVENT_HOST_CMD, cmd, sizeof(cmd));
 }

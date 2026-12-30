@@ -105,7 +105,9 @@
                  destinationIndex:(NSUInteger)index {
     if (!_transfers->copy((AdrenoIndirectCommands *)source, range, (AdrenoIndirectCommands *)destination, index)) [self refuse:_cmd];
 }
-- (void)optimizeIndirectCommandBuffer:(id<MTLIndirectCommandBuffer>)commands withRange:(NSRange)range {}
+- (void)optimizeIndirectCommandBuffer:(id<MTLIndirectCommandBuffer>)commands withRange:(NSRange)range {
+    if (!checked::rangeFits(range.location, range.length, commands.size)) [self refuse:_cmd];
+}
 
 // Every reader finds the layout a texture has.
 - (void)optimizeContentsForGPUAccess:(id<MTLTexture>)texture {}
@@ -115,5 +117,13 @@
 
 REFUSED(copyFromTensor:(id)source sourceOrigin:(id)sourceOrigin sourceDimensions:(id)sourceDimensions toTensor:(id)destination
      destinationOrigin:(id)origin destinationDimensions:(id)dimensions)
+#if __MAC_OS_X_VERSION_MAX_ALLOWED >= 270300      // the type came with the SDK of Xcode 27.3
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wunguarded-availability-new"
+REFUSED(copyFromTensor:(id)source sourceOrigin:(id)sourceOrigin sourceDimensions:(id)sourceDimensions sourcePlane:(MTLTensorPlaneType)sourcePlane
+              toTensor:(id)destination destinationOrigin:(id)origin destinationDimensions:(id)dimensions destinationPlane:(MTLTensorPlaneType)plane)
+#pragma clang diagnostic pop
+#else
 REFUSED(copyFromTensor:(id)source sourceOrigin:(id)sourceOrigin sourceDimensions:(id)sourceDimensions sourcePlane:(NSInteger)sourcePlane
               toTensor:(id)destination destinationOrigin:(id)origin destinationDimensions:(id)dimensions destinationPlane:(NSInteger)plane)
+#endif

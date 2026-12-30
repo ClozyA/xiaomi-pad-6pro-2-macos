@@ -80,7 +80,7 @@ ShaderLink link(ShaderCode *);
 
 // A command buffer with the heap bound, ready for vkCmd calls. When the GPU has no memory for it, what is recorded goes nowhere and
 // vkEndCommandBuffer fails; it is null only when the process has none either. It is submitted once.
-VkCommandBuffer begin(Device *, VkCommandBufferLevel, const VkCommandBufferInheritanceInfo *);
+VkCommandBuffer begin(Device *, VkCommandBufferLevel, const VkCommandBufferInheritanceInfo *, bool reusable = false);
 void recycle(Device *, VkCommandBuffer);               // once its submission is done or abandoned
 
 struct Dispatch {
@@ -135,7 +135,7 @@ void draw(VkCommandBuffer, uint64_t commands, uint32_t stride, uint64_t range, c
 // compute pipeline and other push constants afterwards.
 enum class Conversion : uint8_t { Decode, Encode, Copy, Turn };
 constexpr size_t conversionCount = 4;
-bool canConvert(Device *);                             // before convert; false when there is no memory for its pipelines
+bool canConvert(Device *, Conversion);                 // prepare just this pipeline before calling convert
 void convert(Device *, VkCommandBuffer, Conversion, uint64_t rows, uint32_t width, uint32_t height);
 
 // ---- running

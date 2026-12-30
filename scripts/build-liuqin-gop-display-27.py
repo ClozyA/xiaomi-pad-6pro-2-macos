@@ -205,135 +205,17 @@ for i in range(BASE, len(slots)):
 header += f'}};\nstatic_assert(sizeof(IOMobileFramebufferLegacy)=={abi["instance_size"]},"Actual original instance extent");\n'
 (OUT / 'OriginalLegacyFramebufferABI.h').write_text(header)
 
-# Adapt NativeLegacyDisplay DPU direct scanout to auto-detect liuqin's active DPU 8.1 pipes, CTL, boot IOVA, and stride.
-nld_path = ROOT / 'drivers/GopFramebuffer/NativeLegacyDisplay.cpp'
-nld_text = nld_path.read_text()
-if 'directBootStride' not in nld_text:
-    replacements = [
-        (
-            '    bool directOn=false,directBoot=true;\n'
-            '    static constexpr uint32_t kVig[2]={0x4000,0x6000},kCtlFlush=0x15018,kBootIova=0xb8000000U,kBootStride=0x2fa0;\n'
-            '    void startDirect() {\n'
-            '        unsigned mode=0;PE_parse_boot_argn("dpu-scanout",&mode,sizeof(mode));\n'
-            '        if(mode<2 || !&native_ufs_dpu_map || !&native_ufs_dpu_state || !(native_ufs_dpu_state>>31) || !primary)return;\n'
-            '        IODeviceMemory *memory=IODeviceMemory::withRange(0xae01000,0x8f000);\n'
-            '        mdpMap=memory?memory->map(kIOMapAnywhere|kIOMapInhibitCache):nullptr;\n'
-            '        if(memory)memory->release();\n'
-            '        directPages=static_cast<uint64_t *>(IOMallocData(8192*sizeof(uint64_t)));\n'
-            '        IOWorkLoop *loop=getWorkLoop();\n'
-            '        latchTimer=loop?IOTimerEventSource::timerEventSource(this,&NativeLegacyDisplay::latchFired):nullptr;\n'
-            '        fenceTimer=loop?IOTimerEventSource::timerEventSource(this,&NativeLegacyDisplay::fenceFired):nullptr;\n'
-            '        if(!mdpMap || !directPages || !latchTimer || !fenceTimer || loop->addEventSource(fenceTimer)!=kIOReturnSuccess || loop->addEventSource(latchTimer)!=kIOReturnSuccess) {\n'
-            '            OSSafeReleaseNULL(mdpMap);OSSafeReleaseNULL(latchTimer);OSSafeReleaseNULL(fenceTimer);\n'
-            '            if(directPages){IOFreeData(directPages,8192*sizeof(uint64_t));directPages=nullptr;}\n'
-            '            return;\n'
-            '        }\n'
-            '        mdp=reinterpret_cast<volatile uint32_t *>(mdpMap->getVirtualAddress());\n'
-            '        directOn=true;gDirectDisplay=this;\n'
-            '    }',
-            '    bool directOn=false,directBoot=true;\n'
-            '    uint32_t directPipes[4]={0x4000,0x6000,0,0},directPipeDeltas[4]={0,0,0,0};\n'
-            '    unsigned directPipeCount=0;\n'
-            '    uint32_t directCtlFlush=0x15018,directFlushMask=0x3;\n'
-            '    uint32_t directBootIova=0xb8000000U,directBootStride=0x1c20;\n'
-            '    void startDirect() {\n'
-            '        unsigned mode=0;PE_parse_boot_argn("dpu-scanout",&mode,sizeof(mode));\n'
-            '        if(mode<2 || !&native_ufs_dpu_map || !&native_ufs_dpu_state || !(native_ufs_dpu_state>>31) || !primary)return;\n'
-            '        IODeviceMemory *memory=IODeviceMemory::withRange(0xae01000,0x8f000);\n'
-            '        mdpMap=memory?memory->map(kIOMapAnywhere|kIOMapInhibitCache):nullptr;\n'
-            '        if(memory)memory->release();\n'
-            '        directPages=static_cast<uint64_t *>(IOMallocData(8192*sizeof(uint64_t)));\n'
-            '        IOWorkLoop *loop=getWorkLoop();\n'
-            '        latchTimer=loop?IOTimerEventSource::timerEventSource(this,&NativeLegacyDisplay::latchFired):nullptr;\n'
-            '        fenceTimer=loop?IOTimerEventSource::timerEventSource(this,&NativeLegacyDisplay::fenceFired):nullptr;\n'
-            '        if(!mdpMap || !directPages || !latchTimer || !fenceTimer || loop->addEventSource(fenceTimer)!=kIOReturnSuccess || loop->addEventSource(latchTimer)!=kIOReturnSuccess) {\n'
-            '            OSSafeReleaseNULL(mdpMap);OSSafeReleaseNULL(latchTimer);OSSafeReleaseNULL(fenceTimer);\n'
-            '            if(directPages){IOFreeData(directPages,8192*sizeof(uint64_t));directPages=nullptr;}\n'
-            '            return;\n'
-            '        }\n'
-            '        mdp=reinterpret_cast<volatile uint32_t *>(mdpMap->getVirtualAddress());\n'
-            '        PE_Video video={};\n'
-            '        if(!PE_current_console(&video) && video.v_baseAddr && video.v_rowBytes) {\n'
-            '            directBootIova=uint32_t(video.v_baseAddr);\n'
-            '            directBootStride=uint32_t(video.v_rowBytes);\n'
-            '        }\n'
-            '        static constexpr uint32_t kCandPipes[8]={0x4000,0x6000,0x8000,0xa000,0x24000,0x26000,0x28000,0x2a000};\n'
-            '        static constexpr uint32_t kCandBits[8]={1u<<0,1u<<1,1u<<2,1u<<18,1u<<11,1u<<12,1u<<24,1u<<25};\n'
-            '        directPipeCount=0;directFlushMask=0;\n'
-            '        for(unsigned k=0;k<8 && directPipeCount<4;++k) {\n'
-            '            const uint32_t p=kCandPipes[k];\n'
-            '            const uint32_t srcSize=mdp[p/4];\n'
-            '            const uint32_t src0=mdp[(p+0x14)/4];\n'
-            '            const uint32_t stride0=mdp[(p+0x24)/4]&0xffffu;\n'
-            '            if(srcSize && stride0==directBootStride && src0>=directBootIova && src0<directBootIova+directBootStride) {\n'
-            '                directPipes[directPipeCount]=p;\n'
-            '                directPipeDeltas[directPipeCount]=src0-directBootIova;\n'
-            '                directFlushMask|=kCandBits[k];\n'
-            '                ++directPipeCount;\n'
-            '            }\n'
-            '        }\n'
-            '        directCtlFlush=0x15018;\n'
-            '        for(unsigned c=0;c<4;++c) {\n'
-            '            const uint32_t ctl=0x15000u+c*0x1000u;\n'
-            '            if(mdp[(ctl+0xf4u)/4]){directCtlFlush=ctl+0x18u;break;}\n'
-            '        }\n'
-            '        if(!directPipeCount || !directFlushMask) {\n'
-            '            IOLog("dpu-scanout: no active pipe matched boot=0x%x stride=%u; staying on copy path\\n",directBootIova,directBootStride);\n'
-            '            return;\n'
-            '        }\n'
-            '        IOLog("dpu-scanout: active pipes=%u mask=0x%x ctl=0x%x boot=0x%x/%u\\n",\n'
-            '              directPipeCount,directFlushMask,directCtlFlush,directBootIova,directBootStride);\n'
-            '        directOn=true;gDirectDisplay=this;\n'
-            '    }',
-        ),
-        (
-            '    void flip(uint32_t iova,uint32_t stride) {\n'
-            '        shownStride=stride;\n'
-            '        for(uint32_t vig:kVig){mdp[(vig+0x14)/4]=iova;mdp[(vig+0x24)/4]=stride&0xffff;}\n'
-            '        __asm__ volatile("dsb sy" ::: "memory");\n'
-            '        mdp[kCtlFlush/4]=0x3;\n'
-            '        __asm__ volatile("dsb sy" ::: "memory");\n'
-            '    }',
-            '    void flip(uint32_t iova,uint32_t stride) {\n'
-            '        shownStride=stride;\n'
-            '        for(unsigned k=0;k<directPipeCount;++k) {\n'
-            '            const uint32_t p=directPipes[k];\n'
-            '            mdp[(p+0x14)/4]=iova+directPipeDeltas[k];\n'
-            '            mdp[(p+0x24)/4]=stride&0xffff;\n'
-            '        }\n'
-            '        __asm__ volatile("dsb sy" ::: "memory");\n'
-            '        mdp[directCtlFlush/4]=directFlushMask;\n'
-            '        __asm__ volatile("dsb sy" ::: "memory");\n'
-            '    }',
-        ),
-        (
-            '        gpuTraceEvent(GpuTraceDisplayLatch,0,traceId(latchRequest),mdp[kCtlFlush/4],ns,shownSlot,pendingSlot);\n'
-            '        if((mdp[kCtlFlush/4]&0x3) && ns<50000000ull){latchTimer->setTimeoutUS(500);return;}',
-            '        gpuTraceEvent(GpuTraceDisplayLatch,0,traceId(latchRequest),mdp[directCtlFlush/4],ns,shownSlot,pendingSlot);\n'
-            '        if((mdp[directCtlFlush/4]&directFlushMask) && ns<50000000ull){latchTimer->setTimeoutUS(500);return;}',
-        ),
-        (
-            '    void directToBoot() {\n'
-            '        if(!directOn || directBoot)return;\n'
-            '        flip(kBootIova,kBootStride);directBoot=true;shownSlot=-1;\n'
-            '        native_legacy_direct[8]=native_legacy_direct[8]+1;\n'
-            '    }',
-            '    void directToBoot() {\n'
-            '        if(!directOn || directBoot)return;\n'
-            '        flip(directBootIova,directBootStride);directBoot=true;shownSlot=-1;\n'
-            '        native_legacy_direct[8]=native_legacy_direct[8]+1;\n'
-            '    }',
-        ),
-    ]
-    if all(old_s in nld_text for old_s, _ in replacements):
-        for old_s, new_s in replacements:
-            nld_text = nld_text.replace(old_s, new_s, 1)
-        nld_path.write_text(nld_text)
-    else:
-        # Newer GopFramebuffer refactored direct scanout for SM8550 DPU 9.0. Liuqin's configured
-        # payload uses dpu-scanout=0 (GPU presentation), so retain the upstream direct-scanout code
-        # until the SM8475 DPU 8.1 auto-detection is re-ported onto the new driver.
-        print('NOTE: NativeLegacyDisplay direct-scanout source changed; retaining upstream code (liuqin uses dpu-scanout=0)')
+# package.sh applies the board's GOP patches before this builder runs.
+# Refuse a stale checkout rather than silently bypass the fixed-rate policy.
+nld_text = (ROOT / 'drivers/GopFramebuffer/NativeLegacyDisplay.cpp').read_text()
+for required in ('extern "C" unsigned native_legacy_refresh_hz(void);',
+                 'const unsigned mode=0;', 'const unsigned hwVb=0;',
+                 'const unsigned hz=native_legacy_refresh_hz();',
+                 'nanoseconds_to_absolutetime(1000000000ull/hz,&vsyncInterval);'):
+    if required not in nld_text:
+        raise SystemExit(f'Unexpected GopFramebuffer timing path, missing {required}')
+if 'PE_parse_boot_argn("vsync",' in nld_text or 'PE_parse_boot_argn("dpu-scanout",' in nld_text:
+    raise SystemExit('Unpatched GopFramebuffer refresh or direct scanout path')
 
 print(run(['python3', ROOT / 'scripts/build-arm-driver.py', 'NativeLegacyDisplay'], text=True), end='')
 
@@ -737,8 +619,8 @@ board_dir = OUT / 'board'
 board_dir.mkdir(exist_ok=True)
 KITS = ROOT / 'kits/sheng'
 board_objects = []
-for stem in ('CpuFreqProbe', 'ThermalProbe', 'BacklightProbe', 'DisplayTimingProbe', 'BoardClock', 'AdspProbe', 'BatteryProbe', 'AudioProbe',
-             'LiuqinKeyboard') + (('LiuqinSleep',) if MACOS else ()):
+for stem in ('CpuFreqProbe', 'MemorySpeed', 'ThermalProbe', 'BacklightProbe', 'DisplayTimingProbe', 'BoardClock', 'AdspProbe', 'BatteryProbe',
+             'AudioProbe', 'LiuqinKeyboard') + (('LiuqinSleep',) if MACOS else ()):
     compile_cpp(KITS / (stem + '.cpp'), board_dir / (stem + '.o'))
     board_objects.append(board_dir / (stem + '.o'))
 BLUETOOTH = Path(os.environ.get('QCA_BLUETOOTH_DIR') or
@@ -779,6 +661,15 @@ board_objects.append(board_dir / 'AdspFirmware.o')
 # The system's own crash reports into the log on the cable (usb=4 only).
 compile_c(KITS / 'CrashReportLog.c', board_dir / 'CrashReportLog.o', 'bsd/DEVELOPMENT/kern_exec.o.json')
 board_objects.append(board_dir / 'CrashReportLog.o')
+# Who uses the processors in the first minutes, into the same log.
+compile_c(KITS / 'CpuLog.c', board_dir / 'CpuLog.o')
+board_objects.append(board_dir / 'CpuLog.o')
+# What the programs that build the desktop wait for after a login, into it as well.
+compile_c(KITS / 'LoginLog.c', board_dir / 'LoginLog.o', 'bsd/DEVELOPMENT/kern_exec.o.json')
+board_objects.append(board_dir / 'LoginLog.o')
+# The desktop's programs before the others after a login.
+compile_c(KITS / 'LoginFirst.c', board_dir / 'LoginFirst.o', 'bsd/DEVELOPMENT/kern_exec.o.json')
+board_objects.append(board_dir / 'LoginFirst.o')
 tm_bytes = tm_fw.read_bytes()
 (board_dir / 'NvtFirmwareTm.c').write_text(
     '/* Generated vendor TM touch firmware; build output only. */\n#include <stdint.h>\n'
@@ -1124,6 +1015,7 @@ sources = [
     ROOT / 'drivers/GopFramebuffer/NativeGOPPresenter.cpp',
     ROOT / 'drivers/GopFramebuffer/NativeGOPWire.h',
     ROOT / 'drivers/GopFramebuffer/NativeHalfCodes.h',
+    KITS / 'LegacyDisplayTiming.h',
     source,
     ROOT / 'scripts' / ABI_PATH.name,
     keystore_source,
@@ -1131,7 +1023,9 @@ sources = [
     ROOT / 'drivers/AppleKeyStoreState/NativeKeyStoreEvents.cpp',
     hid_abi_path,
     hid_probe,
-    KITS / 'CpuFreqProbe.cpp',
+    KITS / 'CpuFreqProbe.cpp', KITS / 'InputWake.h', KITS / 'CpuFreqIdle.h', KITS / 'RefreshPolicy.h',
+    KITS / 'MemorySpeed.cpp',
+    KITS / 'MemoryVote.h',
     KITS / 'BacklightProbe.cpp',
     KITS / 'DisplayTimingProbe.cpp',
     KITS / 'BoardClock.cpp',
@@ -1141,11 +1035,14 @@ sources = [
     KITS / 'AdspFirmware.c',
     KITS / 'CrashReportLog.c',
     KITS / 'CrashReportText.h',
+    KITS / 'CpuLog.c',
+    KITS / 'LoginLog.c',
+    KITS / 'LoginFirst.c',
     KITS / 'BatteryProbe.cpp',
     KITS / 'ShengBattery.cpp',
     KITS / 'LiuqinStatus.cpp',
-    KITS / 'LiuqinStatus.h',
-    KITS / 'SoftwareAesProbe.cpp',
+    KITS / 'LiuqinStatus.h', KITS / 'GpuSchedStats.h', KITS / 'TouchDoze.h',
+    KITS / 'SoftwareAesProbe.cpp', aes_src, aes_src.with_name('OriginalAESABI.h'),
     KITS / 'FairPlayIdentity.cpp', KITS / 'FairPlayIdentity.h',
     KITS / 'AudioProbe.cpp',
     KITS / 'ShengAudioService.cpp',
@@ -1177,6 +1074,7 @@ sources = [
     USB / 'QcomDwc3.cpp',
     USB / 'QcomEusb2Phy.h',
     USB / 'QcomUcsi.h',
+    USB / 'UsbRole.h',
     usb_abi_path,
     xhci_abi_path,
     csot_fw,

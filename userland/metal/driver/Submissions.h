@@ -31,7 +31,7 @@ private:
     struct State;
     explicit Submissions(std::unique_ptr<State> state);
     NSError *_Nullable submit(Batch &batch, uint64_t start);
-    void nameSurfaces(Recording &recording, std::vector<adreno::SurfaceUse> &uses);
+    void nameSurfaces(Recording &recording, Batch &batch);
 
     std::unique_ptr<State> _state;
 };

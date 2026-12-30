@@ -1,9 +1,8 @@
 # SPDX-License-Identifier: BSD-2-Clause-Patent
 """The partition table of the tablet's storage: reading it, sharing userdata between Android and macOS, giving it back.
 
-Only two entries ever change: the end of userdata, and the partition "macos" behind it. Everything else of the table, both of its copies,
-stays byte for byte as it was, and a table this does not know is refused before anything is written."""
-import fcntl
+Only two entries ever change: the end of userdata, and the partition "macos" behind it, or in its place where macOS gets everything. The rest
+of the table, both of its copies, stays byte for byte as it was, and a table this does not know is refused before anything is written."""
 import os
 import struct
 import time
@@ -18,6 +17,7 @@ ALIGN = 4 * MIB // SECTOR
 HEADER = struct.Struct('<8sIIIIQQQQ16sQIII')
 ENTRY = struct.Struct('<16s16sQQQ72s')
 APFS = uuid.UUID('7C3457EF-0000-11AA-AA11-00306543ECAC').bytes_le
+USERDATA = uuid.UUID('1B81E7E6-F50D-419B-A739-2AEEF8DA3335').bytes_le, 1 << 60      # the kind and the flags of the factory's userdata
 LEAST_ANDROID = 16      # GiB; what Ubuntu's port of this tablet found Android to need
 BLKRRPART = 0x125f
 BLKFLSBUF = 0x1261
@@ -60,8 +60,19 @@ class Table:
     def __init__(self, path):
         self.path = str(path)
         with open(self.path, 'rb') as disk:
-            self.header, self.entries = self._copy(disk, 1)
-            self.backup, entries = self._copy(disk, self.fields[6])
+            sectors = disk.seek(0, os.SEEK_END) // SECTOR
+            self.header, self.entries = self._copy(disk, 1, sectors)
+            primary = self.fields
+            need(primary[6] != primary[5], 'the backup header aliases the primary header')
+            self.backup, entries = self._copy(disk, primary[6], sectors)
+        backup = HEADER.unpack_from(self.backup)
+        need(backup[6] == primary[5], 'the backup header does not point to the primary header')
+        need(primary[7:10] == backup[7:10] and primary[11:13] == backup[11:13],
+             'the partition tables disagree on disk geometry or GUID')
+        # Each array occupies whole sectors between its header and the usable area.
+        span = len(self.entries) // SECTOR
+        need(primary[5] < primary[10] and primary[10] + span <= primary[7] <= primary[8] < backup[10]
+             and backup[10] + span <= backup[5], 'invalid partition table layout')
         need(entries == self.entries, 'the two copies of the partition table differ')
         self.count, self.first_usable, self.last_usable = self.fields[11], self.fields[7], self.fields[8]
         self.parts = [Partition(i, self.entries[128 * i:128 * i + 128]) for i in range(self.count) if any(self.entries[128 * i:128 * i + 16])]
@@ -76,16 +87,20 @@ class Table:
         return HEADER.unpack_from(self.header)
 
     @staticmethod
-    def _copy(disk, lba):
+    def _copy(disk, lba, sectors):
+        need(0 < lba < sectors, 'partition header outside storage')
         disk.seek(lba * SECTOR)
         header = disk.read(SECTOR)
         need(len(header) == SECTOR, 'the storage has no partition table with 4096-byte sectors')
         f = HEADER.unpack_from(header)
         need(f[0] == b'EFI PART' and 92 <= f[2] <= SECTOR and f[3] == header_crc(header, f[2]) and f[5] == lba and f[12] == 128 and 1 <= f[11] <= 128,
              f'the partition table at sector {lba} is damaged')
+        size = f[11] * f[12]
+        span = (size + SECTOR - 1) // SECTOR
+        need(0 < f[10] <= sectors - span, 'partition entries outside storage')
         disk.seek(f[10] * SECTOR)
-        entries = disk.read(-(-f[11] * 128 // SECTOR) * SECTOR)
-        need(zlib.crc32(entries[:f[11] * 128]) == f[13], f'the partition entries of sector {lba} are damaged')
+        entries = disk.read(span * SECTOR)
+        need(len(entries) == span * SECTOR and zlib.crc32(entries[:size]) == f[13], f'the partition entries of sector {lba} are damaged')
         return header, entries
 
     def part(self, name):
@@ -135,45 +150,61 @@ class Storage:
         names = [p.name for p in self.table.parts]
         need(names[:len(BEFORE)] == BEFORE, 'the partitions are not those of a Xiaomi Pad 6 Pro')
         self.tail = names[len(BEFORE):]
-        need(self.tail in (['userdata'], ['userdata', 'macos']),
-             'behind the system partitions there is ' + (', '.join(self.tail) or 'nothing') + '; only userdata, or userdata and macos, is supported. '
+        need(self.tail in (['userdata'], ['userdata', 'macos'], ['macos']),
+             'behind the system partitions there is ' + (', '.join(self.tail) or 'nothing') + '; only userdata, macos, or both, are supported. '
              'If Ubuntu is installed, give its space back with its own installer first')
         self.userdata, self.macos = self.table.part('userdata'), self.table.part('macos')
-        # Dedicated build. Reject any unrecognised geometry before offering installation.
-        need(self.userdata.first == 2758144 and self.table.last_usable == 124212218,
-             'TM512: 分区布局与 512 GB 机型不一致，已停止。')
+        # Single-system installs align macos up from the factory userdata start.
+        first = self.android()[3]
+        need(first == 2758144, 'unexpected userdata start')
+        if 384 * 10**9 <= self.table.last_usable * SECTOR < 768 * 10**9:
+            need(self.table.last_usable == 124212218, 'unexpected TM512 storage boundary')
         if self.macos:
-            need(self.macos.first == self.userdata.last + 1 and self.macos.last == self.table.last_usable,
-                 'TM512: macOS 分区边界异常，已停止。')
-        if not self.macos:
+            expected = self.userdata.last + 1 if self.userdata else -(-first // ALIGN) * ALIGN
+            need(self.macos.first == expected, 'unexpected macos start')
+        if self.macos:
+            need(self.macos.last == self.table.last_usable, 'macos does not reach the end of the storage')
+        if self.userdata and not self.macos:
             need(self.userdata.last == self.table.last_usable, 'userdata does not reach the end of the storage')
+
+    def free(self, but=()):
+        index = next((i for i in range(self.table.count) if i not in {p.index for p in self.table.parts} | set(but)), None)
+        need(index is not None, 'the partition table has no free entry')
+        return index
+
+    def android(self):
+        """Android's part: the index of its entry, kind, unique number, first sector and flags. Where macOS has everything, userdata as it was: from
+        the end of the partitions before it, with the unique number that shared(0) handed on to macos."""
+        data = self.userdata
+        if data:
+            return data.index, data.kind, data.guid, data.first, data.flags
+        kind, flags = USERDATA
+        return self.free(), kind, self.macos.guid, max(p.last for p in self.table.parts if p.name != 'macos') + 1, flags
 
     @property
     def room(self):
-        """Whole GiB that Android and macOS share."""
-        return (self.table.last_usable + 1 - self.userdata.first) * SECTOR // GIB
+        """Whole GiB that Android and macOS share, or macOS has alone."""
+        return (self.table.last_usable + 1 - self.android()[3]) * SECTOR // GIB
 
     def shared(self, android_gib):
-        """The entries with ANDROID_GIB for userdata and the rest for macos."""
-        data = self.userdata
-        start = -(-(data.first + android_gib * GIB // SECTOR) // ALIGN) * ALIGN
-        need(android_gib >= LEAST_ANDROID and start + ALIGN < self.table.last_usable, 'this size for Android does not fit')
+        """The entries with ANDROID_GIB for userdata and the rest for macos; 0 is no userdata at all, only macOS."""
+        index, kind, guid, first, flags = self.android()
+        start = -(-(first + android_gib * GIB // SECTOR) // ALIGN) * ALIGN
+        need((android_gib == 0 or android_gib >= LEAST_ANDROID) and start + ALIGN < self.table.last_usable, 'this size for Android does not fit')
         entries = bytearray(self.table.entries)
-        ENTRY.pack_into(entries, 128 * data.index, data.kind, data.guid, data.first, start - 1, data.flags, 'userdata'.encode('utf-16-le'))
-        if self.macos:
-            index = self.macos.index
+        if android_gib:
+            ENTRY.pack_into(entries, 128 * index, kind, guid, first, start - 1, flags, 'userdata'.encode('utf-16-le'))
         else:
-            used = {p.index for p in self.table.parts}
-            index = next((i for i in range(self.table.count) if i not in used), None)
-            need(index is not None, 'the partition table has no free entry')
-        ENTRY.pack_into(entries, 128 * index, APFS, uuid.uuid4().bytes_le, start, self.table.last_usable, 0, 'macos'.encode('utf-16-le'))
+            entries[128 * index:128 * index + 128] = bytes(128)
+        ENTRY.pack_into(entries, 128 * (self.macos.index if self.macos else self.free([index])), APFS, uuid.uuid4().bytes_le if android_gib else guid, start,
+                        self.table.last_usable, 0, 'macos'.encode('utf-16-le'))
         return bytes(entries)
 
     def whole(self):
         """The entries with everything back to userdata."""
         entries = bytearray(self.table.entries)
-        data = self.userdata
-        ENTRY.pack_into(entries, 128 * data.index, data.kind, data.guid, data.first, self.table.last_usable, data.flags, 'userdata'.encode('utf-16-le'))
+        index, kind, guid, first, flags = self.android()
+        ENTRY.pack_into(entries, 128 * index, kind, guid, first, self.table.last_usable, flags, 'userdata'.encode('utf-16-le'))
         if self.macos:
             entries[128 * self.macos.index:128 * self.macos.index + 128] = bytes(128)
         return bytes(entries)
@@ -188,6 +219,7 @@ def reread(path):
     """Have the kernel take the new table."""
     if not str(path).startswith('/dev/'):
         return
+    import fcntl
     for attempt in range(20):
         with open(path, 'rb') as disk:
             try:

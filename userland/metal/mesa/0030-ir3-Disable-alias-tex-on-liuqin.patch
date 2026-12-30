@@ -1,0 +1,16 @@
+Subject: [PATCH] ir3: Disable alias.tex for liuqin's A730
+
+Apply the board's noaliastex workaround to both offline builtins and
+the Metal compiler plugin. Neither runs through NativeAdrenoMetalPlugin.
+
+--- a/src/freedreno/ir3/ir3_compiler.c
++++ b/src/freedreno/ir3/ir3_compiler.c
+@@ -323,7 +323,7 @@
+       compiler->has_shfl = true;
+       compiler->mergedregs = true;
+
+-      compiler->has_alias_tex = (compiler->gen >= 7);
++      compiler->has_alias_tex = compiler->gen >= 7 && dev_id->chip_id != 0x07030002;
+
+       if (compiler->gen == 7) {
+          compiler->delay_slots.alu_to_alu = 2;

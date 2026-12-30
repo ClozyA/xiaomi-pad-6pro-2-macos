@@ -27,9 +27,7 @@ index a2acae6..160e761 100644
  extern "C" void sheng_display_standby_notify(bool off) __attribute__((weak_import));
  extern "C" void sheng_display_standby_wait_awake(void) __attribute__((weak_import));
  // The swap lifecycle: native_legacy_ring holds the newest native_legacy_ring_cap events (allocated at start: a static array of this size no longer fits the kernel's data segment), {[0] microseconds since boot (64 bit), [1] event << 56 | slot + 1 << 48 |
-@@ -789,6 +807,7 @@ class NativeLegacyDisplay : public IOMobileFramebufferLegacy {
-     void startDirect() {
-         unsigned mode=0;PE_parse_boot_argn("dpu-scanout",&mode,sizeof(mode));
+@@ -791,4 +809,5 @@ class NativeLegacyDisplay : public IOMobileFramebufferLegacy {
          if(mode<2 || !&native_ufs_dpu_map || !&native_ufs_dpu_state || !(native_ufs_dpu_state>>31) || !primary)return;
 +        if(native_legacy_turned)return;   // the pipes would show the compositor's landscape surfaces unturned
          IODeviceMemory *memory=IODeviceMemory::withRange(0xae01000,0x8f000);

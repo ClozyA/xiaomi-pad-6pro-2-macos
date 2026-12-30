@@ -1,0 +1,33 @@
+name: Host checks
+
+on:
+  push:
+    branches: [main, dev, 'fix/**', 'feat/**']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  host:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      PYTHONUTF8: '1'
+      CC: gcc
+      CXX: g++
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - name: Install host compilers and sanitizer runtimes
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y gcc g++ clang zstd
+          printf 'int main(void){return 0;}\n' | clang -x c -fsanitize=address,undefined - -o /tmp/asan-smoke
+          /tmp/asan-smoke
+          rm -f /tmp/asan-smoke
+      - name: Run repository host checks
+        run: python -B scripts/run-host-checks.py

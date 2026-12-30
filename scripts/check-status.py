@@ -92,6 +92,17 @@ with tempfile.TemporaryDirectory() as folder:
     checks = int(done.stdout)
 
 profile = (ROOT / 'status/profile.json5').read_text()
+if 'fangjiejiee/xiaomi-pad-6pro-2-macos' in profile or 'github: "ClozyA/xiaomi-pad-6pro-2-macos"' not in profile:
+    raise SystemExit('FAIL: TM512 must use its own release repository')
+if 'upgrade: "docs/TM512.md"' not in profile:
+    raise SystemExit('FAIL: TM512 upgrade instructions are missing')
+directory = re.search(r'directory: "/Library/(Application Support/[\w-]+)"', profile)
+if not directory or directory[1] != 'Application Support/xiaomi-pad-6pro-2-macos':
+    raise SystemExit('FAIL: build-wifi-userspace.py needs the original VERSION directory')
+targets = re.search(r'boot_switch:\s*\{.*?targets:\s*\[(.*?)\]', profile, re.S)
+if not targets or re.findall(r"""\bid\s*:\s*["']([^"']+)["']""", targets[1]) != ['fastboot']:
+    raise SystemExit('FAIL: TM512 must offer only Fastboot')
+checks += 4
 named = re.findall(r'\{ iokit: "(\w+)", key: "([^"]+)"', profile)
 named += [('LiuqinStatus', re.search(rf'\b{k}: "([^"]+)"', profile)[1]) for k in ('request', 'pending')]
 for name, key in named:

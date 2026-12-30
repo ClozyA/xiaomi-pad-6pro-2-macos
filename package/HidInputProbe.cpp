@@ -17,6 +17,8 @@
 #include <mach/kmod.h>
 #include <mach/mach_time.h>
 extern kmod_info_t g_kernel_kmod_info;
+extern "C" void sheng_cpufreq_input_wake(void) __attribute__((weak_import));
+extern "C" void sheng_gpu_dcvs_input_wake(void) __attribute__((weak_import));
 extern "C" void native_hid_static_init(void) __asm__("__GLOBAL__sub_I_NativeHidInput.cpp");
 extern "C" IOService *native_hid_input_allocate(void);
 extern "C" IOService *native_hid_touch_allocate(void);
@@ -207,7 +209,14 @@ static void hidTickleUserActivity(void) {
 }
 #endif
 void native_hid_input_observed(unsigned event,int result) {
-    if(event<8){native_hid_input_events[event]=native_hid_input_events[event]+1;native_hid_input_results[event]=result;}
+    if (event < 8) {
+        __atomic_fetch_add(&native_hid_input_events[event], 1u, __ATOMIC_RELAXED);
+        native_hid_input_results[event] = result;
+    }
+    if (event == 6) {
+        if (sheng_cpufreq_input_wake) sheng_cpufreq_input_wake();
+        if (sheng_gpu_dcvs_input_wake) sheng_gpu_dcvs_input_wake();
+    }
     if(event==6 && native_touch_report_ring) {
         const uint32_t n=native_touch_report_count;
         native_touch_report_ring[n&65535]=mach_absolute_time();

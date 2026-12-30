@@ -2,8 +2,8 @@
 #import "Submissions.h"
 #import "ResidencySet.h"
 #include "Retirement.h"
+#include "SubmissionBatch.h"
 
-#include <algorithm>
 #include <mach/mach_time.h>
 
 namespace {
@@ -47,12 +47,7 @@ struct Submissions::State {
     NSMutableSet<AdrenoResidencySet *> *residencySets;
 };
 
-struct Submissions::Batch {
-    std::vector<VkCommandBuffer> commands;
-    std::vector<adreno::SurfaceUse> surfaces;
-    std::vector<adreno::EventPoint> waits, signals;
-    std::vector<Submitted> finished;                   // work whose last commands these are
-};
+struct Submissions::Batch : SubmissionBatch<VkCommandBuffer, adreno::SurfaceUse, adreno::EventPoint, Submitted> {};
 
 Submissions::Submissions(std::unique_ptr<State> state) : _state(std::move(state)) {}
 
@@ -74,12 +69,10 @@ std::shared_ptr<Submissions> Submissions::make(AdrenoDevice *device) {
 Submissions::~Submissions() { _state->retirement->stop(); }
 
 // Each surface once.
-void Submissions::nameSurfaces(Recording &recording, std::vector<adreno::SurfaceUse> &uses) {
+void Submissions::nameSurfaces(Recording &recording, Batch &batch) {
     const auto name = [&](AdrenoMemory *memory, bool written) {
         if (!memory->_surface) return;
-        const auto known = std::ranges::find(uses, memory->_allocation.memory, &adreno::SurfaceUse::surface);
-        if (known == uses.end()) uses.push_back({memory->_allocation.memory, written});
-        else known->written |= written;
+        batch.surfaces.add({memory->_allocation.memory, written});
     };
     recording.hazards.forEach(name);
     const auto nameResident = [&](AdrenoMemory *memory) { name(memory, false); };
@@ -93,12 +86,12 @@ NSError *Submissions::submit(Batch &batch, uint64_t start) {
     State &state = *_state;
     adreno::Device *gpu = state.device->_gpu;
     const uint64_t first = state.submitted + 1;
-    const uint64_t value = adreno::submit(gpu, state.queue, batch.commands, batch.surfaces, batch.waits, batch.signals);
+    const uint64_t value = adreno::submit(gpu, state.queue, batch.commands, batch.surfaces.uses(), batch.waits, batch.signals);
     NSError *refusal = nil;
     if (!value) {
         refusal = adreno::lost(gpu) ? gpuIsGone() : commandBufferError(MTLCommandBufferErrorNotPermitted, @"The GPU did not take the work");
         logRefusal(refusal.localizedDescription);
-        for (const adreno::EventPoint &point : batch.signals) adreno::signal(gpu, point.event, point.value);
+        batch.signalOnRefusal([&](const adreno::EventPoint &point) { adreno::signal(gpu, point.event, point.value); });
     }
     for (Submitted &one : batch.finished) {
         if (!one.first) one.first = first;
@@ -106,10 +99,9 @@ NSError *Submissions::submit(Batch &batch, uint64_t start) {
         one.refusal = refusal;
         [one.work wasSubmittedAs:value since:start error:refusal];
     }
-    state.retirement->push(std::move(batch.finished));
+    batch.retire(*state.retirement);
     if (!value)                                        // which no completed value will tell anyone of
         dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), [retirement = state.retirement] { retirement->finishDone(); });
-    batch = {};
     if (value) state.submitted = value;
     return refusal;
 }
@@ -144,18 +136,16 @@ void Submissions::submit(const id<AdrenoWork> __unsafe_unretained *works, NSUInt
         for (size_t p = 0; p < parts.size(); p++) {
             const auto &[recording, segment] = parts[p];
             // What came before a wait does not wait, not even to be called done.
-            if (!segment->waits.empty() && !(batch.commands.empty() && batch.finished.empty())) {
+            if (batch.splitBefore(*segment)) {
                 if (p) submitPart();
                 else submit(batch, start);
             }
-            if (named != recording) nameSurfaces(*recording, batch.surfaces);
+            if (named != recording) nameSurfaces(*recording, batch);
             named = recording;
-            if (segment->commands && !failure) batch.commands.push_back(segment->commands);
-            batch.waits.insert(batch.waits.end(), segment->waits.begin(), segment->waits.end());
-            batch.signals.insert(batch.signals.end(), segment->signals.begin(), segment->signals.end());
+            const bool splitAfter = batch.append(*segment, failure != nil);
             const bool last = p + 1 == parts.size();
             if (last) batch.finished.push_back({.first = first, .work = work});
-            if (segment->signals.empty()) continue;
+            if (!splitAfter) continue;
             if (last) submit(batch, start);
             else submitPart();
         }

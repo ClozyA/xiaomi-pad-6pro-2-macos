@@ -29,9 +29,13 @@ Left out: Mesa 0024, which lets a job of another hardware ring in between two di
 
 The display driver hands frames out with `patches/gopframebuffer/0002`; what the GPU refuses or fails to turn, it copies with the CPU, as before.
 
+The backend loads conversion pipelines as each use first needs them. Showing the panel needs only `Turn`. Moving indirect command rows needs `Copy`. A writable coded surface needs both `Decode` and `Encode` before the driver can publish the texture. Concurrent callers reuse the same pipeline on a device. A failed creation can be retried. The backend test covers the first presentation, concurrent copies and dispatch dimensions for all four pipelines.
+
 ## Build and pack
 
 On a Mac; `scripts/build-turnip-metal.py --help` lists the tools. Mesa and LLVM are fetched the first time, pinned in `build/sources.json`.
+
+The target is arm64e macOS 26 even with the macOS 27 SDK. Both encoder families continue to refuse tensor copies and the compute pipeline reports automatic forward progress. Texture views use a minimum LOD of zero. A build with SDK 27 on macOS 27 or later refuses a descriptor that requests another value. The driver reports bfloat emulation, as its compiler converts bfloat values through single precision. The arm64e bundle built with SDK 27.2 passed the method, type and import checks of `tests/driver_contract.py` against macOS 27.2.1 (26B131).
 
 ```bash
 python3 scripts/build-turnip-metal.py WORK
@@ -39,11 +43,19 @@ python3 scripts/build-turnip-metal.py WORK
 
 `LIUQIN_TURNIP_METAL=WORK/TurnipMetal.bundle` in the environment of `scripts/package.sh` puts the result into the image, in `/Library/GPUBundles` beside the `m2v` plug-in. The kernel names the one macOS loads.
 
+Each submission batch lists surfaces in first-use order across hazards and both recording and queue residency sets. A later write upgrades an earlier read. Up to 16 distinct surfaces use a linear scan. The 17th creates a handle-to-position index that is discarded at retirement while the vector retains its capacity. Host tests compare batches of up to 1024 surfaces against a linear reference. Device timing is pending.
+
 ## Tests
 
-- `scripts/check-metal-driver.py`: waits between encoders, the end of command buffers, events, pipeline variants, the conformance program's own parts.
+- [Buffer-backed texture layouts](driver/TextureLayout.h) allow one 2D image or a single row of texels. Row pitches must fit 32 bits and cover the active row. A texel buffer may omit the pitch. The last row needs no trailing padding. [Host tests](tests/texture_layout.cpp) check these bounds and arithmetic overflow without Metal or a tablet.
+- [Range checks](driver/RangeCheck.h) protect indirect command resets, copies and execution before any command changes. Metal 4 timestamp heaps check allocation size, indices, CPU ranges and resolve destinations. An empty range at the end is valid. [Host tests](tests/range_check.cpp) check rejected operations and guard bytes without a GPU.
+- [Heap placement](driver/HeapPlacement.h) rejects zero sizes, overflowing alignment and resources larger than the remaining gap or heap. Buffer size queries report zero on overflow. [Host tests](tests/heap_placement.cpp) cover explicit and automatic placement.
+- [Argument buffers](driver/ArgumentLayout.h) require a complete encoded element before binding. A failed bind clears the previous target. Reference writes and indirect reads require eight bytes inside that element. [Host tests](tests/argument_layout.cpp) cover truncated buffers, missing indices and overflowing element offsets.
+- `scripts/check-metal-driver.py`: heap placement, argument buffers, buffer-backed texture layouts, sampler cache keys and slot lifetimes, submission packing, FIFO reclamation, event-split batch reuse, surface deduplication, waits between encoders, the end of command buffers, events, the first use and retry of the private texture transfer queue, pipeline variants, the conformance program's own parts.
+  The portable sampler test exercises the backend cache without Mesa. The 24-byte shader ABI stays unchanged. Signed zeros in all three LOD fields share a slot. NaNs fail before descriptor creation. A missing or mismatched shared entry prevents slot reuse. These checks cover host code only.
 - `tests/backend/run.py` (`METAL_MESA_SOURCE`, a Mesa checkout, and `OUT`): the backend against a kernel in memory, and the turning shader, whose every pixel is compared in the three frame formats.
 - `tests/compiler/check_libraries.py`, on the Mac that built the driver: compiles every function of Metal libraries for the tablet's GPU. Of the 25,570 vertex, fragment and compute functions in macOS 27.3's libraries (`26C5035r`) 21,423 compile, all 33 of SkyLight's among them. The rest want tiles, ray tracing, instructions of newer Apple GPUs, or something the compiler service puts in before. For the libraries of macOS 26.5 the Adreno 830 gives the same answers but for 16 functions that build ray tracing structures. One function (`MIBox_Transpose` of MPSImage) fails Mesa's own check of its registers, on both GPUs.
+- `tests/function_stage.cpp` runs in the Metal driver checks. Pipelines on the same device using the very same function variant can share its loaded shader and constant samplers until the last pipeline releases them. Failed loads can be retried.
 - `tests/driver_contract.py`, with the shared cache of macOS 27.3 (`26C5035r`) and the linked `TurnipMetal`: every method the system's Metal requires of the driver's objects is there, inherited, or refused by name, with the argument types the system uses, and everything the driver imports exists.
 - The rest of `tests/compiler` came along and was not run here.
 - `tests/conformance`: run on the tablet in start 29. Of 232 results 227 passed. One failure, a draw that reads what the draw before it wrote, was the missing blocks in the touch keyboard and in web icons; Mesa patch 0029 mends it, and the owner saw both drawn right in start 31. Of four in the SIMD-group operations three are real faults and not mended yet. Not run again since. Of 21 pictures compared with a Mac's, 20 were the same.
@@ -51,3 +63,17 @@ python3 scripts/build-turnip-metal.py WORK
 ## Licences
 
 BSD-2-Clause-Patent (`LICENSE`), except the Mesa patches and the files marked MIT, which have Mesa's licence. Three of the patches name their sources: `0006` from [lenzhang/UniXNU-xiaomipad8pro](https://github.com/lenzhang/UniXNU-xiaomipad8pro) (Leo Zhang), `0007` and `0010` from [Droid-VM/UniXNU](https://github.com/Droid-VM/UniXNU) (HuJK), and `0007` also from [Thxsry/unixnu-elden](https://github.com/Thxsry/unixnu-elden). The compiler contains the bitcode reader of LLVM 21.1.8 (Apache-2.0 WITH LLVM-exception), unchanged.
+
+## Submission and reclamation
+
+Each backend submission packs up to four surfaces, four waits, four signals and four command pointers inline.
+Each larger array reserves its own input count once. The spans live through the synchronous Turnip call,
+including all stream splits. A refusal still records any accepted prefix for reclamation.
+
+Heap slots and shared ranges are reusable through the last contiguous completed job across **all** queues.
+A drain takes one snapshot and can refresh once after making progress. A closed queue stays alive until
+its final outstanding job leaves that FIFO. Device loss still drains the FIFO.
+
+Within one outer Metal submission, event boundaries reuse the four input vectors. Retirement takes ownership
+of finished work even on refusal. The portable tests cover these paths with host substitutes for the GPU and
+Metal objects. Device performance and the macOS driver build remain unverified for this change.

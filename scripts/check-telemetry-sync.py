@@ -42,6 +42,7 @@ test = r"""
 #include <string>
 #include <thread>
 #include "HeatLimit.h"
+#include "CpuFreqIdle.h"
 #include "ThermalProbe.h"
 #include "LiuqinStatus.h"
 constexpr unsigned reads = 1000000;
@@ -59,13 +60,15 @@ void windowTest(unsigned before, unsigned load, unsigned reg, unsigned cap,
     constexpr uint64_t ns = 16000000;
     struct { unsigned va; uint32_t preKHz; } w = {};
     struct { unsigned count; uint32_t khz[3]; } l = {3, {600000, 1200000, 2000000}};
-    bool ready[3] = {true,true,true}, framing = false, screenOff = false, boost = false;
+    bool ready[3] = {true,true,true}, framing = false, screenOff = false, sleeping = false, boost = false;
     unsigned cur[3] = {0,before}, quiet[3] = {}, down[3] = {0,3}, changes[3] = {};
     unsigned full[3] = {}, late[3] = {};
     uint64_t busy[3] = {0,load}, busyNs[3] = {}, khzNs[3] = {}, fullVote[3] = {}, fullState[3] = {};
     auto rd32 = [&](unsigned, unsigned) { return reg; };
     auto setLevel = [&](unsigned, unsigned) { reg = 99; };
     native_cpufreq_rec rec = {};
+    liuqin::CpuFreqIdle idlePolicy{true};
+    bool settling = false;
     caps[d] = cap;
     native_cpufreq_sum[d] = 0;
     native_cpufreq_state_sum[d] = 0;
@@ -73,6 +76,7 @@ void windowTest(unsigned before, unsigned load, unsigned reg, unsigned cap,
     do {
 """ + window + r"""
     } while (false);
+    if (before != after) assert(settling);
     assert(cur[d] == after && late[d] == expectedLate);
     assert(khzNs[d] == vote * ns && native_cpufreq_sum[d] == vote * ns);
     assert(native_cpufreq_state_sum[d] == (state ? state : vote) * ns);
@@ -146,6 +150,8 @@ void fields() {
     std::map<std::string, unsigned> values;
     auto number = [&](const char *key, unsigned value) { values[key] = value; };
     auto sheng_power_read_mode = [] { return 1u; };
+    auto liuqin_cpu_launch_count = [] { return 3u; };
+    auto liuqin_gpu_launch_count = [] { return 2u; };
     for (unsigned pass = 1; pass <= 2; ++pass) {
         native_cpufreq_sum_ns = pass * 100;
         for (unsigned d = 0; d < 3; ++d) {
@@ -161,6 +167,7 @@ void fields() {
         assert(values.at("heat-cpu"+id) == native_heat_limit_pm[d]);
     }
     assert(values.at("power-mode") == 1 && values.at("cpu-limit-pct") == 60);
+    assert(values.at("launch-cpu") == 3 && values.at("launch-gpu") == 2);
     uint32_t native_gpu_dcvs[15] = {}, extra[5] = {};
     native_gpu_dcvs[4] = 73;
     for (bool present : {false, true}) {

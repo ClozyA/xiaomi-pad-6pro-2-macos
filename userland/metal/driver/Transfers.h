@@ -2,6 +2,7 @@
 // The copies of one encoder: Metal 3's of a blit encoder, Metal 4's of a compute encoder.
 #pragma once
 #import "Buffer.h"
+#include "RangeCheck.h"
 #import "Texture.h"
 
 NS_ASSUME_NONNULL_BEGIN

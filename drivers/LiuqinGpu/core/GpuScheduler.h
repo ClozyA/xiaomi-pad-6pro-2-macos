@@ -2,6 +2,7 @@
 #ifndef GPU_SCHEDULER_H
 #define GPU_SCHEDULER_H
 #include "GpuTimeline.h"
+#include "../../../package/GpuSchedStats.h"
 #include "NativeAdrenoRing.h"
 struct GpuConnection;
 struct GpuSurface;
@@ -48,7 +49,7 @@ public:
     /* The caller's lock serializes everything but complete() and takeDone(). */
     /* fence: where the CP writes the number of the newest submission that is done, before it raises the interrupt. */
     bool init(NativeAdrenoRing *,const volatile uint32_t *fence);
-    void add(GpuJob *job) {pending_.add(job);}
+    void add(GpuJob *job) {pending_.add(job);liuqinGpuStats.add();}
     bool pending() const {return __atomic_load_n(&pending_.first,__ATOMIC_RELAXED)!=nullptr;}
     /* Puts every job that can run on the ring; placed: whether there was one. The GPU is held awake. */
     IOReturn place(bool *placed);

@@ -3,16 +3,20 @@
 // service run the plug-in in this bundle when it is not there.
 #pragma once
 #import "Device.h"
+#include "FunctionStage.h"
 
 #include <optional>
 
 NS_ASSUME_NONNULL_BEGIN
+
+class LoadedStage;
 
 // One function as the compiler plug-in returned it.
 @interface AdrenoFunctionVariant : MTLFunctionVariant {
 @public
     shader::CompiledStage _compiled;                   // what _output begins with
     NSData *_output;
+    FunctionStage<LoadedStage> _stage;
 }
 @end
 

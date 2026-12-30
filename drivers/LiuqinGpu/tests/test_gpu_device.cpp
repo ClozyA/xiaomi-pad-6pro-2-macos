@@ -367,7 +367,7 @@ static void surfaceOrder()
     /* The display waits for its surface's writes and nobody else's. */
     GpuRun run{};
     CHECK(rig.device.waitSurface(Rig::surfaces()[2].get(),now()+1000000,&run)==kIOReturnTimeout);
-    int unknown;
+    int unknown = 0;
     CHECK(!rig.device.waitSurface(&unknown,now(),&run) && !run.done);
     while(rig.onRing())CHECK(rig.step());              /* the writer and its reader come once the ring has room */
     const uint64_t before=now();
@@ -455,6 +455,14 @@ static void zeros()
     CHECK(!rig.reach(bytes) && rig.space.fill(&range,page,{ArmSmmu4KRead,false})==kIOReturnBadArgument);
     rig.space.release(&range);
     CHECK(!rig.reach(0) && !rig.space.dead());
+    uint64_t peak;
+    CHECK(!rig.space.reserve(&range,bytes));
+    range.owner=42;
+    const uint64_t va=range.iova;
+    CHECK(rig.space.ownerAt(va,peak)==42 && peak==va+bytes);
+    rig.space.release(&range);
+    CHECK(!rig.space.ownerAt(va,peak) && peak==va+bytes);
+    CHECK(!rig.space.ownerAt(UINT64_C(0xfe2780000),peak) && peak<UINT64_C(0xfe2780000));
 }
 
 /* The CPU locks a surface, on a thread of its own. */

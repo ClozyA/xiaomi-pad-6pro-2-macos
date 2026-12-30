@@ -113,6 +113,8 @@
   "offline-legacy-phase=4",
   "offline-key-events=1",
   "aks=1",
+  # The keystore says what an iPad without a passcode says. Left out in 0.1.19 (UniXNU-sheng did, for coreauthd): the sign-in to an Apple
+  # Account failed just the same, so every release has it.
   "aks-sls=3",
   "aks-data-identity=2",
   "offline-hid-input=1",
@@ -124,13 +126,14 @@
   "backlight=1",
   "cpufreq=4",
   "cpufreq-l3=1",
+  "mem-speed=1",
   "smp=1",
   "dpu-scanout=0",
   "gpu-power=9",
   "gpu-metal=1",
   "ir3-debug=noaliastex",
   "gpu-dcvs=1",
-  "gpu-dcvs-min=5",
+  "gpu-dcvs-min=2",
   "thermal=1",
   "thermal-level=1",
   "fb-gpu=1",
@@ -148,6 +151,7 @@
   "wifi=1",
   "bluetooth=1",
   "board-clock=3",
+  # Fixed software cadence. ABL scan timing is unknown on both panels.
   "vsync=60",
   "vsync-fixed=1",
   "ca-triple-buffer=1",

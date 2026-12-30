@@ -36,9 +36,7 @@ static VkMemoryPropertyFlags properties(Storage storage) {
 }
 
 static void reuse(Device *d, Pool &pool) {
-    while (!pool.freed.empty() && state(d).jobs.done(pool.freed.front().job)) {
-        const Pool::Range range = pool.freed.front();
-        pool.freed.pop_front();
+    drainCompleted(state(d).jobs, pool.freed, [](const Pool::Range &range) { return range.job; }, [&](const Pool::Range &range) {
         util_vma_heap_free(&range.block->ranges, range.address, range.bytes);
         if (range.block->ranges.free_size == blockBytes && pool.blocks.size() > 1) {
             std::erase(pool.blocks, range.block);
@@ -46,7 +44,7 @@ static void reuse(Device *d, Pool &pool) {
             free(d, range.block->whole);
             delete range.block;
         }
-    }
+    });
 }
 
 static bool allocateRange(Device *d, VkDeviceSize bytes, VkDeviceSize alignment, Storage storage, Allocation *out) {

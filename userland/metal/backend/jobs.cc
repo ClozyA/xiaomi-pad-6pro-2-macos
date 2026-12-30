@@ -3,22 +3,10 @@
 
 namespace adreno {
 
-bool Jobs::done(uint64_t job) {
-    std::lock_guard lock(mutex);
-    while (!unfinished.empty() && (completed(unfinished.front().queue) >= unfinished.front().value || kernel::lost())) {
-        Queue *queue = unfinished.front().queue;
-        unfinished.pop_front();
-        if (!--queue->unfinished && queue->closed)
-            drop(queue);
-    }
-    return job + unfinished.size() <= newest();
-}
-
-void Jobs::add(Queue *queue, uint64_t value) {
-    std::lock_guard lock(mutex);
-    unfinished.push_back({queue, value});
-    queue->unfinished++;
-    added.fetch_add(1, std::memory_order_release);
+uint64_t Jobs::completedThrough() {
+    return advance([](Queue *queue, uint64_t value) {
+        return completed(queue) >= value || kernel::lost();
+    }, drop);
 }
 
 Queue *Jobs::open(tu_device *device) {

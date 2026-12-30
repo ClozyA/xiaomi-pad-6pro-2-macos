@@ -6,7 +6,30 @@ USB device and host mode for Qualcomm DWC3 controllers behind Apple's own stacks
 
 ## Hardware
 
-SM8550 with a PM8550B eUSB2 repeater, a QMP USB3/DP PHY and a PS5169 retimer. Sequences follow mainline Linux (`dwc3-qcom.c`, `phy-snps-eusb2.c`, `phy-qcom-eusb2-repeater.c`, `phy-qcom-qmp-combo.c`, `ps5169.c`). `QcomEusb2Phy.h` and `QcomQmpUsb3.h` are GPL-2.0-only (`LICENSE`); the rest is BSD-2-Clause-Patent (`LICENSES/BSD-2-Clause-Patent.txt`).
+The upstream reference uses SM8550 with a PM8550B eUSB2 repeater, a QMP USB3/DP PHY and a PS5169 retimer. Sequences follow mainline Linux (`dwc3-qcom.c`, `phy-snps-eusb2.c`, `phy-qcom-eusb2-repeater.c`, `phy-qcom-qmp-combo.c`, `ps5169.c`). `QcomEusb2Phy.h` and `QcomQmpUsb3.h` are GPL-2.0-only (`LICENSE`); the rest is BSD-2-Clause-Patent (`LICENSES/BSD-2-Clause-Patent.txt`).
+
+## liuqin / SM8475
+
+This fork uses the NXP eUSB2 repeater and UTMI. SuperSpeed stays off. The
+role worker retries failed starts three times and tears down stale starts.
+Connector 1 reports orientation and read-only DP discovery through the battery
+work loop. See [dock checks](../../docs/OPTIMIZATION.md#usb-dock).
+
+本机使用 NXP eUSB2 中继器，USB 3.x 保持关闭。角色线程丢弃过期启动结果，
+失败后最多重试三次。连接器 1 提供方向和只读 DP 遥测，外设枚举仍待实机确认。
+
+On liuqin the ADSP may drop USB partner fields during PD negotiation. The
+driver keeps host evidence only for the current connection. A DFP, accessory,
+disconnect or exhausted status retry budget clears it. The watchdog drops a
+stale host on timeout and can re-read status on the next indication without
+repeating a role swap. `usb-devices` counts live IOUSBHostDevice descendants
+of this controller. The host harness covers UCSI 1.1 and 2.0 with a mock PPM.
+
+本机 ADSP 在 PD 协商时可能短暂漏报设备类型或 USB 标志。角色判断只沿用
+本次连接的 Host 证据，遇到电脑、其他附件、拔线或读状态持续失败就清除。
+运行中超时后撤销旧角色，收到新通知才重新读状态，不重复请求角色交换。
+`usb-devices` 统计当前主控下的 USB 设备，包含 Hub 下的外设。主机测试用
+模拟 PPM 走 UCSI 1.1 和 2.0。
 
 ## Roles
 
@@ -27,7 +50,7 @@ In host mode the device stack asks for no power. The xHCI subclass keeps the con
 
 `AppleUSBXDCI` does no cache maintenance. Stream 0x40 uses its own stage 1 SMMU context with an identity map of DRAM in write-back inner shareable 1 GiB blocks. The shared bypass bank leaves this master non-coherent.
 
-## State
+## Upstream SM8550 observations only (not liuqin results)
 
 | State | Features |
 | --- | --- |

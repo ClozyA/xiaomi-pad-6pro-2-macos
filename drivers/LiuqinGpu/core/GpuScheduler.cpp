@@ -2,6 +2,8 @@
 #include "GpuScheduler.h"
 #include "AdrenoPM4.h"
 
+GpuSchedStats liuqinGpuStats{};
+
 static bool passed(uint32_t fence,uint32_t seq) {return int32_t(fence-seq)>=0;}
 
 bool GpuScheduler::init(NativeAdrenoRing *ring,const volatile uint32_t *fence)
@@ -13,10 +15,13 @@ bool GpuScheduler::init(NativeAdrenoRing *ring,const volatile uint32_t *fence)
 bool GpuScheduler::runnable(GpuJob *job)
 {
     const GpuTimeline &queue=*job->queue;
-    if(__atomic_load_n(&job->marking,__ATOMIC_ACQUIRE) || (job->cold && !job->skipped) || job->value!=queue.promised+1 || __atomic_load_n(&queue.on_ring,__ATOMIC_RELAXED)>=RingDepth)return false;
+    auto &stats=liuqinGpuStats;
+    if(__atomic_load_n(&job->marking,__ATOMIC_ACQUIRE) || (job->cold && !job->skipped))return stats.blocked(stats.prepare);
+    if(job->value!=queue.promised+1)return stats.blocked(stats.order);
+    if(__atomic_load_n(&queue.on_ring,__ATOMIC_RELAXED)>=RingDepth)return stats.blocked(stats.depth);
     for(unsigned i=0;i<job->waitCount();++i) {
         const GpuMoment &moment=job->wait()[i];
-        if(moment.timeline && moment.timeline->promised<moment.value && moment.timeline->reached()<moment.value)return false;
+        if(moment.timeline && moment.timeline->promised<moment.value && moment.timeline->reached()<moment.value)return stats.blocked(stats.fence);
     }
     return true;
 }
@@ -43,6 +48,7 @@ IOReturn GpuScheduler::emit(GpuJob *job)
         GpuHeld held(completion_);
         if(!running_.first)busy_since_=a830Now();
         running_.add(job);
+        liuqinGpuStats.emit();
     }
     return kIOReturnSuccess;
 }
@@ -50,7 +56,10 @@ IOReturn GpuScheduler::emit(GpuJob *job)
 IOReturn GpuScheduler::place(bool *placed)
 {
     *placed=false;
-    if(halted_)return kIOReturnSuccess;
+    if(halted_) {
+        if(pending_.first)GpuSchedStats::count(liuqinGpuStats.halted);
+        return kIOReturnSuccess;
+    }
     IOReturn status=kIOReturnSuccess;
     for(bool again=true;again;) {
         again=false;                                   /* a job placed can be what an earlier one waits for */
@@ -58,7 +67,10 @@ IOReturn GpuScheduler::place(bool *placed)
             GpuJob *job=*at;
             if(!runnable(job)) {at=&job->next;continue;}
             GpuJob *const next=job->next;
-            if((status=emit(job))) {again=false;break;}
+            if((status=emit(job))) {
+                GpuSchedStats::count(status==kIOReturnBusy?liuqinGpuStats.full:liuqinGpuStats.faults);
+                again=false;break;
+            }
             *at=next;
             if(!next)pending_.last=at;
             again=*placed=true;
@@ -81,6 +93,7 @@ void GpuScheduler::finish(GpuJob *job)
     for(unsigned i=0;i<job->signals;++i)job->signal()[i].timeline->advance(job->signal()[i].value);
     __atomic_fetch_sub(&queue.on_ring,1,__ATOMIC_RELAXED);
     done_.add(job);
+    liuqinGpuStats.finish();
 }
 
 bool GpuScheduler::complete()
@@ -115,9 +128,11 @@ GpuJob *GpuScheduler::rewind(bool blame,Replay &replay)
         rest=running_.take();
         if(rest && (blame || rest->stood)) {
             skipped=rest;rest=rest->next;
+            GpuSchedStats::count(liuqinGpuStats.faults);
             skipped->skipped=true;
             finish(skipped);
         } else if(rest)rest->stood=true;
+        liuqinGpuStats.replayAll();
     }
     if(skipped)for(unsigned i=0;i<skipped->signals;++i) {
         GpuTimeline &t=*skipped->signal()[i].timeline;

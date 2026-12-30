@@ -68,8 +68,11 @@ extern "C" {volatile int32_t native_charger_stats[16];}
 // [14..31] are read; [32] the permission the firmware holds (1 given, 0 not, -1 not known), [33] what stands against it (ChargeNoSupply...), [34] connector temperature, tenths,
 // [35] result of its last reading (ConnectorTemp.h, -1 none), [36] how many the firmware took, [37] tries at the adapter, [38] battery
 // temperature, hundredths, [39] permissions given, [40] the end of a running fast charge (ChargeStopNone...), [41] how many were seen to
-// end, [42] how often one that stayed at its lowest current was begun once more, [43] the level of the current limit the firmware holds
-extern "C" {volatile int32_t native_charger_auth_stats[44];}
+// end, [42] how often one that stayed at its lowest current was begun once more, [43] the level of the current limit the firmware holds,
+// [44] by how much this firmware's numbers from 119 on have moved (-1 not known)
+extern "C" {volatile int32_t native_charger_auth_stats[45];}
+// What the board's properties from 120 on read when that was found out (ShengChargeAuth.h).
+extern "C" {volatile int32_t native_gauge_numbers[ChargeNumbersCount];}
 
 namespace {
 // The keyboard thread only writes atomics. This service and its event source live for the platform lifetime.
@@ -134,7 +137,7 @@ class ShengBattery : public IOPMPowerSource {
     int chargeMode = 0;                            // gFastCharge as it was taken over
     int32_t toldPermission = 0, toldAdapter = 0;
     uint32_t toldStops = 0, toldRestarts = 0;
-    bool toldVain = false;
+    bool toldVain = false, toldNumbers = false;
     IOTimerEventSource *connectorTimer = nullptr;
     ct_adc connector = {};
     int connectorResult = -1, connectorOpen = 0;   // connectorOpen: 1 usable, -1 not
@@ -479,6 +482,16 @@ class ShengBattery : public IOPMPowerSource {
         __atomic_store_n(&gPermitted, wasUp && !sheng_charge_auth_may_sleep(&auth) ? 1 : 0, __ATOMIC_RELEASE);
         native_charger_auth_stats[40] = auth.stop; native_charger_auth_stats[41] = (int32_t)auth.stops;
         native_charger_auth_stats[42] = (int32_t)auth.restarts; native_charger_auth_stats[43] = auth.level;
+        if (native_charger_auth_stats[44] != auth.moved) {
+            for (unsigned i = 0; i < ChargeNumbersCount; ++i) native_gauge_numbers[i] = auth.numbers[i];
+            native_charger_auth_stats[44] = auth.moved;
+            if (auth.moved > 0) IOLog("liuqin battery: this firmware has the second gauge %d numbers higher\n", auth.moved);
+        }
+        if (auth.result == ChargeNoNumbers && !toldNumbers) {
+            toldNumbers = true;
+            for (unsigned i = 0; i < ChargeNumbersCount; ++i) native_gauge_numbers[i] = auth.numbers[i];
+            IOLog("liuqin battery: the second gauge's mark was not found, no fast charging (kern.unixnu_gauge_numbers)\n");
+        }
         if (auth.stops > toldStops) IOLog("liuqin battery: fast charging ended, against it %x, battery %d, connector %d%s\n",
                                            auth.blocked, auth.battery_hundredths, auth.connector_tenths, auth.cut ? ", input suspended for it" : "");
         if (auth.vain && !toldVain) IOLog("liuqin battery: fast charging goes on at level %d, the input stays suspended\n", auth.level);
@@ -494,6 +507,7 @@ class ShengBattery : public IOPMPowerSource {
         toldPermission = permission; toldAdapter = adapter;
     }
     void handle(int result) {
+        if (!bm.in_flight && auth.moved > 0) bm.moved = (uint8_t)auth.moved;
         if (result == BmCycleDone) {
             publish();
             if ((bm.valid >> BmTemperature) & 1 && bm.value[BmTemperature] >= -4000 && bm.value[BmTemperature] <= 9000)

@@ -491,6 +491,22 @@ static void test_phase3_dpu_pipeline_plan(void)
     CHECK(sheng_dp_edid_drop_too_fast(&info, 200000u) == 2u && info.mode_count == 2u);
     CHECK(info.modes[0].refresh_hz == 30u && info.modes[1].h_active == 1920u);
 
+    // A 144 Hz monitor starts at 60 Hz of its size and keeps the other rates; one without 60 Hz, or with it already, is left as it is.
+    {
+        struct ShengDpTiming fast = fhd, calm = fhd, other = fhd;
+        fast.refresh_hz = 144u; fast.pixel_clock_khz = 346500u; fast.preferred = 1u;
+        calm.refresh_hz = 60u; calm.preferred = 0u;
+        other.h_active = 1280u; other.v_active = 720u; other.refresh_hz = 60u; other.preferred = 0u;
+        info.mode_count = 3u; info.modes[0] = fast; info.modes[1] = other; info.modes[2] = calm;
+        CHECK(sheng_dp_edid_start_at_60(&info) == 1 && info.mode_count == 3u);
+        CHECK(!info.modes[0].preferred && !info.modes[1].preferred && info.modes[2].preferred);
+        struct ShengDpTiming got;
+        CHECK(sheng_dp_pick_best_mode(&info, 4u, 540000u, &got) == 1 && got.refresh_hz == 60u && got.h_active == 1920u);
+        CHECK(sheng_dp_edid_start_at_60(&info) == 0);
+        info.mode_count = 2u; info.modes[0].preferred = 1u;
+        CHECK(sheng_dp_edid_start_at_60(&info) == 0 && info.modes[0].preferred);
+    }
+
     // PLL0 at 19.2 MHz times L and 65536ths, through the generator's divider (register value n: half steps, divide by (n + 1) / 2).
     CHECK(sheng_dp_mdp_clk_khz(0x0044001du, 0x2000u, 1u << 8 | 3u) == 279600u);     // the bits above L are the PLL's calibration
     CHECK(sheng_dp_mdp_clk_khz(26u, 0x0aabu, 1u << 8 | 4u) == 199999u + 1u);

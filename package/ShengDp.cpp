@@ -1708,6 +1708,7 @@ bool runDpDiscoveryLocked(ShengDpState *st, bool fourLane, bool reverse, bool hp
         }
         st->snap.edid_bytes = total;
         if (sheng_dp_edid_parse(st->edidRaw, total, &st->snap.edid)) {
+            if (sheng_dp_edid_start_at_60(&st->snap.edid)) IOLog("sheng dp: starts at 60 Hz, not at the monitor's own rate\n");
             const unsigned dropped = sheng_dp_edid_drop_too_fast(&st->snap.edid, st->snap.mdp_khz);
             if (dropped) IOLog("sheng dp: %u modes are more than the DPU puts out at %u kHz\n", dropped, st->snap.mdp_khz);
             st->snap.stage = 5u;

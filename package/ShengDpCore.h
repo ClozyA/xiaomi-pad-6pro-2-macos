@@ -1383,6 +1383,24 @@ static inline uint32_t sheng_dp_dpu_mixers(const struct ShengDpTiming *m, uint32
     return 0u;
 }
 
+// A fast monitor's own favourite can be 144 Hz and more. The picture starts at 60 Hz of the same size when there is one, which asks the
+// least of the link and the DPU; the other rates stay in macOS' list. Returns whether the favourite changed.
+static inline int sheng_dp_edid_start_at_60(struct ShengDpEdidInfo *info)
+{
+    int first = -1, calm = -1;
+    for (unsigned i = 0u; i < info->mode_count && first < 0; ++i) if (info->modes[i].preferred) first = (int)i;
+    if (first < 0 || info->modes[first].refresh_hz <= 61u) return 0;
+    for (unsigned i = 0u; i < info->mode_count; ++i) {
+        const struct ShengDpTiming *m = &info->modes[i];
+        if (m->h_active != info->modes[first].h_active || m->v_active != info->modes[first].v_active) continue;
+        if (m->refresh_hz < 59u || m->refresh_hz > 61u) continue;
+        if (calm < 0 || m->refresh_hz == 60u) calm = (int)i;
+    }
+    if (calm < 0) return 0;
+    for (unsigned i = 0u; i < info->mode_count; ++i) info->modes[i].preferred = i == (unsigned)calm ? 1u : 0u;
+    return 1;
+}
+
 // Drops the modes the DPU cannot put out, so neither the first mode nor macOS' list has one that would underrun on every line.
 static inline unsigned sheng_dp_edid_drop_too_fast(struct ShengDpEdidInfo *info, uint32_t mdp_khz)
 {

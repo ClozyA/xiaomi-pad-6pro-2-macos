@@ -41,7 +41,8 @@
 | ✅ | 触屏 | 多点触控 |
 | ✅ | 屏幕键盘 | 没有接键盘时，点输入框会从底部弹出，锁屏和开机的登录页也能用（登录页用的是系统自带的键盘） |
 | ✅ | 键盘保护套 | 按键和触控板可用；触控板最多识别三根手指，手势要设成“用三指轻扫” |
-| ❌ | 旋转、夜览、手写笔、外接显示器 | |
+| 🟡 | 外接显示器 | 用带 HDMI 的扩展坞接显示器，macOS 把它当作第二块屏幕，镜像或扩展在系统设置里选。代码已写好，还没有在平板上试过，默认关闭；没有声音 |
+| ❌ | 旋转、夜览、手写笔 | |
 
 ### 网络与外设
 
@@ -229,7 +230,7 @@ macOS 自己的“软件更新”装不上，请在系统设置里关掉自动�
 | 项目 | 用在哪里 |
 | --- | --- |
 | [UniXNU/UniXNU](https://github.com/UniXNU/UniXNU) | 让 macOS 在这类平板上启动的公共核心：内核补丁、系统配置和构建系统 |
-| [UniXNU/UniXNU-sheng](https://github.com/UniXNU/UniXNU-sheng) | 小米平板 6S Pro 的移植，音频、电池、Wi-Fi 接口等许多部分以它为底 |
+| [UniXNU/UniXNU-sheng](https://github.com/UniXNU/UniXNU-sheng) | 小米平板 6S Pro 的移植，音频、电池、Wi-Fi 接口、外接显示器等许多部分以它为底 |
 | [Dimerry/UniXNU-liuqin](https://github.com/Dimerry/UniXNU-liuqin) | 小米平板 6 Pro 的移植，本仓库从它开始 |
 | [jcs66/UniXNU-liuqin-ipados27](https://github.com/jcs66/UniXNU-liuqin-ipados27) | 同型号平板的移植：存储、USB、Wi-Fi 底层和睡眠唤醒的实机参数 |
 | [Dimerry](https://github.com/Dimerry)、[ClozyA](https://github.com/ClozyA)、[qyxxw998](https://github.com/qyxxw998)、[Cocoeasy](https://github.com/Cocoeasy) | 本仓库的社区适配：8 GB 内存的布局、天马屏、其他容量；找到并修复 8 GB 华星屏卡在苹果标志的原因（Cocoeasy）；安装时自己设置账户、语言和地区，以及只装 macOS（Dimerry） |
@@ -248,7 +249,7 @@ macOS 自己的“软件更新”装不上，请在系统设置里关掉自动�
 | [QcaBluetooth](https://github.com/UniXNU/QcaBluetooth)、[daimile2/renoir_xnu_bluethooth](https://github.com/daimile2/renoir_xnu_bluethooth)、[ianchb/sm8550-mainline](https://github.com/ianchb/sm8550-mainline)、[ianchb/debian-sheng](https://github.com/ianchb/debian-sheng)、[bluez/bluez](https://github.com/bluez/bluez) | 蓝牙 |
 | [Mesa](https://gitlab.freedesktop.org/mesa/mesa)（Turnip）、[UniXNU/AdrenoMetal](https://github.com/UniXNU/AdrenoMetal)、[llvm/llvm-project](https://github.com/llvm/llvm-project) | 显卡驱动和着色器编译器 |
 | [lenzhang/UniXNU-xiaomipad8pro](https://github.com/lenzhang/UniXNU-xiaomipad8pro)、[Droid-VM/UniXNU](https://github.com/Droid-VM-UniXNU/UniXNU)、[Thxsry/unixnu-elden](https://github.com/Thxsry/unixnu-elden) | 显卡驱动里的几个 Mesa 补丁 |
-| [yzddmr6/linux-sm8450-liuqin](https://github.com/yzddmr6/linux-sm8450-liuqin)、[yzddmr6/xiaomipad-6pro-mainline](https://github.com/yzddmr6/xiaomipad-6pro-mainline) | 小米平板 6 Pro 的主线 Linux：键盘保护套、扬声器、快充流程和板级资料；安装程序就运行在它的内核上 |
+| [yzddmr6/linux-sm8450-liuqin](https://github.com/yzddmr6/linux-sm8450-liuqin)、[yzddmr6/xiaomipad-6pro-mainline](https://github.com/yzddmr6/xiaomipad-6pro-mainline) | 小米平板 6 Pro 的主线 Linux：键盘保护套、扬声器、外接显示器、快充流程和板级资料；安装程序就运行在它的内核上 |
 | [linux-apfs/linux-apfs-rw](https://github.com/linux-apfs/linux-apfs-rw) | 安装程序的 `apfs.ko`：在平板上把选好的账户、语言和地区写进新的数据卷 |
 | [FFT-infra/QcomXnuUsbDebug](https://github.com/FFT-infra/QcomXnuUsbDebug)、[AsahiLinux/m1n1](https://github.com/AsahiLinux/m1n1) | 经 USB 输出启动日志 |
 | [linux-firmware](https://gitlab.com/kernel-firmware/linux-firmware) | 蓝牙固件 |

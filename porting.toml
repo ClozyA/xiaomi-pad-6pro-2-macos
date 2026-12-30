@@ -38,7 +38,7 @@ findings = ["README.md and docs/INSTALL.md say how the desktop comes up alone an
   "board.toml names the build of wpa_supplicant for macOS 27 (wifi_tool, wifi_target, wifi_bin_prefix), which joins networks in user space over the kernel control socket org.unixnu.wifi.control.",
   "patches/unixnu/0009-session-restorer-no-apps.patch keeps the core's unixnu-session-restorer from opening the last six applications after every login; it still repairs the trackpad gestures' settings.",
   "The core commit stands in two workflows, macos-lab.yml (core_ref) and porting-record.yml: change both together.",
-  "All 8 GB builds reserve an extra 81 MiB before DRAM High Main. On one 8 GB + 128 GB CSOT tablet DarwinFlush aborted at 0x839700000. A modified 0.1.20 image reached the desktop with both runs reserved (reports/ram-starts.md). The minimum reservation is unknown.",
+  "All 8 GB builds reserve an extra 81 MiB before DRAM High Main. On one 8 GB + 128 GB CSOT tablet DarwinFlush aborted at 0x839700000. A modified 0.1.20 image reached the desktop with both runs reserved (reports/ram-starts.md); so did the test image 0.3.0, built from this source, on an 8 GB + 128 GB Tianma tablet that had stopped at the logo with 0.1.20. The minimum reservation is unknown.",
   "LIUQIN_RAM_GB=8 (or scripts/package.sh --ram 8gb) builds for 8 GB of memory: variants/8gb.toml is merged into build/liuqin-device-8gb while board.toml stays the 12 GB + 256 GB CSOT configuration. From Dimerry (#6), whose memory map follows the bootloader's memory node on an 8 GB tablet; the map of #10 (qyxxw998) was not taken.",
 ]
 completion = ["board.toml, defconfigs, patches and local helpers resolve through defconfig, fetch and status."]

@@ -16,7 +16,7 @@
 
 ✅ 支持　🟡 部分支持　❌ 暂不支持
 
-以下写的是 0.2.6，都来自同一台平板（12 GB + 256 GB，华星屏）：先从电脑临时启动过 35 次，再用安装包装好、自己开机，之后一路更新上来。0.3.0 的内核和它完全相同，只改了 8 GB 的内存表。别的内存、容量和屏幕见[支持的机型](#支持的机型)。记录在 [reports/ram-starts.md](reports/ram-starts.md) 和 [reports/installer-runs.md](reports/installer-runs.md)。
+以下写的是 0.2.6，都来自同一台平板（12 GB + 256 GB，华星屏）：先从电脑临时启动过 35 次，再用安装包装好、自己开机，之后一路更新上来。0.3.0 的内核和它完全相同，只改了 8 GB 的内存表，也在这台平板上更新并进了桌面。别的内存、容量和屏幕见[支持的机型](#支持的机型)。记录在 [reports/ram-starts.md](reports/ram-starts.md) 和 [reports/installer-runs.md](reports/installer-runs.md)。
 
 ### 系统与性能
 

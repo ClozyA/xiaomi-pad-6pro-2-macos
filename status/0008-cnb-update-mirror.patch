@@ -1,0 +1,126 @@
+liuqin: check CNB mirror installer.json before GitHub Releases
+
+Check an optional platform.mirror_manifest URL (pointing at the CNB latest
+release installer.json) before falling back to GitHub's Releases API, so users
+in mainland China receive update notifications without needing a proxy.
+diff --git a/src/Profile.h b/src/Profile.h
+index eb5ea82..3f09f3f 100644
+--- a/src/Profile.h
++++ b/src/Profile.h
+@@ -93,6 +93,7 @@ extern NSString *const kErhaiSlotBrightness;
+ @property (nonatomic, readonly, copy, nullable) NSString *platformCommit;
+ @property (nonatomic, readonly, copy, nullable) NSURL *noticesURL;
+ @property (nonatomic, readonly, copy, nullable) NSURL *upgradeURL;
++@property (nonatomic, readonly, copy, nullable) NSString *platformMirrorManifest;
+ @property (nonatomic, readonly) BOOL managesApp;
+ 
+ @property (nonatomic, readonly, copy) NSArray<NSString *> *clusterNames;
+diff --git a/src/Profile.m b/src/Profile.m
+index d6ff0cf..49d48fd 100644
+--- a/src/Profile.m
++++ b/src/Profile.m
+@@ -326,7 +326,7 @@ static NSArray<NSString *> *profileCandidates(void) {
+     _deviceSymbol = stringValue(device[@"symbol"]);
+ 
+     NSDictionary *platform = [root[@"platform"] isKindOfClass:[NSDictionary class]] ? root[@"platform"] : @{};
+-    warnUnknown(platform, @[@"github", @"directory", @"upgrade", @"manages_app"], @"platform");
++    warnUnknown(platform, @[@"github", @"directory", @"upgrade", @"manages_app", @"mirror_manifest"], @"platform");
+     NSArray<NSString *> *repository = [stringValue(platform[@"github"]) componentsSeparatedByString:@"/"];
+     if (repository.count == 2) {
+         _platformGithub = platform[@"github"];
+@@ -336,6 +336,7 @@ static NSArray<NSString *> *profileCandidates(void) {
+         NSString *upgrade = stringValue(ErhaiLocalized(platform[@"upgrade"]));
+         if (upgrade) _upgradeURL = [NSURL URLWithString:[NSString stringWithFormat:@"%@/blob/main/%@", _platformURL, upgrade]];
+     }
++    _platformMirrorManifest = stringValue(platform[@"mirror_manifest"]);
+     NSString *directory = stringValue(platform[@"directory"]);
+     if (directory) {
+         [self readVersion:[directory stringByAppendingPathComponent:@"VERSION"]];
+diff --git a/src/UpdateChecker.h b/src/UpdateChecker.h
+index c0494b9..df27839 100644
+--- a/src/UpdateChecker.h
++++ b/src/UpdateChecker.h
+@@ -19,6 +19,8 @@ typedef NS_ENUM(NSInteger, ErhaiUpdateState) {
+ @property (nonatomic, copy, nullable) void (^onStateChange)(void);
+ // Restarts to update. While it is set and there is a newer release, the panel offers it. Set before the panel shows.
+ @property (nonatomic, copy, nullable) void (^onRestartToUpdate)(void);
++// Optional CNB/mirror installer.json URL checked before GitHub Releases; falls back to GitHub on error.
++@property (nonatomic, copy, nullable) NSString *mirrorManifestURL;
+ 
+ // repository is "owner/repo"; a development build, without a version, has no updater.
+ - (instancetype)initWithRepository:(NSString *)repository
+diff --git a/src/UpdateChecker.m b/src/UpdateChecker.m
+index 9257942..b6abd0b 100644
+--- a/src/UpdateChecker.m
++++ b/src/UpdateChecker.m
+@@ -198,6 +198,58 @@ static NSAttributedString *renderMarkdownDocument(NSString *markdown) {
+     if (_state == ErhaiUpdateStateChecking) return;
+     [self setState:ErhaiUpdateStateChecking];
+ 
++    if (_mirrorManifestURL.length > 0) {
++        NSURL *mirrorURL = [NSURL URLWithString:_mirrorManifestURL];
++        if (mirrorURL) {
++            NSMutableURLRequest *req = [NSMutableURLRequest requestWithURL:mirrorURL];
++            req.HTTPMethod = @"GET";
++            req.timeoutInterval = 15.0;
++            req.cachePolicy = NSURLRequestReloadIgnoringLocalCacheData;
++            req.HTTPShouldHandleCookies = NO;
++            [req setValue:@"application/json" forHTTPHeaderField:@"Accept"];
++
++            __weak typeof(self) weakSelf = self;
++            NSString *releasesURL = _releasesURL;
++            _task = [_session dataTaskWithRequest:req
++                                completionHandler:^(NSData *data, NSURLResponse *response, NSError *error) {
++                NSHTTPURLResponse *http = [response isKindOfClass:[NSHTTPURLResponse class]] ? (NSHTTPURLResponse *)response : nil;
++                NSArray *synthetic = nil;
++                if (!error && http.statusCode == 200 && data.length > 0) {
++                    id obj = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
++                    if ([obj isKindOfClass:[NSDictionary class]]) {
++                        NSDictionary *dict = (NSDictionary *)obj;
++                        NSString *ver = [dict[@"version"] isKindOfClass:[NSString class]] ? dict[@"version"] : nil;
++                        if (ver.length > 0) {
++                            NSString *changes = [dict[@"changes"] isKindOfClass:[NSString class]] ? dict[@"changes"] : @"";
++                            synthetic = @[@{
++                                @"tag_name": ver,
++                                @"name": ver,
++                                @"body": changes,
++                                @"html_url": releasesURL,
++                            }];
++                        }
++                    }
++                }
++                dispatch_async(dispatch_get_main_queue(), ^{
++                    __strong typeof(weakSelf) strongSelf = weakSelf;
++                    if (!strongSelf) return;
++                    if (synthetic) {
++                        [strongSelf handleReleasesJSON:synthetic];
++                    } else {
++                        NSLog(@"Mirror release check failed, falling back to GitHub: %@ (HTTP %ld)",
++                              error ?: @"unexpected response", (long)http.statusCode);
++                        [strongSelf fetchGitHubReleases];
++                    }
++                });
++            }];
++            [_task resume];
++            return;
++        }
++    }
++    [self fetchGitHubReleases];
++}
++
++- (void)fetchGitHubReleases {
+     NSURL *url = [NSURL URLWithString:_endpoint];
+     NSMutableURLRequest *req = [NSMutableURLRequest requestWithURL:url];
+     req.HTTPMethod = @"GET";
+diff --git a/src/main.m b/src/main.m
+index eb3426f..0e160f8 100644
+--- a/src/main.m
++++ b/src/main.m
+@@ -140,6 +140,7 @@ static void *kAppearanceKVOContext = &kAppearanceKVOContext;
+                                                                        title:_profile.platformName
+                                                                         hint:L(@"changelog.platformHint")
+                                                                   upgradeURL:_profile.upgradeURL];
++        _platformUpdater.mirrorManifestURL = _profile.platformMirrorManifest;
+         _platformUpdater.onStateChange = ^{
+             [weakSelf refreshUpdateState];
+         };

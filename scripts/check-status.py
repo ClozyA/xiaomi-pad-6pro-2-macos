@@ -94,6 +94,8 @@ with tempfile.TemporaryDirectory() as folder:
 profile = (ROOT / 'status/profile.json5').read_text()
 if 'fangjiejiee/xiaomi-pad-6pro-2-macos' in profile or 'github: "ClozyA/xiaomi-pad-6pro-2-macos"' not in profile:
     raise SystemExit('FAIL: TM512 must use its own release repository')
+if 'mirror_manifest: "https://cnb.cool/ClozyAA/xiaomi-pad-6pro-2-macos/-/releases/latest/download/installer.json"' not in profile:
+    raise SystemExit('FAIL: MiPadTools CNB mirror_manifest is missing')
 if 'upgrade: "docs/INSTALL.md#更新"' not in profile:
     raise SystemExit('FAIL: upgrade instructions path is missing')
 directory = re.search(r'directory: "/Library/(Application Support/[\w-]+)"', profile)

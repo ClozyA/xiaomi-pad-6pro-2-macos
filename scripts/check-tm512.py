@@ -65,14 +65,19 @@ def check(fn):
 
 
 test = TestCase()
+assert m["MIRROR_LATEST"] == "https://cnb.cool/ClozyAA/xiaomi-pad-6pro-2-macos/-/releases/latest/download/"
 assert m["RELEASE"] == "https://api.github.com/repos/ClozyA/xiaomi-pad-6pro-2-macos/releases/latest"
 assert m["LATEST"] == "https://github.com/ClozyA/xiaomi-pad-6pro-2-macos/releases/latest/download/"
 assert "fangjiejiee" not in m["RELEASE"] and "fangjiejiee" not in m["LATEST"]
 with patch.object(m["net"], "fetch") as fetch:
-    for release, latest in (("", ""), ("http://localhost/api", ""), ("", "http://localhost/")):
-        with patch.dict(i.open.__globals__, RELEASE=release, LATEST=latest), test.assertRaises(m["Refused"]):
+    for mirror, release, latest in (
+        ("", "", ""),
+        ("", "http://localhost/api", ""),
+        ("", "", "http://localhost/"),
+    ):
+        with patch.dict(i.open.__globals__, MIRROR_LATEST=mirror, RELEASE=release, LATEST=latest), test.assertRaises(m["Refused"]):
             i.open("installer.json")
-        with patch.dict(i.newer.__globals__, RELEASE=release, LATEST=latest), test.assertRaises(m["Refused"]):
+        with patch.dict(i.newer.__globals__, MIRROR_LATEST=mirror, RELEASE=release, LATEST=latest), test.assertRaises(m["Refused"]):
             i.newer()
     fetch.assert_not_called()
 
@@ -160,7 +165,63 @@ checks["crowded"]()
 checks["passwords"]()
 
 with tempfile.TemporaryDirectory() as folder:
-    checks["releases"](Path(folder))
+    with patch.dict(checks["setup"].__dict__, MIRROR_LATEST=""):
+        checks["releases"](Path(folder))
+    # Verify CNB mirror priority and automatic fallback to GitHub.
+    import http.server, json, threading
+    mirror_hits, gh_hits, blob = [], [], os.urandom(64 * 1024)
+
+    class MirrorAndGitHub(http.server.BaseHTTPRequestHandler):
+        mirror_broken = False
+
+        def do_GET(self):
+            name = self.path.strip("/")
+            place = f"http://127.0.0.1:{self.server.server_port}/"
+            if name.startswith("cnb-"):
+                mirror_hits.append(name)
+                if self.mirror_broken:
+                    return self.send_error(503)
+                self.send_response(302)
+                self.send_header("Location", place + "cdn-" + name[4:])
+                self.end_headers()
+            elif name.startswith("cdn-"):
+                data = b'{"version": "0.2.6-clozya"}' if name.endswith(".json") else blob
+                first = int((self.headers["Range"] or "bytes=0-")[6:-1])
+                self.send_response(206 if first else 200)
+                self.send_header("Content-Length", str(len(data) - first))
+                self.end_headers()
+                self.wfile.write(data[first:])
+            elif name == "gh-api":
+                gh_hits.append(name)
+                payload = json.dumps({"assets": [{"name": "installer.json", "url": place + "cdn-installer.json"}]}).encode()
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(payload)))
+                self.end_headers()
+                self.wfile.write(payload)
+            else:
+                self.send_error(404)
+
+        def log_message(self, *_):
+            pass
+
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), MirrorAndGitHub)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    try:
+        base = f"http://127.0.0.1:{srv.server_port}/"
+        with patch.dict(checks["setup"].__dict__, MIRROR_LATEST=base + "cnb-", RELEASE=base + "gh-api", LATEST=base + "gh-site-"):
+            inst = checks["setup"].Installer(None, None, None)
+            assert inst.web("installer.json", 128) == b'{"version": "0.2.6-clozya"}'
+            assert mirror_hits == ["cnb-installer.json"] and not gh_hits
+            out_file = Path(folder) / "cnb.img"
+            inst.download("installer.img", out_file, len(blob), NS(report=lambda *a, **k: None))
+            assert out_file.read_bytes() == blob and not gh_hits
+            MirrorAndGitHub.mirror_broken = True
+            assert inst.web("installer.json", 128) == b'{"version": "0.2.6-clozya"}'
+            assert gh_hits == ["gh-api"]
+        print("PASS: CNB mirror is preferred and falls back to GitHub on error")
+    finally:
+        srv.shutdown()
+        srv.server_close()
     checks["pages"]()
 
 drive = Sparse()

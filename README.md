@@ -120,7 +120,7 @@
 - 一台装有 Google [Platform-Tools](https://developer.android.com/tools/releases/platform-tools)（`fastboot`）的电脑，Windows、macOS 或 Linux 都可以；一根 USB-C 数据线
 - 能上网的 Wi‑Fi：平板从 Apple 的服务器下载约 14 GB 系统文件
 - 充电器；先备份平板上的全部数据，安装会清空它
-- 安装包 [`installer.img`](https://github.com/ClozyA/xiaomi-pad-6pro-2-macos/releases/latest/download/installer.img)（约 104 MB），在本仓库的[最新 Release](https://github.com/ClozyA/xiaomi-pad-6pro-2-macos/releases/latest) 里；校验值在同一页的 [`installer.json`](https://github.com/ClozyA/xiaomi-pad-6pro-2-macos/releases/latest/download/installer.json)
+- 安装包 [`installer.img`](https://cnb.cool/ClozyAA/xiaomi-pad-6pro-2-macos/-/releases/latest/download/installer.img)（国内 CNB 镜像，约 104 MB；或 [GitHub Release](https://github.com/ClozyA/xiaomi-pad-6pro-2-macos/releases/latest/download/installer.img)），校验值在同一页的 [`installer.json`](https://cnb.cool/ClozyAA/xiaomi-pad-6pro-2-macos/-/releases/latest/download/installer.json)（[GitHub 备用](https://github.com/ClozyA/xiaomi-pad-6pro-2-macos/releases/latest/download/installer.json)）
 
 ### 步骤
 
@@ -171,7 +171,7 @@ macOS 和安卓装在同一台平板里，各用各的空间，每次开机选�
 
 ## 关于更新
 
-MiPadTools 和平板内置安装器均指向本仓库（`ClozyA/xiaomi-pad-6pro-2-macos`）的 Release 检查与下载更新。有新版本时，MiPadTools 菜单栏会提示并支持一键重启进入更新页，直接在平板上联网下载并更新；也可以从本仓库下载最新的 `installer.img`，核对 SHA-256 后从电脑临时启动，在首页选“更新 macOS”。系统文件仍需联网下载。
+MiPadTools 和平板内置安装器均**优先通过国内 CNB 镜像（[`cnb.cool/ClozyAA/xiaomi-pad-6pro-2-macos`](https://cnb.cool/ClozyAA/xiaomi-pad-6pro-2-macos)）检查与下载更新，失败时自动回退到 GitHub（`ClozyA/xiaomi-pad-6pro-2-macos`）**。有新版本时，MiPadTools 菜单栏会提示并支持一键重启进入更新页，直接在平板上联网下载并更新；也可以下载最新的 `installer.img`，核对 SHA-256 后从电脑临时启动，在首页选“更新 macOS”。系统文件仍需联网下载。
 
 中断后用同一安装包选择“继续安装”。恢复程序会核对原启动镜像和数据卷，无法确认时停止。不要用重新安装代替更新，重新安装会清空数据。详见[更新说明](docs/INSTALL.md#更新)。
 

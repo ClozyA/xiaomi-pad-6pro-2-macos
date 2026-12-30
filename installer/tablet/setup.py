@@ -40,7 +40,9 @@ import start_image  # noqa: E402
 import system  # noqa: E402
 from disk import GIB, Refused, need  # noqa: E402
 
-# The newest release of this repository, by GitHub's interface and by its website.
+# The newest release of this repository: CNB mirror first (fast in China, anonymous Range-capable),
+# falling back to GitHub's API and website download when the mirror is unreachable.
+MIRROR_LATEST = 'https://cnb.cool/ClozyAA/xiaomi-pad-6pro-2-macos/-/releases/latest/download/'
 RELEASE = 'https://api.github.com/repos/ClozyA/xiaomi-pad-6pro-2-macos/releases/latest'
 LATEST = 'https://github.com/ClozyA/xiaomi-pad-6pro-2-macos/releases/latest/download/'
 LOCAL_UPDATE_ONLY = '未配置在线更新地址，请用本仓库的 installer.img 在本地更新。'
@@ -318,7 +320,7 @@ class Installer:
                               text='清空平板，重新分配安卓和 macOS 的空间。' if installed or unfinished is not None else
                               '从苹果的服务器下载约 14 GB，需要 Wi-Fi。安卓里的数据会清空。'))
 
-        elif RELEASE and LATEST:
+        elif MIRROR_LATEST or (RELEASE and LATEST):
             items.append(dict(id='online', kind='main', title='检查更新', text='联网检查适合这台平板的安装程序。'))
         if present.android and (storage.macos or present.macos):
             items.append(dict(id='android', kind='danger', title='恢复安卓', text='删除 macOS 和它的全部文件，把空间都还给安卓。安卓也会像新的一样重新开始。'))
@@ -334,7 +336,7 @@ class Installer:
     def asked(self):
         """What wished() says, without the first page."""
         if not self.pack:
-            if RELEASE and LATEST:
+            if MIRROR_LATEST or (RELEASE and LATEST):
                 self.newer()
         elif self.tablet.model.lacks(self.pack.models):      # the first page says so
             return
@@ -774,7 +776,7 @@ class Installer:
     # ---- a newer installer from the internet
 
     def newer(self):
-        if not RELEASE or not LATEST:
+        if not MIRROR_LATEST and not (RELEASE and LATEST):
             raise Refused(LOCAL_UPDATE_ONLY)
         self.network()
         have = self.tablet.present.about.get('version') or '0'
@@ -790,7 +792,7 @@ class Installer:
                 if isinstance(error, urllib.error.HTTPError) and error.code == 404:
                     self.message('没有找到新版本', '项目的发布页现在打不开，或者还没有发布过。', back=True)
                     return
-            choice = self.ui.choose('检查更新没有成功', '连不上 GitHub。换个网络，或者填一个 HTTP 代理再试。\n也可以在电脑上下载新的 installer.img，用 fastboot 启动它来更新。',
+            choice = self.ui.choose('检查更新没有成功', '连不上更新服务器（CNB / GitHub）。换个网络，或者填一个 HTTP 代理再试。\n也可以在电脑上下载新的 installer.img，用 fastboot 启动它来更新。',
                                     [dict(id='again', kind='main', title='再试一次'), dict(id='network', title='换一个网络'),
                                      dict(id='proxy', title='填写 HTTP 代理', text=net.proxy())], back=True)
             if choice == 'proxy':
@@ -815,9 +817,16 @@ class Installer:
         self.run(path)
 
     def open(self, name, **headers):
-        """A file of the newest release."""
-        if not RELEASE or not LATEST:
+        """A file of the newest release: try CNB mirror first, then GitHub's API and website."""
+        if not MIRROR_LATEST and not (RELEASE and LATEST):
             raise Refused(LOCAL_UPDATE_ONLY)
+        if MIRROR_LATEST:
+            try:
+                return net.fetch(MIRROR_LATEST + name, **headers)
+            except (OSError, http.client.HTTPException, ValueError) as error:
+                print('CNB mirror:', type(error).__name__, error, flush=True)
+                if not (RELEASE and LATEST):
+                    raise
         for _ in range(2):      # now and then a connection does not come about
             try:
                 if not self.files:

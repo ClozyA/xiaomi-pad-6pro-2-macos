@@ -105,7 +105,9 @@
                  destinationIndex:(NSUInteger)index {
     if (!_transfers->copy((AdrenoIndirectCommands *)source, range, (AdrenoIndirectCommands *)destination, index)) [self refuse:_cmd];
 }
-- (void)optimizeIndirectCommandBuffer:(id<MTLIndirectCommandBuffer>)commands withRange:(NSRange)range {}
+- (void)optimizeIndirectCommandBuffer:(id<MTLIndirectCommandBuffer>)commands withRange:(NSRange)range {
+    if (!checked::rangeFits(range.location, range.length, commands.size)) [self refuse:_cmd];
+}
 
 // Every reader finds the layout a texture has.
 - (void)optimizeContentsForGPUAccess:(id<MTLTexture>)texture {}

@@ -63,6 +63,7 @@
                              intoHeap:(id<MTL4CounterHeap>)counterHeap
                               atIndex:(NSUInteger)index {
     AdrenoCounterHeap *heap = (AdrenoCounterHeap *)counterHeap;
+    if (index >= heap.count) return [self refuse:_cmd];
     _recording->upkeep.retain(heap->_entries);
     adreno::writeTimestamp(_recording->commands(), [heap addressOf:index], true);
 }

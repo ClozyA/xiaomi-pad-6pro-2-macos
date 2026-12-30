@@ -549,6 +549,55 @@ class Recovery(unittest.TestCase):
         self.tablet.storage.macos = None
         self.refuse()
 
+    def test_archive_download_progress(self):
+        # Complete a raw window first. The archive header consumes one byte
+        # while the remote has already prefetched the whole requested range.
+        data = PLAIN + b'H' + PLAIN
+        raw = dict(SECOND, source=dict(kind='raw', start=0, size=SIZE))
+        archive = dict(WINDOW, source=dict(kind='archive', start=SIZE, size=SIZE + 1))
+        self.i.pack.system = dict(PACK, windows=[raw, archive])
+
+        class WithHeader(Archive):
+            def __init__(self, stream, size):
+                super().__init__(stream, size)
+                stream.read(1)
+                stream.at = 1
+
+            def go_on(self, state, stream):
+                self.done, self.stream = state['at'] - 1, stream
+
+            def clusters(self, put):
+                for _ in super().clusters(put):
+                    self.state['at'] += 1
+                    yield
+
+        def download(start, size, progress):
+            progress(size - 1)
+            progress(1)
+            return io.BytesIO(data[start:start + size])
+
+        def write(expected, interrupt=False):
+            events = []
+            with self.open() as target:
+                target.stream, target.archive = download, WithHeader
+                target.report = lambda *event: events.append(event)
+                with patch.object(WithHeader, 'interrupt', interrupt):
+                    if interrupt:
+                        with self.assertRaises(InterruptedError):
+                            target.write()
+                    else:
+                        target.write()
+                        self.assertEqual(target.fetched, len(data))
+                self.assertEqual(events, [('download', n, len(data)) for n in expected])
+                if not interrupt:
+                    target.check()
+
+        fresh = [SIZE - 1, SIZE, len(data) - 1, len(data)]
+        write(fresh)
+        self.record(windows=[])
+        write(fresh, interrupt=True)
+        write([SIZE + 1 + B, len(data) - 1, len(data)])
+
     def test_archive_and_window_checkpoints(self):
         self.interrupt_install()
         with self.open() as target:

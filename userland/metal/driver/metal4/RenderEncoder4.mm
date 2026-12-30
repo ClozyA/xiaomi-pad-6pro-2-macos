@@ -99,6 +99,7 @@
                              intoHeap:(id<MTL4CounterHeap>)counterHeap
                               atIndex:(NSUInteger)index {
     AdrenoCounterHeap *heap = (AdrenoCounterHeap *)counterHeap;
+    if (index >= heap.count) return [self refuse:_cmd];
     _draws->upkeep.retain(heap->_entries);
     adreno::writeTimestamp(_part->commands, [heap addressOf:index], true);
     _part->draws = true;                               // for a pass without any to be recorded

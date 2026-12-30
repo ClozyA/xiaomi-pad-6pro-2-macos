@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
 #import "Dispatches.h"
 #import "IndirectCommands.h"
+#include "RangeCheck.h"
 
 #include <algorithm>
 
@@ -100,6 +101,7 @@ void Dispatches::dispatchIndirect(uint64_t threadgroups, AdrenoMemory *memory, M
 }
 
 bool Dispatches::execute(AdrenoIndirectCommands *commands, NSRange range) {
+    if (!checked::rangeFits(range.location, range.length, commands.size)) return false;
     _recording.upkeep.retain(commands);
     // The commands set these for themselves only.
     Dispatches own(_recording, _copies, _serial);

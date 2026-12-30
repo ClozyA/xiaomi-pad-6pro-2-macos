@@ -12,6 +12,7 @@ from pathlib import Path
 
 TESTS = Path(__file__).resolve().parents[1] / 'userland/metal/tests'
 PROGRAMS = {
+    'range checks': ['range_check.cpp'],
     'heap placement': ['heap_placement.cpp'],
     'argument layout': ['argument_layout.cpp'],
     'texture layout': ['texture_layout.cpp'],
@@ -44,6 +45,8 @@ with tempfile.TemporaryDirectory(prefix='liuqin-metal-') as directory:
         name, sources = item
         program = Path(directory) / name.replace(' ', '-')
         options = ['-Dalarm(seconds)=((void)0)'] if os.name == 'nt' and name in ('retirement', 'notifications') else flags
+        if name == 'range checks':
+            options = [*options, '-fno-exceptions']
         built = subprocess.run([os.environ.get('CXX', 'c++'), '-std=c++20', '-Wall', '-Wextra', '-Werror', '-pthread',
                                 *options, '-I', str(TESTS.parents[2] / 'drivers/LiuqinGpu/core'),
                                 *(str(TESTS / source) for source in sources), '-o', str(program)], capture_output=True, text=True)

@@ -192,13 +192,18 @@ class System:
 
     def _archive(self, window, table, begun, checkpoint, progress):
         source, put = window['source'], self._put(window, table)
-        stream = self.stream(source['start'], source['size'] if not begun else min(source['size'], MIB), progress)
+        # The temporary stream may prefetch far beyond the header, even after close().
+        if begun:
+            need(0 <= begun['at'] <= source['size'], 'invalid archive checkpoint')
+            stream = self.stream(source['start'], min(source['size'], MIB), lambda count: None)
+        else:
+            stream = self.stream(source['start'], source['size'], progress)
         try:
             archive = self.archive(stream, source['size'])
             need(archive.size == window['size'], 'a system image has the wrong size')
             if begun:
                 stream.close()
-                self.fetched += begun['at'] - min(self.fetched, stream.at)
+                progress(begun['at'])
                 table[:] = read_all(self.fd, len(table), window['table']['offset'])
                 stream = self.stream(source['start'] + begun['at'], source['size'] - begun['at'], progress)
                 archive.go_on(begun, stream)

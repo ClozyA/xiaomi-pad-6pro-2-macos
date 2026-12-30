@@ -62,6 +62,7 @@ class Remote:
         self.at = self.asked = 0
         self.pieces, self.buffer = deque(), b''
         self.pool, self.ahead = ThreadPoolExecutor(ahead), ahead
+        self.progress_lock = threading.Lock()
         self.stop, self.progress = threading.Event(), progress or (lambda count: None)
 
     def _get(self, at, count):
@@ -80,7 +81,9 @@ class Remote:
                     if not data:
                         raise OSError('the connection ended early')
                     got.extend(data)
-                    self.progress(len(data))
+                    # Pieces arrive concurrently. Publish each increment and its new total together.
+                    with self.progress_lock:
+                        self.progress(len(data))
         persistent(attempt, self.stop)
         return bytes(got)
 

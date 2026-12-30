@@ -86,9 +86,14 @@ volatile uint32_t native_dpu_more[40];
 unsigned liuqin_tm_scan_hz(void) { return __atomic_load_n(&scanHz, __ATOMIC_ACQUIRE); }
 unsigned liuqin_tm_scan_state(void) { return __atomic_load_n(&scanState, __ATOMIC_ACQUIRE); }
 
+int boot_refresh_request(int hz);
+
 void sheng_dpu_probe(void) {
     const char *args = PE_boot_args();
-    const auto request = tmRequest(args, requestedRefresh(args));
+    const auto target = requestedRefresh(args);
+    auto request = tmRequest(args, target);
+    if (tmRequest(args, target, true) == TmRequest::Hz120 && boot_refresh_request(0) == 120)
+        request = TmRequest::Hz120;
     const auto r = probe(request);
     __atomic_store_n(&scanHz, r.hz, __ATOMIC_RELEASE);
     __atomic_store_n(&scanState, unsigned(r.state), __ATOMIC_RELEASE);

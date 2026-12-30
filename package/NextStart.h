@@ -6,7 +6,7 @@
 #ifndef NEXT_START_H
 #define NEXT_START_H
 
-enum {NS_CELL = 0x50, NS_NONE = 0, NS_SETUP = 3, NS_MOST = 3};   // the systems of the start page counted from 1: macOS, Android, installer
+enum {NS_CELL = 0x50, NS_NONE = 0, NS_SETUP = 3, NS_MOST = 3, NS_TM120 = 0x78};   // the systems of the start page counted from 1: macOS, Android, installer
 
 struct ns_cells {   // both return 0 when the power chip answered
     int (*read)(void *context, unsigned char cell, unsigned char *value);
@@ -14,7 +14,7 @@ struct ns_cells {   // both return 0 when the power chip answered
     void *context;
 };
 
-static inline int ns_known(unsigned value) {return value > NS_NONE && value <= NS_MOST;}
+static inline int ns_known(unsigned value) {return (value > NS_NONE && value <= NS_MOST) || value == NS_TM120;}
 
 // The request, or NS_NONE; -1 when the cells hold something else, -2 when they cannot be read.
 static inline int ns_get(const struct ns_cells *c) {
@@ -38,6 +38,7 @@ static inline int ns_set(const struct ns_cells *c, int value) {
 // The request, taken: it counts once. One that cannot be taken back is not followed, or every start would.
 static inline int ns_take(const struct ns_cells *c) {
     const int value = ns_get(c);
-    return value > NS_NONE && !ns_set(c, NS_NONE) ? value : NS_NONE;
+    // Leave the display request for macOS. It never selects an OS.
+    return value > NS_NONE && value <= NS_MOST && !ns_set(c, NS_NONE) ? value : NS_NONE;
 }
 #endif

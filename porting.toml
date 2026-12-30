@@ -35,7 +35,7 @@ findings = [
   "scripts/check-xnu-series.py checks the XNU series inventory, LF diffs, hunk counts and overlapping source visible in patch order. GOP diffs receive syntax and count checks only. No upstream tree or device was used.",
   "Keep one vsync=60 vsync-fixed=1 and dpu-scanout=0 on both panels. The pinned payload builder replaces a board argument by name for a test boot.",
   "The desktop patch reads exec-log for exit and unnest diagnostics and lqdiag at BSD init. The AppSync exec and signature paths cache the immutable appsync option. Source review only.",
-  "The default TM512 boot arguments keep hardware refresh probing off. docs/TM512.md describes the instrumented boot sequence and the matching dual DSI vendor timing.",
+  "MiPadTools 0.3.0 offers 60/120 Hz on Tianma configurations. The kernel consumes and verifies a one-shot NS_TM120 marker before DSI access. Login renews only a confirmed 120 Hz result. Default boot leaves DSI untouched. No hardware validation. docs/TM512.md describes the instrumented boot sequence and the matching dual DSI vendor timing.",
   "TM512 sets gpu-dcvs-min=2. Release packs inherit usb=1 without forcing usb=4 or exec-log=1. The SM8475 scheduler patch tests are recorded under cpu. No tablet run for these changes.",
   "The macOS vmm-hide list includes locationd alongside Weather and WeatherWidget. This changes the per-process VMM answer only. A Wi-Fi fix and automatic time zone remain unverified (docs/WEATHER.md).",
   "The USB-C test notes cover a liuqin ADSP quirk with incomplete dock reports, and distinguish a running xHCI from enumerated USB peripherals.",

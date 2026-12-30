@@ -61,6 +61,7 @@ void sheng_thermal_sample(void);
 // native_gpu_dcvs: [0] active, [4] two-second busy share (%), [5] two-second mean MHz, [6] maximum MHz.
 extern volatile uint32_t native_liuqin_gpu_stats[8], native_gpu_dcvs[15];
 void sheng_battery_watch(void);   // ShengBattery.cpp: someone looks at the power figures
+int boot_refresh_request(int hz);
 int boot_reset_next(int where, char *text, unsigned cap);   // BootReset.c
 void liuqin_status_static_init(void) __asm__("__GLOBAL__sub_I_LiuqinStatus.cpp");
 void liuqin_status_probe(void);
@@ -68,6 +69,7 @@ void liuqin_status_probe(void);
 
 class LiuqinStatus : public IOService {
     OSDeclareDefaultStructors(LiuqinStatus)
+    bool menuRefresh = false, refreshChosen = false, restartPending = false;
     IOLock *lock = nullptr;
     uint64_t last = 0, interval = 0, sums[3] = {}, stateSums[3] = {}, sumNs = 0;
 
@@ -167,6 +169,9 @@ public:
         if (!lock) return false;
         nanoseconds_to_absolutetime(500 * 1000 * 1000ull, &interval);
         number("refresh-hz", liuqin::refresh(PE_boot_args()).hz);
+        const char *args = PE_boot_args();
+        menuRefresh = liuqin::tmRequest(args, liuqin::requestedRefresh(args), true) == liuqin::TmRequest::Hz120;
+        if (menuRefresh) number("next-refresh-hz", 60);
         number("boot-scan-hz", liuqin_tm_scan_hz());
         number("tm-dsi-state", liuqin_tm_scan_state());
         update();
@@ -186,13 +191,32 @@ public:
         OSDictionary *dict = OSDynamicCast(OSDictionary, properties);
         OSString *name = dict && dict->getCount() == 1 ? OSDynamicCast(OSString, dict->getObject("request-next")) : nullptr;
         const int target = name ? lq_restart_target(name->getCStringNoCopy()) : -1;
-        if (target < 0) return kIOReturnBadArgument;
+        const bool keep = name && name->isEqualTo("refresh-keep");
+        const int hz = name && name->isEqualTo("refresh-60") ? 60 :
+                       (keep || (name && name->isEqualTo("refresh-120"))) ? 120 : 0;
+        if (target < 0 && !(hz && menuRefresh)) return kIOReturnBadArgument;
         if (IOUserClient::clientHasPrivilege(current_task(), kIOClientPrivilegeAdministrator) != kIOReturnSuccess &&
             IOUserClient::clientHasPrivilege(current_task(), "console") != kIOReturnSuccess) return kIOReturnNotPrivileged;
         char text[96];
         IOLockLock(lock);
+        if (hz) {
+            if (restartPending || (keep && (refreshChosen || liuqin_tm_scan_hz() != 120))) {
+                IOLockUnlock(lock);
+                return kIOReturnNotReady;
+            }
+            const int rc = boot_refresh_request(hz);
+            if (!rc) {
+                refreshChosen = true;
+                number("next-refresh-hz", hz);
+            }
+            IOLockUnlock(lock);
+            return rc ? kIOReturnIOError : kIOReturnSuccess;
+        }
         const int refused = boot_reset_next(target, text, sizeof text);
         if (!refused) {
+            restartPending = target != 0;
+            refreshChosen = true;
+            if (menuRefresh) number("next-refresh-hz", 60);
             if (target) setProperty("pending-next", name);
             else removeProperty("pending-next");
         }

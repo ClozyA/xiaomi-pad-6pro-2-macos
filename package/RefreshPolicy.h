@@ -50,11 +50,11 @@ enum class TmRequest { Off, Invalid, Probe, Hz120 };
 
 // Require a single, explicit opt-in. A touch firmware selection by itself
 // cannot identify a panel. The physical mode also needs a matching handoff.
-inline TmRequest tmRequest(const char *args, Refresh requested) {
+inline TmRequest tmRequest(const char *args, Refresh requested, bool menu = false) {
     const char *p = args;
     if (!p) return TmRequest::Off;
     TmRequest result = TmRequest::Off;
-    bool tm = false, inherited = false, invalid = false;
+    bool tm = false, inherited = false, invalid = false, fixed = false;
     while (*p) {
         if (*p == ' ' || *p == '\t') { ++p; continue; }
         const char *start = p;
@@ -63,7 +63,9 @@ inline TmRequest tmRequest(const char *args, Refresh requested) {
         auto key = [&](const char *s, int n) {
             return len >= n && (len == n || start[n] == '=') && !__builtin_memcmp(start, s, unsigned(n));
         };
+        if (key("vsync-fixed", 11)) fixed = true;
         if (key("tm-dsi", 6)) {
+            if (menu) return TmRequest::Invalid;
             if (result != TmRequest::Off) return TmRequest::Invalid;
             if (len == 12 && !__builtin_memcmp(start + 7, "probe", 5)) result = TmRequest::Probe;
             else if (len == 10 && !__builtin_memcmp(start + 7, "120", 3)) result = TmRequest::Hz120;
@@ -76,6 +78,10 @@ inline TmRequest tmRequest(const char *args, Refresh requested) {
             inherited = true;
         } else if (key("dpu", 3)) invalid = true;
     }
+    if (menu) {
+        return !invalid && tm && inherited && fixed && !requested.fallback && requested.hz == 60
+            ? TmRequest::Hz120 : TmRequest::Invalid;
+    }
     if (result == TmRequest::Off) return result;
     if (invalid || !tm || !inherited || requested.fallback ||
         requested.hz != (result == TmRequest::Probe ? 60u : 120u)) return TmRequest::Invalid;
@@ -87,6 +93,9 @@ inline Refresh refresh(const char *args) {
     const auto request = tmRequest(args, requested);
     if (request == TmRequest::Invalid ||
         (request == TmRequest::Hz120 && liuqin_tm_scan_hz() != 120)) return {60, true};
+    if (request == TmRequest::Off && requested.hz == 60 && !requested.fallback &&
+        liuqin_tm_scan_hz() == 120 && tmRequest(args, requested, true) == TmRequest::Hz120)
+        return {120, false};
     return requested;
 }
 } // namespace liuqin

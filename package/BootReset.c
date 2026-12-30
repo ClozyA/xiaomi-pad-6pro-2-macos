@@ -150,6 +150,28 @@ static int next_write(void *context, unsigned char cell, unsigned char value) {
   const struct reset_maps *m = context;
   return br_write8(m->chn, m->f.apid, cell, value);
 }
+// The display request shares the existing pair with the restart destination.
+// Never replace another destination. Consume and verify before touching DSI.
+int boot_refresh_request(int hz) {
+  struct reset_maps m;
+  int rc = open_maps(&m, 1);
+  if (!rc && m.f.owner != m.a.ee) rc = 5;
+  if (!rc) {
+    const struct ns_cells cells = {next_read, next_write, &m};
+    const int old = ns_get(&cells);
+    if (hz == 0) {
+      rc = old == NS_TM120 && !ns_set(&cells, NS_NONE) ? 120 : 0;
+    } else if (old != NS_NONE && old != NS_TM120) {
+      rc = -1;
+    } else {
+      const int value = hz == 120 ? NS_TM120 : NS_NONE;
+      rc = old == value ? 0 : ns_set(&cells, value);
+    }
+  }
+  unmap_all(&m);
+  return rc;
+}
+
 int boot_reset_next(int where, char *text, unsigned cap) {
   char mark[56];
   int rc = boot_reset_mark(where == 1, mark, sizeof mark), next = 0;

@@ -32,13 +32,13 @@ struct Mmio {
     Window mdp, ctl, interfaces, hosts;
     bool open() {
         return mdp.open(0, 4) && ctl.open(kCtl, 0x114) &&
-               interfaces.open(intf(0), 0x1300) && hosts.open(dsi(0), 0x2400);
+               interfaces.open(liuqin::tm::intf(0), 0x1300) && hosts.open(dsi(0), 0x2400);
     }
     void close() { hosts.close(); interfaces.close(); ctl.close(); mdp.close(); }
 
     volatile uint32_t *reg(uint32_t off) const {
         const uintptr_t at = off >= dsi(0) ? hosts.address + (off - dsi(0)) :
-            off >= intf(0) ? interfaces.address + (off - intf(0)) :
+            off >= liuqin::tm::intf(0) ? interfaces.address + (off - liuqin::tm::intf(0)) :
             off >= kCtl ? ctl.address + (off - kCtl) : mdp.address + off;
         return reinterpret_cast<volatile uint32_t *>(at);
     }

@@ -72,6 +72,11 @@ int cs35_survey_trim(void *ctx, Cs35ReadRegister rd, Cs35KeyByte key, Cs35TrimSu
 #define CS35_EINT1_ERRORS 0x800201C0u       /* IRQ1_STATUS1: amp short, temperature error, boost short / DCM UVP / OVP */
 
 #define CS35_AMPS 4
+typedef struct {
+    unsigned presentMask, poweredMask;
+    unsigned faultMask, unknownMask;  /* latched until the next boot */
+    unsigned faultCount;
+} Cs35Protection;
 #define CS35_GAIN_MAX 20u
 #define CS35_VOL_MIN (-816)                 /* -102 dB in 1/8 dB steps */
 #define CS35_GAIN_DEFAULT 15u               /* AMP_GAIN_CTRL PCM gain code (0..20) */

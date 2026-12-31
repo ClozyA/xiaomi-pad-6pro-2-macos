@@ -6,7 +6,7 @@
 #pragma once
 #include <algorithm>
 #include <condition_variable>
-#include <deque>
+#include <list>
 #include <functional>
 #include <map>
 #include <mutex>
@@ -37,7 +37,7 @@ public:
         const bool lowest = wanted->notices.empty() || value < wanted->notices.begin()->first;
         wanted->notices.emplace(value, std::move(notice));
         if (!lowest) return true;
-        if (sleeper->away) _kernel.ring(sleeper->alarm, ++sleeper->rung);
+        if (sleeper->state == State::Away) _kernel.ring(sleeper->alarm, ++sleeper->rung);
         else sleeper->someone.notify_one();
         return true;
     }
@@ -47,10 +47,11 @@ private:
         Event event;
         std::multimap<uint64_t, Notice> notices;       // by the value each is for
     };
+    enum class State { Idle, Away, Failed };
     struct Sleeper {
         typename Kernel::Alarm alarm;                  // an event of its own, to wake it for a new point
         uint64_t rung = 0;                             // the alarm's value
-        bool away = false;                             // telling, then in the kernel with the points it had
+        State state = State::Idle;                     // Away while telling and waiting in the kernel
         std::condition_variable someone;
         std::vector<Wanted> wanted;
     };
@@ -65,15 +66,17 @@ private:
         if (!room) {
             auto alarm = _kernel.makeAlarm();
             if (!alarm) return {};
-            room = &_sleepers.emplace_back();
+            auto slot = _sleepers.emplace(_sleepers.end());
+            room = &*slot;
             room->alarm = alarm;
-            _kernel.start([this, room] { run(*room); });
+            _kernel.start([this, slot] { run(slot); });
         }
         room->wanted.push_back({event, {}});
         return {room, &room->wanted.back()};
     }
 
-    void run(Sleeper &sleeper) {
+    void run(typename std::list<Sleeper>::iterator slot) {
+        Sleeper &sleeper = *slot;
         std::unique_lock lock(_lock);
         for (;;) {
             std::vector<Notice> due;
@@ -90,18 +93,26 @@ private:
                 continue;
             }
             const uint64_t ring = sleeper.rung + 1;
-            sleeper.away = true;
+            sleeper.state = State::Away;
             lock.unlock();
             for (const Notice &notice : due) notice();
             due.clear();                               // what a client's notice holds may take the client's locks as it goes
             const bool going = points.empty() || _kernel.sleep(points, sleeper.alarm, ring);
             lock.lock();
-            sleeper.away = false;
-            if (!going) return;
+            sleeper.state = going ? State::Idle : State::Failed;
+            if (sleeper.state == State::Failed) {
+                // Only live sleepers belong to _sleepers. Retire the entire node atomically,
+                // then drop the alarm and pending notices without calling them or holding _lock.
+                std::list<Sleeper> failed;
+                failed.splice(failed.end(), _sleepers, slot);
+                lock.unlock();
+                _kernel.freeAlarm(sleeper.alarm);
+                return;
+            }
         }
     }
 
     Kernel _kernel;
     std::mutex _lock;
-    std::deque<Sleeper> _sleepers;                     // which stay where they are
+    std::list<Sleeper> _sleepers;                     // which stay where they are
 };

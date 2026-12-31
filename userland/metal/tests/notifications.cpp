@@ -15,7 +15,8 @@ namespace {
 struct Machine {
     std::mutex lock;
     std::condition_variable moved;
-    std::atomic<int> threads = 0, sleeps = 0;
+    std::atomic<int> threads = 0, sleeps = 0, freed = 0;
+    bool failNext = false;
 };
 
 struct Counter {
@@ -33,6 +34,7 @@ struct Kernel {
         return event->value;
     }
     Alarm makeAlarm() const { return std::make_shared<Counter>(); }
+    void freeAlarm(const Alarm &) const { machine->freed++; }
     void ring(const Alarm &alarm, uint64_t value) const { signal(alarm, value); }
     void signal(const Event &event, uint64_t value) const {
         { std::lock_guard held(machine->lock); event->value = value; }
@@ -42,9 +44,13 @@ struct Kernel {
         std::unique_lock held(machine->lock);
         machine->sleeps++;
         machine->moved.wait(held, [&] {
-            return alarm->value >= rung ||
+            return machine->failNext || alarm->value >= rung ||
                    std::ranges::any_of(points, [](const auto &point) { return point.event->value >= point.value; });
         });
+        if (machine->failNext) {
+            machine->failNext = false;
+            return false;
+        }
         return true;
     }
     void start(std::function<void()> run) const {
@@ -149,6 +155,30 @@ void whatANoticeHoldsMayListenAsItGoes() {
     all.wait(2);
 }
 
+void failedWaitCancelsAndReleases() {
+    auto &all = *new Listeners(1);
+    auto &released = *new std::atomic<bool>{false};
+    std::shared_ptr<Listeners> held(&all, [&released](Listeners *owner) {
+        owner->tell(0, 3);  // re-entry would deadlock under the notifications lock
+        released = true;
+    });
+    for (int value : {1, 2})
+        all.notifications.add(all.events[0], value, [&all, held] { all.told++; });
+    held.reset();
+    while (!all.machine.sleeps) std::this_thread::yield();
+    {
+        std::lock_guard lock(all.machine.lock);
+        all.machine.failNext = true;
+    }
+    all.machine.moved.notify_all();
+    while (!released) std::this_thread::yield();
+    expect("cancelled both without completion", all.told == 0 && all.machine.freed == 1);
+    expect("replacement thread", all.machine.threads == 2);
+    all.kernel.signal(all.events[0], 3);
+    all.wait(1);
+    expect("only the replacement notice", all.told == 1);
+}
+
 void everyoneOnce() {
     constexpr int rounds = 2000;
     auto &all = *new Listeners(6);
@@ -178,6 +208,7 @@ int main() {
     moreEventsThanACallCanName();
     nobodyListens();
     whatANoticeHoldsMayListenAsItGoes();
+    failedWaitCancelsAndReleases();
     everyoneOnce();
     fflush(stderr);
     _exit(failures != 0);                              // with the threads still asleep

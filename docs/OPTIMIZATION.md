@@ -86,7 +86,7 @@
 ### P2　补齐外设低功耗与日常安全缺口
 
 - **Wi-Fi 固件省电与 PCIe ASPM**：[WifiNet.cpp](../package/WifiNet.cpp#L818-L836) 的 `kPowerSave` 目前仅节流后台扫描与释放闲置 DMA 缓冲池，未向 `ath11k` 固件下发 802.11 PS；[LiuqinWifiPlatform.cpp](../drivers/LiuqinWifi/LiuqinWifiPlatform.cpp#L352) 亦禁用了 PCIe ASPM。可在验证连接稳定性后逐步评估开启。
-- **扬声器保护与音量曲线**：`audio=5` 会通过 [AudioProbe.cpp](../package/AudioProbe.cpp) 配置四颗 CS35L41 直接播放。HAL 保留首档 −40 dB 的曲线，非有限音量按静音处理。`audio-vol-att` 超过 816 时限至 −102 dB。尚未验证扬声器振幅和温度保护，长时间大音量仍有硬件风险。
+- **扬声器保护与音量曲线**：`audio=5` 会通过 [AudioProbe.cpp](../package/AudioProbe.cpp) 配置四颗 CS35L41，仅给初始化成功的功放上电。播放期间独立线程每轮检查后休眠 250 ms，停播后不轮询。上电或状态读取失败、检测到严重故障时，系统会阻止新提交、尝试断电并停播，本次启动内禁用扬声器。HAL 保留首档 −40 dB 的曲线，非有限音量按静音处理。`audio-vol-att` 超过 816 时限至 −102 dB。尚未验证扬声器振幅和温度保护，长时间大音量仍有硬件风险。
 
 ---
 

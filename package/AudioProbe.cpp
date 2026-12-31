@@ -167,7 +167,11 @@ struct Audio {
     int16_t *out;
     volatile uint32_t want;            // ShengAudioOutputRunning / ShengAudioInputRunning as the plug-in asks
     volatile uint32_t serving;         // the service accepts requests
-    bool running, statusRead, tone;
+    bool running, tone;
+    IOLock *ampLock;
+    bool monitoring;
+    bool inhibited;  // atomic: the DSP submit path never waits for I2C
+    Cs35Protection amps;
     uint64_t next, done, first;        // playback periods: next to send, returned so far, the first of this run (all absolute)
     uint64_t stopAsked;                // ms when the plug-in stopped output; the path stays up kKeepMs longer
     uint32_t inFlight;
@@ -416,7 +420,7 @@ static int amplifierVolume() {
 bool setupAmps() {
     Cs35Step steps[CS35_MAX_STEPS];
     Cs35Run run;
-    int32_t found = 0;
+    unsigned &found = gAudio.amps.presentMask;
     for (unsigned amp = 0; amp < CS35_AMPS; ++amp) {
         const unsigned n = cs35_init_program(steps, cs35_slot(amp), gAudio.ampGain, gAudio.ampVolume);
         const bool ok = runProgram(amp, steps, n, run);
@@ -431,29 +435,92 @@ bool setupAmps() {
     return found != 0;
 }
 
+bool outputInhibited() {
+    return __atomic_load_n(&gAudio.inhibited, __ATOMIC_ACQUIRE);
+}
+
+// A failed transfer may follow a successful STATUS1 read or a partial power-up.
+void checkAmp(unsigned bit, bool ok, const Cs35Run &run) {
+    Cs35Protection &amps = gAudio.amps;
+    if (!ok) amps.unknownMask |= bit;
+    if (run.read_count && (run.reads[0] & CS35_EINT1_ERRORS)) {
+        amps.faultMask |= bit;
+        ++amps.faultCount;
+        native_audio_stats[8] = amps.faultMask;
+    }
+    if (amps.faultMask || amps.unknownMask)
+        __atomic_store_n(&gAudio.inhibited, true, __ATOMIC_RELEASE);
+}
+
 void readAmpStatus() {
     Cs35Step steps[CS35_MAX_STEPS];
     Cs35Run run;
-    int32_t locked = 0, errors = 0;
+    unsigned locked = 0;
     for (unsigned amp = 0; amp < CS35_AMPS; ++amp) {
-        if (!(native_audio_stats[6] & (1 << amp))) continue;
-        const unsigned n = cs35_status_program(steps);
-        if (!runProgram(amp, steps, n, run)) continue;
+        const unsigned bit = 1u << amp;
+        if (!(gAudio.amps.poweredMask & bit)) continue;
+        const bool ok = runProgram(amp, steps, cs35_status_program(steps), run);
+        checkAmp(bit, ok, run);
+        if (!ok) continue;
         native_audio_amps[amp][2] = run.reads[0];
         native_audio_amps[amp][3] = run.reads[1];
-        if (run.reads[1] & CS35_EINT2_PLL_LOCK) locked |= 1 << amp;
-        if (run.reads[0] & CS35_EINT1_ERRORS) errors |= 1 << amp;
+        if (run.reads[1] & CS35_EINT2_PLL_LOCK) locked |= bit;
     }
     native_audio_stats[7] = locked;
-    native_audio_stats[8] = errors;
 }
 
 void powerDownAmps() {
     Cs35Step steps[CS35_MAX_STEPS];
     Cs35Run run;
+    Cs35Protection &amps = gAudio.amps;
     for (unsigned amp = 0; amp < CS35_AMPS; ++amp) {
-        if (!(native_audio_stats[6] & (1 << amp))) continue;
-        runProgram(amp, steps, cs35_power_down_program(steps), run);
+        const unsigned bit = 1u << amp;
+        if (!((amps.poweredMask | amps.unknownMask) & bit)) continue;
+        if (runProgram(amp, steps, cs35_power_down_program(steps), run)) amps.poweredMask &= ~bit;
+        else checkAmp(bit, false, run);
+    }
+    if (outputInhibited())
+        IOLog("liuqin audio: output inhibited, faults=%x count=%u unknown=%x powered=%x\n",
+              amps.faultMask, amps.faultCount, amps.unknownMask, amps.poweredMask);
+}
+
+bool powerUpAmps() {
+    if (outputInhibited()) return false;
+    Cs35Step steps[CS35_MAX_STEPS];
+    Cs35Run run;
+    for (unsigned amp = 0; amp < CS35_AMPS; ++amp) {
+        const unsigned bit = 1u << amp;
+        if (!(gAudio.amps.presentMask & bit)) continue;
+        const bool ok = runProgram(amp, steps, cs35_power_up_program(steps), run);
+        if (ok) gAudio.amps.poweredMask |= bit;
+        checkAmp(bit, ok, run);
+        if (outputInhibited()) {
+            powerDownAmps();
+            return false;
+        }
+    }
+    return gAudio.amps.poweredMask != 0;
+}
+
+void pollAmps() {
+    readAmpStatus();
+    if (outputInhibited()) {
+        gAudio.monitoring = false;
+        powerDownAmps();
+    }
+}
+
+// ampLock hands the buses from startup to the monitor and back before normal shutdown.
+// The monitor can cut power even while the service thread waits for a DSP command.
+void monitorAmps(void *, wait_result_t) {
+    thread_set_thread_name(current_thread(), "amp-monitor");
+    for (;;) {
+        IOLockLock(gAudio.ampLock);
+        while (!gAudio.monitoring)
+            IOLockSleep(gAudio.ampLock, &gAudio.monitoring, THREAD_UNINT);
+        pollAmps();
+        IOLockUnlock(gAudio.ampLock);
+        IOSleep(250);
     }
 }
 
@@ -613,6 +680,7 @@ bool submit(uint64_t n) {
         notePeak(dst, kPeriodFrames * kChannels, 0);
     }
     cacheClean(dst, kPeriodBytes);
+    if (outputInhibited()) return false;
     if (!send(b, ar_write(b, sizeof b, kPort, (uint32_t)n, gAudio.dspAddr + slot * kPeriodBytes, gAudio.handle, kPeriodBytes))) return false;
     native_audio_stats[4] = native_audio_stats[4] + 1;
     gAudio.inFlight++;
@@ -627,16 +695,8 @@ bool graphs(uint32_t opcode) {
     return a && c;
 }
 
-void powerUpAmps() {
-    Cs35Step steps[CS35_MAX_STEPS];
-    Cs35Run run;
-    for (unsigned amp = 0; amp < CS35_AMPS; ++amp)
-        if (native_audio_stats[6] & (1 << amp)) runProgram(amp, steps, cs35_power_up_program(steps), run);
-}
-
 void startOutput() {
-    if (gAudio.running) return;
-    powerUpAmps();
+    if (gAudio.running || !powerUpAmps()) return;
     if (!graphs(AR_OP_GRAPH_PREPARE) || !graphs(AR_OP_GRAPH_START)) {powerDownAmps(); return;}
     // The DSP plays the first period at once, so it is the period of the timeline that plays now; the ones queued behind it follow in
     // order. (i533 labelled it kLeadFrames later, so every period was taken before the audio server wrote it: gaps, stutter and pops.)
@@ -646,7 +706,10 @@ void startOutput() {
     gAudio.next = gAudio.done = gAudio.first = (framesNow() + kPeriodFrames - 1) / kPeriodFrames;
     c->out_frames = 0;
     gAudio.inFlight = 0;
-    gAudio.statusRead = false;
+    IOLockLock(gAudio.ampLock);
+    gAudio.monitoring = true;
+    IOLockWakeup(gAudio.ampLock, &gAudio.monitoring, false);
+    IOLockUnlock(gAudio.ampLock);
     gAudio.running = true;
     while (gAudio.inFlight < kInFlight && submit(gAudio.next)) gAudio.next++;
     __atomic_or_fetch(&c->state, ShengAudioOutputRunning, __ATOMIC_ACQ_REL);
@@ -656,10 +719,20 @@ void startOutput() {
 void stopOutput() {
     if (!gAudio.running) return;
     gAudio.running = false;
+    IOLockLock(gAudio.ampLock);
+    const bool needsShutdown = gAudio.monitoring;
+    gAudio.monitoring = false;
+    IOLockUnlock(gAudio.ampLock);
     graphs(AR_OP_GRAPH_STOP);
-    powerDownAmps();
+    if (needsShutdown) powerDownAmps();
     __atomic_and_fetch(&gAudio.ctl->state, ~ShengAudioOutputRunning, __ATOMIC_ACQ_REL);
     native_audio_stats[14] = native_audio_stats[14] + (1 << 16);
+}
+
+bool stopOnAmpFault() {
+    if (!outputInhibited()) return false;
+    stopOutput();
+    return true;
 }
 
 extern "C" {extern volatile int32_t native_mic_capture[8];}
@@ -733,7 +806,6 @@ void handle(const ArAnswer &a) {
             if (!gAudio.tone) syncPlayback();
             while (gAudio.inFlight < kInFlight && submit(gAudio.next)) gAudio.next++;
         }
-        if (gAudio.running && !gAudio.statusRead && gAudio.done - gAudio.first == 10) {readAmpStatus(); gAudio.statusRead = true;}
     } else if (a.opcode == AR_OP_READ_DONE) {
         captured(a);
     } else if (a.opcode == GPR_OP_BASIC_RESULT && a.status) {
@@ -757,9 +829,10 @@ void serve(uint32_t ms) {
     const uint64_t end = ms ? nowMs() + ms : 0;
     for (;;) {
         const uint32_t want = __atomic_load_n(&gAudio.want, __ATOMIC_ACQUIRE);
+        if (stopOnAmpFault() && ms) return;
         if (!ms) {
             // The path stays up kKeepMs after the plug-in stops: the amplifiers' power-up would cut the start of the next sound.
-            if (want & ShengAudioOutputRunning) {gAudio.stopAsked = 0; if (!gAudio.running) startOutput();}
+            if ((want & ShengAudioOutputRunning) && !outputInhibited()) {gAudio.stopAsked = 0; if (!gAudio.running) startOutput();}
             else if (gAudio.running && !gAudio.stopAsked) gAudio.stopAsked = nowMs();
             else if (gAudio.running && nowMs() - gAudio.stopAsked >= kKeepMs) {gAudio.stopAsked = 0; stopOutput();}
             if ((want & ShengAudioInputRunning) && !gAudio.capturing) startInput();
@@ -1159,6 +1232,10 @@ bool publishService() {
     stage(52);
     if (!openGraphs()) return;
     stage(56);
+    gAudio.ampLock = IOLockAlloc();
+    thread_t monitor;
+    if (!gAudio.ampLock || kernel_thread_start(monitorAmps, nullptr, &monitor) != KERN_SUCCESS) {fail(59); return;}
+    thread_deallocate(monitor);
     if (gAudio.toneMs) playTone();
     if (gAudio.mode & 4) micBringUp();
     if (!publishService()) {fail(58); return;}
@@ -1298,7 +1375,9 @@ extern "C" int sheng_audio_request(uint32_t selector) {
     const uint64_t slot = __atomic_fetch_add(&native_audio_requests[16], 1, __ATOMIC_RELAXED) % 16;
     native_audio_requests[slot] = nowMs() << 4 | (selector & 15);
     switch (selector) {
-    case ShengAudioStartOutput: __atomic_or_fetch(&gAudio.want, ShengAudioOutputRunning, __ATOMIC_ACQ_REL); break;
+    case ShengAudioStartOutput:
+        if (outputInhibited()) return -1;
+        __atomic_or_fetch(&gAudio.want, ShengAudioOutputRunning, __ATOMIC_ACQ_REL); break;
     case ShengAudioStopOutput: __atomic_and_fetch(&gAudio.want, ~ShengAudioOutputRunning, __ATOMIC_ACQ_REL); break;
     case ShengAudioStartInput: __atomic_or_fetch(&gAudio.want, ShengAudioInputRunning, __ATOMIC_ACQ_REL); break;
     case ShengAudioStopInput: __atomic_and_fetch(&gAudio.want, ~ShengAudioInputRunning, __ATOMIC_ACQ_REL); break;

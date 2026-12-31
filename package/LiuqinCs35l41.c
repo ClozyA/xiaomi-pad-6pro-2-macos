@@ -188,7 +188,8 @@ unsigned cs35_status_program(Cs35Step *out)
     P p = {out, 0};
     r(&p, CS35_IRQ1_STATUS1);
     r(&p, CS35_IRQ1_STATUS3);
-    w(&p, CS35_IRQ1_STATUS1, 0xffffffffu);
+    /* Do not clear a severe fault that arrived between the read and this W1C write. */
+    w(&p, CS35_IRQ1_STATUS1, ~CS35_EINT1_ERRORS);
     w(&p, CS35_IRQ1_STATUS3, 0xffffffffu);
     return p.n;
 }

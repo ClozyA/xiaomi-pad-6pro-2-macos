@@ -22,6 +22,7 @@ struct NotificationKernel {
 
     uint64_t value(AdrenoEvent *event) const { return adreno::value(event->_event); }
     adreno::Event *makeAlarm() const { return adreno::makeEvent(gpu, 0); }
+    void freeAlarm(Alarm alarm) const { adreno::freeEvent(gpu, alarm); }
     void ring(adreno::Event *alarm, uint64_t value) const { adreno::signal(gpu, alarm, value); }
     template <typename Points> bool sleep(const Points &wanted, adreno::Event *alarm, uint64_t rung) const {
         std::vector<adreno::EventPoint> points = {{alarm, rung}};

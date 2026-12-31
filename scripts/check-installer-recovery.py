@@ -163,8 +163,8 @@ def stream(start, size, progress):
 
 
 class FileSystem(system.System):
-    def __init__(self, device, pack, report=None):
-        super().__init__(device, pack, report, stream=stream, archive=Archive)
+    def __init__(self, device, pack, report=None, readonly=False):
+        super().__init__(device, pack, report, stream=stream, archive=Archive, readonly=readonly)
 
 
 class ArchiveWorkers(unittest.TestCase):

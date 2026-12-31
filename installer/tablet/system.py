@@ -52,9 +52,9 @@ class ReadbackError(Refused):
 class System:
     """PACK: what the installer knows of the system: windows with name, offset, size, table (its offset, size and SHA-256) and source."""
 
-    def __init__(self, device, pack, report=None, stream=None, archive=apple.Archive):
+    def __init__(self, device, pack, report=None, stream=None, archive=apple.Archive, readonly=False):
         self.pack, self.report = pack, report or (lambda name, done, total: None)
-        self.fd = os.open(device, os.O_RDWR)
+        self.fd = os.open(device, os.O_RDONLY if readonly else os.O_RDWR)
         try:
             self.bytes = os.lseek(self.fd, 0, os.SEEK_END)
             need(self.bytes >= pack['image_bytes'] + GUARD * BLOCK + RESERVE, 'the partition for macOS is too small')

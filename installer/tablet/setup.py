@@ -211,11 +211,17 @@ class Tablet:
     def storage_nodes(self):
         table = self.storage.table
         names = ['metadata', *self.storage.tail]
+        last = None
         for _ in range(40):
             found = disk.nodes()
             if all(table.path in disk.parents(found, name) for name in names):
-                return {name: disk.checked_node(found, table, name) for name in names}
+                try:
+                    return {name: disk.checked_node(found, table, name) for name in names}
+                except Refused as error:
+                    last = error
             time.sleep(0.25)
+        if last:
+            raise last
         raise Refused('the storage partitions did not appear')
 
     @property
@@ -554,12 +560,12 @@ class Installer:
         if not self.tablet.storage.macos:
             return None
         try:
-            disk_ = system.System(self.tablet.macos_device, self.pack.system)
+            disk_ = system.System(self.tablet.macos_device, self.pack.system, readonly=True)
         except Refused:
             return None
         try:
             state, windows = disk_._state(), self.pack.system['windows']
-            if state.get('phase') == 'boot_pending':
+            if state.get('phase') == 'boot_pending' and all(w['name'] in state.get('windows', []) for w in windows):
                 return 1.0
             done = sum(w['source']['size'] for w in windows if w['name'] in state.get('windows', [])) + (state.get('window') or {}).get('at', 0)
             return done / sum(w['source']['size'] for w in windows) if state else None
@@ -611,7 +617,11 @@ class Installer:
         self.fitting()
         with checking_data():
             need(self.tablet.storage.macos, 'missing macOS partition')
-            with closing(system.System(self.tablet.macos_device, self.pack.system)) as target:
+            device = self.tablet.macos_device
+            writable(device, True)
+            target = system.System(device, self.pack.system)
+        with closing(target):
+            with checking_data():
                 state = target._state()
                 mode = state.get('mode')
                 if mode == 'install':
@@ -624,9 +634,9 @@ class Installer:
                         written = False
                 else:
                     raise Refused('missing or unknown recovery mode')
-                if written:
-                    self.ready(android=False)
-                    return self.complete_slot(target, mode)
+            if written:
+                self.ready(android=False)
+                return self.complete_slot(target, mode)
         self.ready()
         if mode == 'update':
             self.network()
@@ -854,8 +864,9 @@ class Installer:
                 own = self.own_data(target)
                 state = target._state()
                 need(state.get('mode') != 'install', 'installation still in progress')
-                if state.get('phase') == 'boot_pending' and self.pending_boot(target, state):
-                    return self.complete_slot(target, 'update')
+                written = state.get('phase') == 'boot_pending' and self.pending_boot(target, state)
+            if written:
+                return self.complete_slot(target, 'update')
             tablet.changed.add('system')
             if state.get('mode') != 'update':
                 target._keep(mode='update')
@@ -941,7 +952,10 @@ class Installer:
         self.ui.choose(f'有新版本 {version}', info.get('changes', ''), [dict(id='go', kind='main', title='下载并更新', text=f'下载 {size / 1e6:.0f} MB，接着更新。你的文件、软件和设置都保留。')], back=True)
         work = Work(self.ui, '正在下载新版本', ['下载安装程序'], [1], 0, self.stop, '断网会自动重试。')
         work.next()
-        path = Path('/run/installer.img')
+        path = Path(f'/run/installer-{digest[:16]}.img')
+        for stale in Path('/run').glob('installer*.img'):
+            if stale != path:
+                stale.unlink(missing_ok=True)
         self.image(path, size, digest, work)
         self.run(path)
 

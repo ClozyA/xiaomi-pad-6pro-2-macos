@@ -432,6 +432,10 @@ class ShengBattery : public IOPMPowerSource {
         if (s.external_known) {
             setExternalConnected(view.external);
             setExternalChargeCapable(s.external);
+            // What is plugged in, whatever it carries. On arm64 powerd takes this one, not ExternalConnected, for whether the percentage
+            // may rise (BatteryTimeRemaining.m, kernelPowerSourcesDidChange): without it the system's stands still while the battery
+            // charges, but for a minute after a wake or powerd's start (#29).
+            flag("AppleRawExternalConnected", s.external);
         }
         if (s.external_known && s.status_known) setIsCharging(view.charging);
         setAtWarnLevel(view.warn);

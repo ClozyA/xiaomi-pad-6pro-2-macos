@@ -73,6 +73,7 @@ static PongGpuGmuDevice gmu;
 static IOLock *g_dcvs_lock = nullptr;
 static unsigned g_gpu_cur = PongAdrenoPowerLevelCount;
 static bool g_gpu_vote_dirty = false;
+static bool g_gpu_reset_baseline = false;
 static bool g_gmu_power_ready = false;
 static PongAdrenoSmmuSession context;
 static ArmSmmu4KConfig table_config;
@@ -715,8 +716,7 @@ static void gpu_dcvs_loop(void *, wait_result_t)
     native_gpu_dcvs[6] = mhz[PongAdrenoPowerLevelCount];
     IOLockUnlock(g_dcvs_lock);
 
-    uint64_t last_busy = gmu_busy_ticks();
-    uint64_t last_t = mach_absolute_time();
+    uint64_t last_busy = 0, last_t = 0;
     uint64_t idle_since = last_t, touch_end = 0, wake_end = 0;
     uint64_t win_busy = 0, win_ns = 0, win_mhz = 0;
     unsigned inputWake = 1;
@@ -736,30 +736,45 @@ static void gpu_dcvs_loop(void *, wait_result_t)
     for (;;) {
         if (was_sleeping || was_screen_off) IOSleep(was_sleeping ? 250 : 128);
         else gInputWake.wait(touch_end, refresh.pollMs(pacing));
-        const uint64_t busy = gmu_busy_ticks();
-        const uint64_t t = mach_absolute_time();
-        uint64_t ns = 0;
-        absolutetime_to_nanoseconds(t - last_t, &ns);
-        uint64_t busy_ns = (busy - last_busy) * 625ull / 12ull; // 19.2 MHz -> 52.083 ns/tick
-        if (busy_ns > ns) busy_ns = ns;
-        last_busy = busy;
-        last_t = t;
-        if (!ns) continue;
-        gInputWake.acknowledge();
-
-        win_busy += busy_ns;
-        win_ns += ns;
-
+        IOLockLock(g_dcvs_lock);
+        const bool sleeping = &sheng_system_sleeping != nullptr &&
+                              __atomic_load_n(&sheng_system_sleeping, __ATOMIC_ACQUIRE);
         const bool screen_off = (&native_backlight_stats != nullptr) &&
                                 (native_backlight_stats[0] >= 3) &&
                                 (native_backlight_stats[2] == 0);
         was_screen_off = screen_off;
-        const bool active = (busy_ns * 100ull >= ns) ||
-                            (rd(windows[PongGpuCore], 0x2018u) != rd(windows[PongGpuCore], 0x201cu));
-
-        IOLockLock(g_dcvs_lock);
-        const bool sleeping = &sheng_system_sleeping != nullptr &&
-                              __atomic_load_n(&sheng_system_sleeping, __ATOMIC_ACQUIRE);
+        const uint64_t t = mach_absolute_time();
+        uint64_t ns = 0, busy_ns = 0;
+        bool active = false;
+        if (sleeping || g_gpu_reset_baseline) {
+            last_t = 0;
+            win_busy = win_ns = win_mhz = 0;
+            load = {};
+            idle = true;
+            pacing = false;
+            g_gpu_reset_baseline = false;
+        }
+        // Sleep still passes through the locked minimum vote and retry below.
+        if (!sleeping) {
+            const uint64_t busy = gmu_busy_ticks();
+            if (last_t) absolutetime_to_nanoseconds(t - last_t, &ns);
+            busy_ns = (busy - last_busy) * 625ull / 12ull; // 19.2 MHz
+            if (busy_ns > ns) busy_ns = ns;
+            last_busy = busy;
+            last_t = t;
+            if (!ns) {
+                // First observation at startup or after sleep is only a baseline.
+                was_sleeping = false;
+                idle_since = t;
+                IOLockUnlock(g_dcvs_lock);
+                continue;
+            }
+            win_busy += busy_ns;
+            win_ns += ns;
+            active = (busy_ns * 100ull >= ns) ||
+                     (rd(windows[PongGpuCore], 0x2018u) != rd(windows[PongGpuCore], 0x201cu));
+        }
+        gInputWake.acknowledge();
         was_sleeping = sleeping;
         cur = g_gpu_cur;
         bool &vote_dirty = g_gpu_vote_dirty;
@@ -856,6 +871,8 @@ extern "C" void sheng_gpu_sleep_quiesce(void)
 {
     if (!__atomic_load_n(&g_gmu_power_ready, __ATOMIC_ACQUIRE)) return;
     if (g_dcvs_lock) IOLockLock(g_dcvs_lock);
+    // A whole sleep can pass between two governor ticks.
+    g_gpu_reset_baseline = true;
     if (g_gpu_cur != 1u || g_gpu_vote_dirty) {
         const unsigned bus = PongAdrenoPowerLevels[PongAdrenoPowerLevelCount - 1].bus;
         if (PongAdrenoGmuVotePerfLevel(&gmu, 1u, bus) == PongGpuSuccess) {

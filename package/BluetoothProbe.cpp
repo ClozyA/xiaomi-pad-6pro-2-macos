@@ -466,8 +466,45 @@ void powerResult(bool enabled,int error) {
     printf("[bluetooth] power=%u result=%d baud=%u\n",enabled,error,info.baud);
     if(error && bt.geni.error)printf("[bluetooth uart] error=%d irq=%x/%x/%x/%x\n",bt.geni.error,bt.geni.fault_irq[0],bt.geni.fault_irq[1],bt.geni.fault_irq[2],bt.geni.fault_irq[3]);
 }
+void publishHealth() {
+    struct qbt_stats stats;qbt_get_stats(bt.core,&stats);
+    native_bluetooth_stats[2]=bt.baud;native_bluetooth_stats[3]=stats.tx_bytes;native_bluetooth_stats[4]=stats.rx_bytes;
+    native_bluetooth_stats[5]=bt.geni.stats.interrupts;native_bluetooth_stats[6]=stats.timeouts;native_bluetooth_stats[7]=stats.clock_sleeps;
+    native_bluetooth_stats[8]=bt.domain.slot;native_bluetooth_stats[9]=bt.domain.bank;
+    native_bluetooth_stats[20]=(unsigned)bt.powered|((unsigned)bt.gated<<1)|((unsigned)bt.clocked<<2);
+    native_bluetooth_stats[21]=bt.powered?1u:0u;
+    for(unsigned i=0;i<4;i++)native_bluetooth_stats[22+i]=bt.geni.fault_irq[i];
+    native_bluetooth_stats[26]=stats.malformed;native_bluetooth_stats[27]=stats.unmatched_events;
+    native_bluetooth_stats[28]=bt.geni.stats.rx_dma;native_bluetooth_stats[29]=bt.geni.stats.tx_dma;
+    native_bluetooth_stats[15]=bt.geni.stats.line_errors;native_bluetooth_stats[16]=bt.geni.stats.dma_errors;
+    native_bluetooth_ibs[0]=stats.wake_ind;native_bluetooth_ibs[1]=stats.wake_ack;native_bluetooth_ibs[2]=stats.sleep_ind;
+    native_bluetooth_ibs[3]=stats.clock_reverts;native_bluetooth_ibs[4]=stats.tx_refused;
+    native_bluetooth_ibs[6]=bt.geni.stats.cancel_timeouts;
+    static_assert(QBT_DISCOVERY_COMMANDS == 5, "Update the discovery log ABI");
+    for (unsigned i=0;i<QBT_DISCOVERY_COMMANDS;i++) {
+        native_bluetooth_discovery[i*3]=stats.discovery.sent[i];
+        native_bluetooth_discovery[i*3+1]=stats.discovery.replied[i];
+        native_bluetooth_discovery[i*3+2]=stats.discovery.status[i];
+    }
+    native_bluetooth_discovery[15]=stats.discovery.inquiry_results;
+    native_bluetooth_discovery[16]=stats.discovery.le_reports;
+    native_bluetooth_discovery[17]=stats.discovery.le_extended_reports;
+}
 void worker(void *,wait_result_t) {
     thread_set_thread_name(current_thread(),"bluetooth");
+    // Wait before publishing transport callbacks so failure leaves no unserviced queue.
+    const uint64_t gpuEnd=nowNs(nullptr)+30000000000ULL;
+    for(;;) {
+        const int stage=native_gpu_addon_stage;
+        if(stage>=1)break;
+        const uint64_t now=nowNs(nullptr);
+        if(stage<0 || now>=gpuEnd) {
+            native_bluetooth_stats[1]=(uint64_t)(int64_t)(stage<0?-EIO:-ETIMEDOUT);
+            native_bluetooth_stats[0]=3;
+            return;
+        }
+        waitUntil(nullptr,now+10000000ULL);
+    }
     struct qbt_platform ops={nullptr,allocate,release,nowNs,writeUart,drained,setRate,flow,clockVote,pump,waitUntil,nativeRx,firmware,firmwarePut,log,nullptr};
     if (bt.log >= 3) {
         struct bt_hci_trace *trace = static_cast<struct bt_hci_trace *>(IOMallocZeroData(sizeof(*trace)));
@@ -478,7 +515,6 @@ void worker(void *,wait_result_t) {
     bt.core=qbt_create(&ops);if(!bt.core){native_bluetooth_stats[0]=3;return;}
     struct qbt_transport_ops transport={nullptr,wake,requestPower};
     int e=qbt_transport_init(&transport);if(e){native_bluetooth_stats[0]=3;return;}
-    while(native_gpu_addon_stage<1)waitUntil(nullptr,nowNs(nullptr)+10000000ULL);
     /* Wait for LiuqinWifiPlatform to finish raising shared QCA6490 PMU supplies (stage >= 5) or fail (< 0). */
     unsigned wifi=0;PE_parse_boot_argn("wifi",&wifi,sizeof(wifi));
     if(wifi>=1) {
@@ -490,7 +526,7 @@ void worker(void *,wait_result_t) {
         }
     }
     e=powerOn();if(e)(void)powerOff();powerResult(true,e);
-    uint64_t health=nowNs(nullptr)+1000000000ULL,closeAt=0;
+    uint64_t health=0,closeAt=0;
     for(;;) {
         uint32_t command=__atomic_exchange_n(&bt.power_request,0u,__ATOMIC_ACQ_REL);
         if(command){e=command==1?powerOn():powerOff();if(e && command==1)(void)powerOff();powerResult(command==1,e);}
@@ -509,34 +545,17 @@ void worker(void *,wait_result_t) {
             }
         }
         uint64_t t=nowNs(nullptr);
-        if(t>=health) {
-            struct qbt_stats stats;qbt_get_stats(bt.core,&stats);
-            native_bluetooth_stats[2]=bt.baud;native_bluetooth_stats[3]=stats.tx_bytes;native_bluetooth_stats[4]=stats.rx_bytes;
-            native_bluetooth_stats[5]=bt.geni.stats.interrupts;native_bluetooth_stats[6]=stats.timeouts;native_bluetooth_stats[7]=stats.clock_sleeps;
-            native_bluetooth_stats[8]=bt.domain.slot;native_bluetooth_stats[9]=bt.domain.bank;
-            native_bluetooth_stats[20]=(unsigned)bt.powered|((unsigned)bt.gated<<1)|((unsigned)bt.clocked<<2);
-            native_bluetooth_stats[21]=bt.powered?1u:0u;
-            for(unsigned i=0;i<4;i++)native_bluetooth_stats[22+i]=bt.geni.fault_irq[i];
-            native_bluetooth_stats[26]=stats.malformed;native_bluetooth_stats[27]=stats.unmatched_events;
-            native_bluetooth_stats[28]=bt.geni.stats.rx_dma;native_bluetooth_stats[29]=bt.geni.stats.tx_dma;
-            native_bluetooth_stats[15]=bt.geni.stats.line_errors;native_bluetooth_stats[16]=bt.geni.stats.dma_errors;
-            native_bluetooth_ibs[0]=stats.wake_ind;native_bluetooth_ibs[1]=stats.wake_ack;native_bluetooth_ibs[2]=stats.sleep_ind;
-            native_bluetooth_ibs[3]=stats.clock_reverts;native_bluetooth_ibs[4]=stats.tx_refused;
-            native_bluetooth_ibs[6]=bt.geni.stats.cancel_timeouts;
-            static_assert(QBT_DISCOVERY_COMMANDS == 5, "Update the discovery log ABI");
-            for (unsigned i=0;i<QBT_DISCOVERY_COMMANDS;i++) {
-                native_bluetooth_discovery[i*3]=stats.discovery.sent[i];
-                native_bluetooth_discovery[i*3+1]=stats.discovery.replied[i];
-                native_bluetooth_discovery[i*3+2]=stats.discovery.status[i];
-            }
-            native_bluetooth_discovery[15]=stats.discovery.inquiry_results;
-            native_bluetooth_discovery[16]=stats.discovery.le_reports;
-            native_bluetooth_discovery[17]=stats.discovery.le_extended_reports;
-            health=t+1000000000ULL;
+        // Publish once at shutdown, including a failed first power-on.
+        if(!bt.powered)closeAt=0;
+        if(bt.powered ? (health==UINT64_MAX || t>=health) : health!=UINT64_MAX) {
+            publishHealth();
+            health=bt.powered?t+1000000000ULL:UINT64_MAX;
         }
         uint64_t deadline=bt.powered?qbt_deadline(bt.core):UINT64_MAX;
         uint64_t geni=bt.powered && !bt.gated?qbt_geni_deadline(&bt.geni):UINT64_MAX;
-        if(geni<deadline)deadline=geni;if(health<deadline)deadline=health;if(closeAt && closeAt<deadline)deadline=closeAt;
+        if(geni<deadline)deadline=geni;
+        if(bt.powered && health<deadline)deadline=health;
+        if(closeAt && closeAt<deadline)deadline=closeAt;
         if(!deadline){thread_yield_to_preemption();continue;}
         waitUntil(nullptr,deadline);
     }

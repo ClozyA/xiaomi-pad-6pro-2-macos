@@ -12,6 +12,8 @@ ROOT = Path(__file__).resolve().parents[1]
 def check_release(source, args):
     if "touch-doze" in (args if isinstance(args, str) else " ".join(args)):
         raise SystemExit(f"{source}: touch-doze must remain opt-in")
+    if "thermal-ms=" in str(args) or "diag=1" in str(args):
+        raise SystemExit(f"{source}: unexpected thermal diagnostics")
     for flag in ("usb=4", "exec-log=1"):
         if flag in args:
             raise SystemExit(f"{source}: unexpected debug default {flag}")
@@ -87,6 +89,8 @@ def main():
     if any(a.partition("=")[0] in ("dpu", "panel-hz", "tm-dsi") for a in args):
         raise SystemExit("board.toml: unexpected panel override or DPU probe")
     policy = (ROOT / "package/BootWatchdogPolicy.c").read_text(encoding="utf-8")
+    if "thermal=1 thermal-level=1" not in policy or "thermal-ms=" in policy or "diag=1" in policy:
+        raise SystemExit("macOS must retain protection without a default diagnostic sampler")
     hide, = re.findall(r' vmm-hide=([^" ]+)', policy)
     if len(hide.encode("ascii")) > 255 or not {"Weather", "WeatherWidget", "locationd", "AppleIDSettings"} <= set(hide.split(",")):
         raise SystemExit("vmm-hide: missing Weather/location processes or exceeds the kernel's 255 bytes")

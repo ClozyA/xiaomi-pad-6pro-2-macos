@@ -1279,7 +1279,7 @@ void trafficLog(void *, wait_result_t) {
 #if SHENG_WIFI_ETHERNET
     if (st.tx_rate_100kbps) sheng_ethernet_wifi_speed(static_cast<uint64_t>(st.tx_rate_100kbps) * 100000ULL);
 #endif
-    check_input(); if (second % 10 == 0) log_traffic();
+    check_input(); if (diagnostics && second % 10 == 0) log_traffic();
   }
 }
 

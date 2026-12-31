@@ -62,10 +62,13 @@ def check_sources():
           "if (prevCur > top || ((screenOff || sleeping) && prevCur > want)) down[d] = 4;", "IOLockUnlock(gLock);")
     check("GPU", gpu, "bool was_screen_off = false, was_sleeping = false;",
           "for (;;) { if (was_sleeping || was_screen_off) IOSleep(was_sleeping ? 250 : 128);",
-          "else gInputWake.wait(touch_end, refresh.pollMs(pacing));", "if (!ns) continue;", "gInputWake.acknowledge();",
+          "else gInputWake.wait(touch_end, refresh.pollMs(pacing));",
+          "IOLockLock(g_dcvs_lock);", "const bool sleeping = " + sleeping,
           "const bool screen_off = (&native_backlight_stats != nullptr) && "
           "(native_backlight_stats[0] >= 3) && (native_backlight_stats[2] == 0);",
-          "was_screen_off = screen_off;", "IOLockLock(g_dcvs_lock);", "const bool sleeping = " + sleeping,
+          "was_screen_off = screen_off;", "if (sleeping || g_gpu_reset_baseline) { last_t = 0;",
+          "if (!sleeping) { const uint64_t busy = gmu_busy_ticks();",
+          "if (!ns) {", "IOLockUnlock(g_dcvs_lock); continue;", "gInputWake.acknowledge();",
           "was_sleeping = sleeping;", "if (screen_off || sleeping) { want = 1; idle = true; load = {};",
           "if (want != cur || vote_dirty)", "IOLockUnlock(g_dcvs_lock);")
     check("thermal", thermal.read_text(encoding="utf-8"),

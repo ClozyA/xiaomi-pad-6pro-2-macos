@@ -115,7 +115,8 @@ void thread_wakeup(event_t) {}
 void assert_wait_timeout(event_t, int, unsigned, int) {}
 void IOSleep(unsigned) {}
 void thread_block(int) {}
-uint64_t mach_absolute_time() { return 1; }
+uint64_t fakeTime = 1;
+uint64_t mach_absolute_time() { return fakeTime; }
 int32_t (*light)[16] = nullptr;
 #define native_backlight_stats (*light)
 #include "../../package/InputWake.h"
@@ -212,7 +213,7 @@ void cpuSleep() {
 }
 
 IOLock gpuLock, *g_dcvs_lock = &gpuLock;
-bool g_gpu_vote_dirty, g_gmu_power_ready = true, fail;
+bool g_gpu_vote_dirty, g_gpu_reset_baseline, g_gmu_power_ready = true, fail;
 unsigned g_gpu_cur = 2, calls, gmu, native_gpu_dcvs[15], native_liuqin_gpu_stats[8];
 constexpr int PongGpuSuccess = 0;
 int PongAdrenoGmuVotePerfLevel(unsigned *, unsigned level, unsigned bus) {
@@ -228,21 +229,34 @@ void absolutetime_to_nanoseconds(uint64_t t, uint64_t *ns) { *ns = t; }
 void gpuSleep() {
     constexpr unsigned PongAdrenoPowerLevelCount = ::PongAdrenoPowerLevelCount;
     const unsigned floor = 2;
-    const uint64_t ns = 16000000, busy_ns = ns, wake_abs = 50000000, boost_abs = 300000000;
-    uint64_t t = 0, idle_since = 0, touch_end = 0, wake_end = 0, win_mhz = 0;
-    unsigned cur = g_gpu_cur, touches = inputs;
-    bool was_sleeping = false, idle = true, pacing = false;
-    const bool active = true, screen_off = false;
+    const uint64_t wake_abs = 50000000, boost_abs = 300000000;
+    uint64_t idle_since = 0, touch_end = 0, wake_end = 0, win_mhz = 0, win_busy = 0, win_ns = 0;
+    uint64_t last_t = 0, last_busy = 0, counter = 0;
+    unsigned cur = g_gpu_cur, touches = inputs, gmuReads = 0, coreReads = 0;
+    bool was_sleeping = false, was_screen_off = false, idle = true, pacing = false;
+    constexpr unsigned PongGpuCore = 0, windows[] = {0};
+    auto gmu_busy_ticks = [&] { assert(gpuLock.held && !sleepFlag); ++gmuReads; return counter; };
+    auto rd = [&](unsigned, unsigned reg) {
+        assert(gpuLock.held && !sleepFlag && (reg == 0x2018 || reg == 0x201c));
+        ++coreReads;
+        return reg;
+    };
 """ + fragment(GPU, "    uint32_t mhz[PongAdrenoPowerLevelCount", "    IOLockLock(g_dcvs_lock);") + r"""
     auto tick = [&] {
-        t += ns; ++inputs;
+        fakeTime += 16000000; ++inputs;
+        do {
 """ + fragment(GPU[GPU.index("static void gpu_dcvs_loop("):], "        IOLockLock(g_dcvs_lock);",
                "        if (win_ns >=") + r"""
+        } while (false);
+        assert(!was_screen_off);
         assert(!gpuLock.held && was_sleeping == bool(sheng_system_sleeping));
-        assert(pacing == !was_sleeping);
+        assert(pacing == (!was_sleeping && win_ns != 0));
     };
     tick();
-    assert(g_gpu_cur > 1 && touch_end > t && wake_end > t);
+    assert(gmuReads == 1 && !coreReads && !win_ns);
+    tick();
+    assert(gmuReads == 2 && coreReads == 2);
+    assert(g_gpu_cur > 1 && touch_end > fakeTime && wake_end > fakeTime);
     __atomic_store_n(&sheng_system_sleeping, 1u, __ATOMIC_RELEASE);
     fail = true;
     sheng_gpu_sleep_quiesce();
@@ -257,9 +271,25 @@ void gpuSleep() {
     unsigned before = calls;
     tick();
     assert(calls == before + 1 && !g_gpu_vote_dirty && g_gpu_cur == 1);
+    assert(gmuReads == 2 && coreReads == 2 && !win_ns && !win_mhz && !win_busy);
+    counter = 192000000;
+    fakeTime += 10000000000ull;
     __atomic_store_n(&sheng_system_sleeping, 0u, __ATOMIC_RELEASE);
     tick();
+    assert(gmuReads == 3 && coreReads == 2 && !win_ns && last_busy == counter && last_t == fakeTime);
+    counter += 19200;
+    tick();
+    assert(win_ns == 16000000 && win_busy == 1000000);
     assert(!idle && mhz[g_gpu_cur] >= LQ_GPU_INPUT_MHZ);
+    // The OS can suspend the governor before its first sleeping tick.
+    sleepFlag = 1;
+    sheng_gpu_sleep_quiesce();
+    sleepFlag = 0;
+    counter = 0;
+    tick();
+    assert(last_busy == 0 && last_t == fakeTime && !win_ns && !load.run_ns);
+    tick();
+    assert(win_ns == 16000000 && !win_busy);
 }
 
 int main() {

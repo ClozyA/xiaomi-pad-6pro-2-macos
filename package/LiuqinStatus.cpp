@@ -53,10 +53,9 @@ extern volatile uint32_t native_cpufreq_max[3];
 uint32_t liuqin_cpu_launch_count(void);
 uint32_t liuqin_gpu_launch_count(void);
 // ThermalProbe.cpp: the hottest sensor of each group at the last sample; [0] is 2 once there was one
-bool sheng_thermal_snapshot(int32_t out[THERMAL_GROUPS]);
+bool sheng_thermal_status(int32_t out[THERMAL_GROUPS]);
 extern volatile uint32_t native_thermal_info[9];
 extern volatile uint32_t native_heat_limit_pm[4];
-void sheng_thermal_sample(void);
 // PongAdrenoPlatform.cpp: native_liuqin_gpu_stats[4] is the current GPU clock in MHz.
 // native_gpu_dcvs: [0] active, [4] two-second busy share (%), [5] two-second mean MHz, [6] maximum MHz.
 extern volatile uint32_t native_liuqin_gpu_stats[8], native_gpu_dcvs[15];
@@ -126,8 +125,7 @@ class LiuqinStatus : public IOService {
         number("launch-gpu", liuqin_gpu_launch_count());
         number("cpu-limit-pct", limit / 10);
         int32_t groups[THERMAL_GROUPS];
-        sheng_thermal_sample();
-        if (native_thermal_info[0] == 2 && sheng_thermal_snapshot(groups)) {
+        if (native_thermal_info[0] == 2 && sheng_thermal_status(groups)) {
             int32_t cpu = THERMAL_NONE;
             for (unsigned g = THERMAL_GROUP_CPU_D0; g <= THERMAL_GROUP_CPUSS; ++g) {
                 const int32_t mc = groups[g];

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
-// Read-only temperature measurement for the sheng board, off by default. `thermal=1` maps the three SM8550 TSENS controllers and the
+// Read-only temperature measurement. `thermal=1` maps the three TSENS controllers and the
 // three EPSS frequency domains and samples them whenever the boot log asks (sheng_thermal_sample, once a log round);
 // `thermal-ms=<n>` adds a thread that samples every n milliseconds, which is what gives the limit statistics below enough samples.
 // Nothing is written to any of these blocks and no interrupt is taken.
@@ -94,6 +94,7 @@ Window gTm[THERMAL_CONTROLLERS], gSrot[THERMAL_CONTROLLERS], gDomain[3], gGicd;
 uint32_t gCtrl[THERMAL_CONTROLLERS];
 bool gReady;
 static volatile uint32_t gTempSeq = 0;
+static uint64_t gTempTime;
 volatile uint8_t gBusy;                 // one sampler at a time: a second caller leaves the values of the one in progress
 unsigned gPeriodMs;
 uint64_t gLastAbs, gLastIdle[kCpus];
@@ -135,6 +136,10 @@ void sampleTemperatures() {
     __atomic_fetch_add(&gTempSeq, 1u, __ATOMIC_ACQ_REL);
     for (unsigned g = 0; g < THERMAL_GROUPS; ++g)
         __atomic_store_n(&native_thermal_now[g], now[g], __ATOMIC_RELAXED);
+    bool valid = now[THERMAL_GROUP_GPU] != THERMAL_NONE;
+    for (unsigned g = THERMAL_GROUP_CPU_D0; g <= THERMAL_GROUP_CPUSS; ++g)
+        valid |= now[g] != THERMAL_NONE;
+    __atomic_store_n(&gTempTime, valid ? mach_absolute_time() : 0, __ATOMIC_RELAXED);
     __atomic_fetch_add(&gTempSeq, 1u, __ATOMIC_RELEASE);
     for (unsigned g = 0; g < THERMAL_GROUPS; ++g) {
         if (now[g] != THERMAL_NONE && (native_thermal_peak[g] == THERMAL_NONE || now[g] > native_thermal_peak[g])) native_thermal_peak[g] = now[g];
@@ -287,16 +292,34 @@ extern "C" void sheng_power_policy_set_mode(uint32_t mode, int) {
     if (wasSaver != (mode == 1u)) IOLog("liuqin heat: Low Power Mode %s\n", mode == 1u ? "on" : "off");
 }
 
-extern "C" bool sheng_thermal_snapshot(int32_t out[THERMAL_GROUPS]) {
+static bool readTemperatures(int32_t out[THERMAL_GROUPS], uint64_t &stamp) {
     for (unsigned attempt = 0; attempt < 64; ++attempt) {
         const uint32_t s1 = __atomic_load_n(&gTempSeq, __ATOMIC_ACQUIRE);
         if (s1 & 1u) continue;
         for (unsigned g = 0; g < THERMAL_GROUPS; ++g)
             out[g] = __atomic_load_n(&native_thermal_now[g], __ATOMIC_RELAXED);
+        stamp = __atomic_load_n(&gTempTime, __ATOMIC_RELAXED);
         __atomic_thread_fence(__ATOMIC_ACQUIRE);
         if (s1 == __atomic_load_n(&gTempSeq, __ATOMIC_RELAXED)) return true;
     }
     return false;
+}
+
+extern "C" bool sheng_thermal_snapshot(int32_t out[THERMAL_GROUPS]) {
+    uint64_t stamp;
+    return readTemperatures(out, stamp);
+}
+
+extern "C" bool sheng_thermal_status(int32_t out[THERMAL_GROUPS]) {
+    uint64_t stamp, age;
+    if (!gReady || !readTemperatures(out, stamp)) return false;
+    absolutetime_to_nanoseconds(mach_absolute_time() - stamp, &age);
+    if (stamp && age <= 1500000000ull) return true;
+    // A concurrent sampler owns the refresh. Never block the protection thread.
+    if (__atomic_test_and_set(&gBusy, __ATOMIC_ACQUIRE)) return false;
+    if (stamp == __atomic_load_n(&gTempTime, __ATOMIC_RELAXED)) sampleTemperatures();
+    __atomic_clear(&gBusy, __ATOMIC_RELEASE);
+    return readTemperatures(out, stamp) && stamp;
 }
 
 extern "C" void sheng_thermal_sample(void) {
@@ -311,7 +334,9 @@ extern "C" void sheng_thermal_sample(void) {
 extern "C" void sheng_thermal_probe(void) {
     unsigned mode = 0, periodMs = 0;
     PE_parse_boot_argn("thermal", &mode, sizeof(mode));
-    PE_parse_boot_argn("thermal-ms", &periodMs, sizeof(periodMs));
+    unsigned diag = 0;
+    PE_parse_boot_argn("diag", &diag, sizeof(diag));
+    if (!PE_parse_boot_argn("thermal-ms", &periodMs, sizeof(periodMs)) && diag == 1) periodMs = 100;
     if (!mode || gReady || native_thermal_info[0]) return;
     unsigned limit = 1;
     PE_parse_boot_argn("heat-limit", &limit, sizeof(limit));

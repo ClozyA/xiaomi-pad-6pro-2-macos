@@ -695,8 +695,9 @@ void roleThread(void *, wait_result_t) {
             if (gRoles.applied != kRoleHost) IOLockSleep(gRoleLock, &gRoles, THREAD_UNINT);
             else {
                 uint64_t deadline;
-                clock_interval_to_deadline(1, kSecondScale, &deadline);
-                IOLockSleepDeadline(gRoleLock, &gRoles, deadline, THREAD_UNINT);
+                clock_interval_to_deadline(15, kSecondScale, &deadline);
+                if (IOLockSleepDeadline(gRoleLock, &gRoles, deadline, THREAD_UNINT) != THREAD_TIMED_OUT ||
+                    gRoles.pending()) continue;
                 IOLockUnlock(gRoleLock);
                 hostStats();
                 IOLockLock(gRoleLock);
@@ -728,7 +729,9 @@ void roleThread(void *, wait_result_t) {
             native_usb_stats[45] = native_usb_stats[45] + 1;
             native_usb_stats[35] = ((native_usb_stats[35] & 0xffffu) + 1) | (uint32_t)(request.role == kRoleDevice) << 16;
         }
+        const bool refreshHost = success && !cleanup && gRoles.applied == kRoleHost && !gRoles.pending();
         IOLockUnlock(gRoleLock);
+        if (refreshHost) hostStats();
         if (!success || cleanup)
             IOLog("[usb role] request=%d started=%d cleanup=%d\n", request.role, success, cleanup);
         if (cleanup) {

@@ -30,9 +30,12 @@ if acquire not in fragment(diag, "cpufreq_kept = ", "if (cpufreq_kept)"):
 if not publish.index("ring[") < publish.index("__atomic_store_n") or "__ATOMIC_RELEASE" not in publish:
     raise SystemExit("publish the count with release only after filling the slot")
 for reader in (fragment(temp, "void heatThread(", "void heatFailSafe("),
-               source("ThermalLevel.cpp"), status):
+               source("ThermalLevel.cpp")):
     if "sheng_thermal_snapshot(groups)" not in reader:
         raise SystemExit("missing temperature snapshot consumer")
+
+if "sheng_thermal_status(groups)" not in status or "sheng_thermal_sample(" in status:
+    raise SystemExit("status must use the cached temperature reader")
 
 test = r"""
 #include <atomic>
@@ -85,8 +88,39 @@ void windowTest(unsigned before, unsigned load, unsigned reg, unsigned cap,
 #undef native_heat_limit_pm
 
 volatile int32_t native_thermal_now[THERMAL_GROUPS];
-""" + fragment(temp, "static volatile uint32_t gTempSeq", "\n") + "\n" + fragment(
-    temp, 'extern "C" bool sheng_thermal_snapshot(', '\nextern "C" void sheng_thermal_sample') + r"""
+uint64_t fakeNow = 1;
+uint64_t mach_absolute_time() { return fakeNow; }
+void absolutetime_to_nanoseconds(uint64_t ticks, uint64_t *ns) { *ns = ticks; }
+bool gReady = true;
+unsigned samples;
+""" + fragment(temp, "static volatile uint32_t gTempSeq", "unsigned gPeriodMs;") + r"""
+void publishTemperature(int32_t *now) {
+""" + fragment(temp, "__atomic_fetch_add(&gTempSeq", "\n    for (unsigned g = 0; g < THERMAL_GROUPS; ++g) {") + r"""
+}
+void sampleTemperatures() {
+    int32_t now[THERMAL_GROUPS] = {};
+    now[THERMAL_GROUP_GPU] = 40000 + ++samples;
+    publishTemperature(now);
+}
+""" + fragment(temp, "static bool readTemperatures(", '\nextern "C" void sheng_thermal_sample') + r"""
+void cachedStatus() {
+    int32_t out[THERMAL_GROUPS];
+    assert(sheng_thermal_status(out) && samples == 1);
+    fakeNow += 1500000000;
+    assert(sheng_thermal_status(out) && samples == 1);
+    ++fakeNow;
+    assert(sheng_thermal_status(out) && samples == 2);
+    fakeNow += 1000000000;
+    publishTemperature(out); // heat thread
+    fakeNow += 1000000000;
+    assert(sheng_thermal_status(out) && samples == 2);
+    for (auto &v : out) v = THERMAL_NONE;
+    publishTemperature(out);
+    gBusy = 1;
+    assert(!sheng_thermal_status(out) && samples == 2);
+    gBusy = 0;
+    assert(sheng_thermal_status(out) && samples == 3);
+}
 void temperatures() {
     int32_t out[THERMAL_GROUPS];
     gTempSeq = 1;
@@ -97,7 +131,7 @@ void temperatures() {
         for (unsigned i = 1; !stop.load(); ++i) {
             int32_t now[THERMAL_GROUPS];
             for (unsigned g = 0; g < THERMAL_GROUPS; ++g) now[g] = int32_t(i + g);
-""" + fragment(temp, "__atomic_fetch_add(&gTempSeq", "\n    for (unsigned g = 0; g < THERMAL_GROUPS; ++g) {") + r"""
+            publishTemperature(now);
         }
     });
     unsigned good = 0;
@@ -190,6 +224,8 @@ int main() {
     windowTest(0, 950, 0, HEAT_FULL, 2, 0);
     fields();
     temperatures();
+    gTempTime = 0;
+    cachedStatus();
     tail();
 }
 """

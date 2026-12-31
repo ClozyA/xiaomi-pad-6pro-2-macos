@@ -129,6 +129,8 @@
   "mem-speed=1",
   "smp=1",
   "dpu-scanout=0",
+  # The display on a dock as a second screen (ShengDp.cpp, ShengExternalDisplay.cpp); 0 leaves it out.
+  "dp=3",
   "gpu-power=9",
   "gpu-metal=1",
   "ir3-debug=noaliastex",

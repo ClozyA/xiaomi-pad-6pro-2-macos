@@ -190,8 +190,8 @@ for marker in (
     if marker not in ext_src:
         raise SystemExit(f'FAIL: ShengExternalDisplay.cpp missing {marker!r}')
 board_toml = (ROOT / 'board.toml').read_text()
-if re.search(r'"dp=', board_toml):
-    raise SystemExit('FAIL: board.toml turns the external display on, which has not run on a tablet yet')
+if re.findall(r'^\s*"(dp=[^"]*)"', board_toml, re.M) != ['dp=3']:
+    raise SystemExit('FAIL: board.toml does not publish the external display')
 # Querying timing during a flip cannot clear either timer. Clearing twice
 # releases the family request once, while the hardware flip remains pinned.
 latch = ext_src[ext_src.index('    void checkLatchComplete()'):ext_src.index('    void finishTransfer(')]

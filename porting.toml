@@ -240,6 +240,10 @@ procedure = [
   "External display: kern.unixnu_dp_status; kern.unixnu_dp_ctrl 1 reads it again, 3 lets go of it, 4 and 5 switch the test picture.",
 "Read kern.unixnu_disp_diag and the display lines of the kernel log."]
 findings = [
+  "TM512 0.4.3-tm120 (12 GB / 512 GB m81_36_02_0a) verified on hardware: state=9 (AlreadyFast), ctl=6, vsrc=1, edges=5/5, merr=0, before-us=8315/8315, scan-hz=120, refresh-hz=120, next-refresh-hz=120 with zero timing/DSI writes. 60->120 Hz VFP switching and sleep/wake remain host-tested.",
+  "TM512 0.4.2-tm120 reported DPU 8.5, ctl=6, 448 x 3122 on both halves and cnt2=0/0 merr=1. Live COUNT_EN did not stick. tm-dsi=120 polls MDP VSYNC bits 27/29 on readback failure or counter timeout, including VFP verification and rollback. Probe stays read-only. State 7 logs the first mismatching DSI host, offset and value.",
+  "TM512 0.4.1-tm120 reported state 6 with counters off and both rasters at 448 x 3122. Actual rate unknown. TmDsi.h logs readback and frame deltas and tries one idle, owner-checked INTF flush only after newly enabled counters both time out without edges. Retry tested on host only.",
+  "TM512 on 0.4.0 reported state 4 without an enable or counter snapshot. TmDsi.h now records both pairs. Only a 120 Hz request with matching dual rasters temporarily enables missing counters and restores their original values on exit. Host tests only.",
   "build-liuqin-gop-display-27.py declares the interrupt event sources for the generated AppleUSBXHCI header and hashes PortRole.h (the USB-C port's host role); nothing of this area changes.",
 
   "GopFramebuffer patch 0005 waits for the GPU before CPU copies. GopFramebuffer 53f49cd5 patch 0004 routes IOAV, IOMFB and the client timer through the fixed software target. The EDID base timing stays at 60 because both high clocks exceed 655.35 MHz. ABL scan frequency is unknown. No hardware run.",

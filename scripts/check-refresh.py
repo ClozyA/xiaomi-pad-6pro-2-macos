@@ -12,6 +12,11 @@ assert 'number("refresh-hz", liuqin::refresh(PE_boot_args()).hz);' in status
 assert not re.search(r'PE_parse_boot_argn\s*\(\s*"vsync"', status)
 probe = (ROOT / "package/DisplayTimingProbe.cpp").read_text()
 assert "physical=unknown" in probe
+assert "mdp.open(0, 0x1c)" in probe
+assert "vsrc=%u intr=%x dsi=%u:%x=%x" in probe
+assert "en=%x/%x cnt=%x/%x" in probe
+assert "cnt2=%x/%x merr=%u edges=%u/%u df=%u/%u cflush=%u pending=%x" in probe
+assert "r.enable[0], r.enable[1], r.count[0], r.count[1]" in probe
 assert probe.index("request == TmRequest::Off") < probe.index("PE_current_console") < probe.index("bus.open()")
 assert 'PE_parse_boot_argn("dpu"' not in probe and "native_dpu_stats[0]" not in probe
 late = (ROOT / "package/LegacyDisplayProbe.cpp").read_text().split("void native_legacy_display_late_probe(void) {")[1]
@@ -164,5 +169,5 @@ with tempfile.TemporaryDirectory() as directory:
                         "-I", ROOT / "package", "-I", ROOT / "drivers/LiuqinAdreno",
                         test, "-o", exe], check=True)
         subprocess.run([exe], check=True)
-print("PASS: TM dual DSI boot gates, counter timing, VFP commit and rollback")
+print("PASS: TM dual DSI boot gates, counter and VSYNC timing, VFP commit and rollback")
 print("PASS: fixed refresh policy, intervals, governor waits, GPU budget and idle")

@@ -31,7 +31,7 @@ struct Window {
 struct Mmio {
     Window mdp, ctl, interfaces, hosts;
     bool open() {
-        return mdp.open(0, 4) && ctl.open(kCtl, 0x114) &&
+        return mdp.open(0, 0x1c) && ctl.open(kCtl, 0x114) &&
                interfaces.open(liuqin::tm::intf(0), 0x1300) && hosts.open(dsi(0), 0x2400);
     }
     void close() { hosts.close(); interfaces.close(); ctl.close(); mdp.close(); }
@@ -98,8 +98,15 @@ void sheng_dpu_probe(void) {
     __atomic_store_n(&scanHz, r.hz, __ATOMIC_RELEASE);
     __atomic_store_n(&scanState, unsigned(r.state), __ATOMIC_RELEASE);
     if (request != TmRequest::Off)
-        IOLog("liuqin-tm: state=%u dpu=%x ctl=%x h=%x/%x v=%u/%u before-us=%u/%u attempt-us=%u/%u scan-hz=%u\n",
-              unsigned(r.state), r.version, r.active, r.hsync[0], r.hsync[1], r.period[0], r.period[1],
+        IOLog("liuqin-tm: state=%u dpu=%x ctl=%x en=%x/%x cnt=%x/%x h=%x/%x v=%u/%u "
+              "cnt2=%x/%x merr=%u edges=%u/%u df=%u/%u cflush=%u pending=%x "
+              "vsrc=%u intr=%x dsi=%u:%x=%x before-us=%u/%u attempt-us=%u/%u scan-hz=%u\n",
+              unsigned(r.state), r.version, r.active, r.enable[0], r.enable[1], r.count[0], r.count[1],
+              r.hsync[0], r.hsync[1], r.period[0], r.period[1],
+              r.countAfter[0], r.countAfter[1], unsigned(r.before.error),
+              r.before.edges[0], r.before.edges[1], r.before.delta[0], r.before.delta[1],
+              unsigned(r.counterFlush), r.flush,
+              unsigned(r.usedVsync), r.intrStatus, r.dsiIdx, r.dsiOff, r.dsiVal,
               r.beforeUs[0], r.beforeUs[1], r.afterUs[0], r.afterUs[1], r.hz);
     const auto mode = refresh(args);
     IOLog("liuqin-display: ABL/GOP software target=%uHz period=%uns fallback=%u physical=unknown dpu-scan-hz=%u\n",

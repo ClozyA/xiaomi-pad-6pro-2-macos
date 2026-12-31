@@ -633,3 +633,15 @@ NativeLegacyDisplay: scanout 1800x2880 shown as 2880x1800
 - 45 秒后换成文字靠的是固件的定时器，退出启动服务以后就不走了。没有变成文字，说明停在这一步之后，和进内核前清缓存的位置对得上。没有这台平板的异常寄存器。
 - **0.3.0 在这台平板上进了桌面**：用电脑启动 0.3.0 的安装程序，点“更新 macOS”，没有重装（平板的主人反映，没有日志）。镜像 SHA-256 `4040364d0a05f213c3c1d8682feb51ed432f7d02cf4a9c31fc2bee9e96134e22`，从 `246ff2e` 编译。
 - 0.3.0 和 0.2.6 里的内核完全相同，两种内存都是；12 GB 的内存表也相同。两个安装包里编译好的固件都读过：0.2.6 的 8 GB 内存表把上面两处当成空闲的，0.3.0 的没有。
+
+## 12 GB 天马屏 120 Hz 实机验证（2026-12-31 — 2027-01-01）
+
+测试机型：小米平板 6 Pro（`liuqin`），12 GB + 512 GB，天马屏 `m81_36_02_0a`（`dpu=80050000`）。
+
+- **0.4.0**：MiPadTools 选择 120 Hz 重启后回退 60 Hz，日志：`liuqin-tm: state=4 dpu=80050000 ctl=0 h=0/0 v=0/0 before-us=0/0 attempt-us=0/0 scan-hz=0`。
+- **0.4.1-tm120**（镜像 SHA-256 `87e5b8a75766815043bf75ba7cda0aa16bb90542a046bec7736878754f571f52`）：日志 `liuqin-tm: state=6 dpu=80050000 ctl=0 en=1/1 cnt=0/0 h=1c00002/1c00002 v=1398656/1398656 before-us=0/0 attempt-us=0/0 scan-hz=0`，证实 ABL 交接时 `INTF_FRAME_LINE_COUNT_EN` 为 `0/0`，且双路已处于 `448 × 3122` 快档时序。
+- **0.4.2-tm120**（镜像 SHA-256 `8902b238491a36378ff8157e54dcd10ebf87dd1c2e6e4b8c51029c24626bb124`）：日志 `liuqin-tm: state=6 dpu=80050000 ctl=6 en=1/1 cnt=0/0 h=1c00002/1c00002 v=1398656/1398656 cnt2=0/0 merr=1 edges=0/0 df=0/0 cflush=0 pending=0 before-us=0/0 attempt-us=0/0 scan-hz=0`，证实 DPU 8.5 在 `INTF_TIMING_ENGINE_EN == 1` 运行态下动态写入 `+0xa8` 回读仍为 `0`。
+- **0.4.3-tm120**（镜像 SHA-256 `bf67ecf7e30ff3a62189c35035e9549a2c11fe0032e2f443fd25c01c66a7e7a9`）：启用 `MDP_INTR_STATUS` 双路 VSYNC（位 27/29）回退测量后实机一次通过：
+  - 内核日志：`liuqin-tm: state=9 dpu=80050000 ctl=6 en=1/1 cnt=0/0 h=1c00002/1c00002 v=1398656/1398656 cnt2=0/0 merr=0 edges=5/5 df=0/0 cflush=0 pending=0 vsrc=1 intr=0 dsi=0:0=0 before-us=8315/8315 attempt-us=0/0 scan-hz=120`
+  - 软件节拍：`liuqin-display: ABL/GOP software target=120Hz period=8333333ns fallback=0 physical=unknown dpu-scan-hz=120`
+  - `ioreg -r -c LiuqinStatus -l`：`refresh-hz = 120`、`boot-scan-hz = 120`、`tm-dsi-state = 9`、`next-refresh-hz = 120`（MiPadTools 已自动续用）。

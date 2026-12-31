@@ -4,6 +4,25 @@
 
 下次发版前，直接把下面的 `## Unreleased` 改成目标版本号（从 `0.3.0` 起使用纯三段数字，不加后缀，例如 `## 0.3.0`）并补充改动条目即可。
 
+## 0.4.0
+
+### 合入上游 0.4.10（保留 TM512 功耗、安全与 CNB 定制）
+
+- **8 GB 机型启动修复**：保留高位 DRAM 中 Bootloader 占用的 81 MiB 区域，修复 8 GB 机型 DarwinFlush 阶段外部中止。
+- **电池与快充修复**：向 `powerd` 补报 `AppleRawExternalConnected` 修复充电时系统百分比不增长；修正固件剩余时间单位（分钟）；支持第二电量计属性编号偏移（`moved`）适配。
+- **显示去闪烁与外接 DisplayPort**：内屏 CPU 拷贝 Surface 前等待 GPU 完成渲染（修复改分辨率后画面闪烁）；合入 USB-C DisplayPort 外接第二屏驱动，TM512 默认保持 `dp=0`（可按需测试 `dp=3`），并修正 DP Alt Mode 发送失败时的重试次数上限。
+- **USB-C Host 融合**：吸收上游 Apple xHCI、外设电源父级、Host 退出生命周期与日志口暂停恢复；保留本地 `generation` 过期请求清理、同线缆 PD 角色保持、15 秒空闲统计周期、56 项遥测及正式包 `usb=1`。
+- **睡眠耗电统计与 MiPadTools**：合入睡眠前后双电量计平均电流统计；MiPadTools 新增菜单栏常驻开关（补丁重编为 `0010`/`0011`，保留 CNB 镜像与 60/120 Hz 刷新率切换）。
+
+### 图形、Wi-Fi 与安装器可靠性修复（P1）
+
+- **GPU 时间线等待槽位生命周期**：`GpuView` 增加等待引用计数，句柄关闭时延迟回收槽位至最后等待者退出，避免槽位被新事件复用导致等待错乱。
+- **TurnipMetal 稳定性**：`startThread()` 检查 `pthread_create()` 返回值并在失败时回收启动闭包，覆盖通知线程、提交完成线程与送显工作线程回滚；`AdrenoTexture::findMemory` 绑定失败时归还 memoryless 内存并恢复未绑定状态，同步父子纹理发布。
+- **Wi-Fi 共享日志同步**：`wifiLogAppend()` 增加锁保护并将单次裁剪改为循环裁剪，消除多线程并发与越界风险。
+- **安装器最终提交与恢复加固**：新装与更新均引入持久化 `boot_pending` 阶段，待 boot 写入与启动槽确认成功后再清除恢复记录（更新恢复始终保留用户卷）；更新中断正确记录 `system` 修改状态，避免误报未修改；重装确认页保守提示已有 macOS 数据清空；在线切换新安装器先校验 `zstd` 退出码与完整 cpio 归档，失败时逆序卸载并回收 UI，避免穿过 bind mount 误删 `/run`。
+
+**验证范围**仅限主机回归与模拟（`run-host-checks.py` 56 项、`check-status.py`、`check-tm512.py`、`check-installer-recovery.py` 51 项与 `porting-record.py` 13 个区域全过）。尚未在 TM512 实机验证合入后的启动、USB-C 外设/DP 外屏、快充、图形、Wi-Fi 与安装器恢复流程。
+
 ## 0.3.1
 
 ### 安装与在线更新

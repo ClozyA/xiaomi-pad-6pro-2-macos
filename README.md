@@ -144,7 +144,7 @@
 
 每一页怎么点、会写哪些分区、出错时怎么办，都在[安装说明](docs/INSTALL.md)。
 
-开发者自己构建和仓库结构见[构建说明](docs/BUILD.md)。
+本地构建和仓库结构见[构建说明](docs/BUILD.md)。复用 pack 和双平台发布见 [TM512 工作流](docs/BUILD.md#tm512-工作流)。
 
 ## 关于 Mac & Android 双系统
 

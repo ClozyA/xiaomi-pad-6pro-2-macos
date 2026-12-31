@@ -24,7 +24,7 @@ on:
         required: false
         default: ""
       publish_release:
-        description: Automatically publish a GitHub Release with installer.img after verification passes
+        description: Publish to GitHub and CNB after verification (requires CNB_TOKEN)
         type: boolean
         required: false
         default: true
@@ -123,12 +123,21 @@ jobs:
           test -f uefi-sheng/Resources/Configs/liuqin.toml
           df -h "$GITHUB_WORKSPACE"
 
+      - name: Identify TurnipMetal toolchain
+        id: toolchain
+        run: |
+          set -euo pipefail
+          xcode=$(xcodebuild -version | tr ' \n' '-')
+          sdk=$(xcrun --sdk macosx --show-sdk-version)
+          echo "xcode=${xcode:?}" >> "$GITHUB_OUTPUT"
+          echo "sdk=${sdk:?}" >> "$GITHUB_OUTPUT"
+
       - name: Restore TurnipMetal.bundle cache
         id: turnip-cache
         uses: actions/cache/restore@v4
         with:
           path: turnip-metal/work/TurnipMetal.bundle
-          key: tm512-turnip-v1-${{ hashFiles('source/userland/metal/**', 'source/scripts/build-turnip-metal.py') }}
+          key: tm512-turnip-v2-${{ runner.arch }}-${{ steps.toolchain.outputs.xcode }}-${{ steps.toolchain.outputs.sdk }}-${{ hashFiles('source/userland/metal/**', 'source/scripts/build-turnip-metal.py', '!source/userland/metal/tests/**') }}
 
       - name: Build TurnipMetal driver (build-mac.sh driver)
         if: steps.turnip-cache.outputs.cache-hit != 'true'
@@ -149,13 +158,26 @@ jobs:
             turnip-metal/work/frameworks
           df -h "$GITHUB_WORKSPACE"
 
+      - name: Verify TurnipMetal.bundle before use
+        run: |
+          set -euo pipefail
+          bundle=turnip-metal/work/TurnipMetal.bundle
+          for file in MacOS/TurnipMetal Resources/libAdrenoCompiler.dylib Resources/compiler.identity Info.plist; do
+            test -f "$bundle/Contents/$file" && test -s "$bundle/Contents/$file" || {
+              echo "Missing or empty TurnipMetal file: $file" >&2
+              exit 1
+            }
+          done
+          codesign --verify --strict "$bundle/Contents/Resources/libAdrenoCompiler.dylib"
+          codesign --verify --strict "$bundle"
+
       - name: Save TurnipMetal.bundle cache
         if: steps.turnip-cache.outputs.cache-hit != 'true'
         continue-on-error: true
         uses: actions/cache/save@v4
         with:
           path: turnip-metal/work/TurnipMetal.bundle
-          key: tm512-turnip-v1-${{ hashFiles('source/userland/metal/**', 'source/scripts/build-turnip-metal.py') }}
+          key: ${{ steps.turnip-cache.outputs.cache-primary-key }}
 
       - name: Fetch and decrypt macOS 27.3 IPSW images (build-mac.sh images)
         run: |
@@ -297,6 +319,7 @@ jobs:
           rm -rf "$STAGE"
           mkdir -p "$STAGE/pack" "$STAGE/edk2/BaseTools/Source" "$STAGE/edk2/MdePkg"
           cp -R "$GITHUB_WORKSPACE/pack/$VERSION" "$STAGE/pack/$VERSION"
+          tools/env/bin/python3 source/scripts/installer_ci.py write-pack "$STAGE" "$VERSION"
 
           EDK2_DIR=$(ls -d "$GITHUB_WORKSPACE"/UniXNU/out/feeds/mu_basecore-* "$GITHUB_WORKSPACE"/uefi-sheng/Mu_Basecore 2>/dev/null | head -n 1)
           [ -d "$EDK2_DIR/BaseTools/Source/C" ] || { echo "error: mu_basecore not found" >&2; exit 1; }
@@ -365,6 +388,16 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
+      - name: Require CNB credentials before publishing
+        if: ${{ inputs.publish_release }}
+        env:
+          CNB_TOKEN: ${{ secrets.CNB_TOKEN }}
+        run: |
+          if [[ -z "${CNB_TOKEN//[[:space:]]/}" ]]; then
+            echo "::error::CNB_TOKEN is required for dual publication"
+            exit 1
+          fi
+
       - name: Install Linux installer build dependencies
         run: |
           sudo apt-get update
@@ -386,6 +419,11 @@ jobs:
           path: _stage
           run-id: ${{ inputs.pack_run_id }}
           github-token: ${{ github.token }}
+
+      - name: Verify pack provenance before assembly
+        env:
+          VERSION: ${{ inputs.version }}
+        run: python3 scripts/installer_ci.py verify-pack _stage "$VERSION"
 
       - name: Cache installer inputs
         uses: actions/cache@v4
@@ -487,6 +525,7 @@ jobs:
               dist/installer.img dist/installer.json dist/installer.img.sha256 \
               --repo "$GITHUB_REPOSITORY" --clobber
             gh release edit "$VERSION" \
+              --prerelease="$PRERELEASE" \
               --repo "$GITHUB_REPOSITORY" \
               --title "${VERSION} (TM512)" \
               --notes-file dist/release-notes.md
@@ -512,11 +551,6 @@ jobs:
           PRERELEASE: ${{ inputs.prerelease }}
         run: |
           set -euo pipefail
-          if [ -z "$CNB_TOKEN" ]; then
-            echo "CNB_TOKEN secret is not set; skipping CNB release sync."
-            exit 0
-          fi
-
           git fetch origin --tags
           git remote remove cnb 2>/dev/null || true
           git remote add cnb "https://cnb:${CNB_TOKEN}@cnb.cool/${CNB_REPO}.git"
@@ -529,7 +563,7 @@ jobs:
 
           EXTRA_ARGS=()
           if [ "$PRERELEASE" = "true" ]; then
-            EXTRA_ARGS+=(--prerelease)
+            EXTRA_ARGS+=(--prerelease --not-latest)
           fi
           python3 scripts/sync-cnb-release.py \
             --repo "$CNB_REPO" \
@@ -538,3 +572,10 @@ jobs:
             --body-file dist/release-notes.md \
             --assets-dir "$ASSETS_DIR" \
             "${EXTRA_ARGS[@]}"
+
+      - name: Verify GitHub and CNB release manifests
+        if: ${{ inputs.publish_release }}
+        env:
+          VERSION: ${{ inputs.version }}
+          CNB_REPO: ClozyAA/xiaomi-pad-6pro-2-macos
+        run: python3 scripts/installer_ci.py verify-releases dist "$VERSION"

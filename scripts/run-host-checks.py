@@ -14,7 +14,7 @@ SCRIPTS = ROOT / "scripts"
 
 # Each name belongs to exactly one group. MinGW runs the same models without sanitizers.
 PORTABLE = {
-    "Python": ("bootlog-period", "build-args", "input-boost", "installer-recovery", "installer-verify", "low-memory", "pack-range", "tm512", "xnu-series"),
+    "Python": ("bootlog-period", "build-args", "input-boost", "installer-ci", "installer-recovery", "installer-verify", "low-memory", "pack-range", "tm512", "xnu-series"),
     "CC": ("gpu-hfi", "gpu-levels", "sched-topology", "status", "touch-charger", "usb-log", "wifi-scan"),
     "CXX": ("backlight-curve", "cpufreq-idle", "diagnostics", "gpu-feedback", "gpu-sched-stats", "gpu-watchdog", "metal-driver", "refresh", "screen-off-policy", "telemetry-sync", "touch-doze", "usb-dock", "wifi-sleep"),
     "CC + CXX": ("audio-safety", "heat-limit", "l3-sleep-power", "power-mode"),

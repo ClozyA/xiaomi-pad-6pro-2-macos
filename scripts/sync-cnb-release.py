@@ -66,7 +66,7 @@ def ensure_release(
             },
         )
         if p_status not in (200, 201, 204):
-            print(f"warning: PATCH release returned {p_status}: {p_raw.decode('utf-8', 'replace')}", file=sys.stderr)
+            raise RuntimeError(f"PATCH release returned {p_status}: {p_raw.decode('utf-8', 'replace')}")
         return release_id
 
     if status != 404:

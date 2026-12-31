@@ -106,6 +106,14 @@ aarch64-linux-gnu-strip --strip-debug linux-apfs-rw/apfs.ko
 | `scripts/check-start-stage.py`、`scripts/check-start-menu.py`、`scripts/check-start-touch.py` | 选择页在 QEMU 里用按键和触摸启动三种系统，按键和手指的各种顺序，触摸芯片的模型收到完整固件并报出手指的位置 |
 | `scripts/check-installer-vm.py installer.img …` | 整个 `installer.img` 在一台虚拟平板里：别的内存和屏幕会被拒绝或标成社区适配（`--memory 8 --panel tm` 换一台虚拟平板走完全部步骤）；点触屏安装、中途断电、继续、从选择页进安装程序、联网更新、恢复安卓；`install-single look-single restore-single` 是 0 GB 的单系统。约 8 分钟 |
 
+## TM512 工作流
+
+手动运行 `build-tm512-installer.yml` 时，TurnipMetal 缓存按架构、Xcode、macOS SDK 和生产源码区分，排除 `userland/metal/tests/`。命中后仍检查文件和签名。
+
+`pack_run_id` 只能复用同版本且附有 `pack-source.json` 的产物。工作流会核对 `pack.json`、`unixnu.lock` 和 Git 构建输入摘要。只改 `CHANGELOG.md` 可以复用。缺少记录或摘要不符时，清空该参数重新构建。
+
+`publish_release=true` 要求配置 `CNB_TOKEN`。发布后，工作流按标签回读 GitHub 和 CNB 的 `installer.json`，把版本、大小和 SHA-256 写入运行摘要。任一端与本地清单不符都会报错。只构建时请关闭发布。
+
 # 开发时从 Mac 启动
 
 改内核或驱动时，不必每次写启动分区：`fastboot boot first-start/boot-名字.img` 只在内存里运行。它要求平板上已经有一份系统。两种情况：

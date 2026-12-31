@@ -6,7 +6,7 @@
 
 Weather 已授权，locationd 与定位服务交换过数据。HTTP 400 能证明端点可达，不能证明定位请求有效或服务端返回了坐标。2–19 ms 失败符合本地快速失败，也可能是前一次失败后的退避。06:03:44 的三信道扫描说明并非从此完全停止扫描。
 
-CLPlatformInfo 查询 IsVirtualDevice。原名单没有 locationd，现将它加入 macOS 的 vmm-hide。核心补丁以 proc_best_name 匹配，256 字节缓冲区含末尾零，新名单占 194 字节。其他进程读到 1 仍属预期。尚无证据证明 IsVirtualDevice 只取决于这个 sysctl，也未证实该分支拒绝定位。
+CLPlatformInfo 查询 IsVirtualDevice。原名单没有 locationd，现将它加入 macOS 的 vmm-hide。核心补丁以 proc_best_name 匹配，256 字节缓冲区为末尾零预留 1 字节，当前名单占 210/255 字节。其他进程读到 1 仍属预期。尚无证据证明 IsVirtualDevice 只取决于这个 sysctl，也未证实该分支拒绝定位。
 
 ### Wi-Fi 审核
 

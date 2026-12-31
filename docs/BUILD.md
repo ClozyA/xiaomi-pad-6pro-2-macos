@@ -104,6 +104,8 @@ aarch64-linux-gnu-strip --strip-debug linux-apfs-rw/apfs.ko
 | --- | --- |
 | `scripts/check-installer.py --core UniXNU --seed pack/0.1.5/seed` | 各种内存、存储和屏幕的检测与拒绝，两种内存的版本放在一个安装包里；分区表（含损坏的和不认识的）、断线续传、文件损坏、每一种大小的数据卷；用内核自己的代码读结果 |
 | `scripts/check-start-stage.py`、`scripts/check-start-menu.py`、`scripts/check-start-touch.py` | 选择页在 QEMU 里用按键和触摸启动三种系统，按键和手指的各种顺序，触摸芯片的模型收到完整固件并报出手指的位置 |
+| `scripts/check-copy-wait.py` | 内屏上由处理器复制的画面（分辨率和屏幕不同时）：显卡画完才复制，最多等 0.25 秒，不影响显卡自己的复制 |
+| `scripts/check-sheng-dp-host.py`、`scripts/check-sheng-dp-pipe-host.py` | 外接显示器：EDID、时序、链路参数和各处接线；显示控制器的寄存器模型拒绝 SM8475 没有的地址，并确认不碰内屏在用的部分 |
 | `scripts/check-installer-vm.py installer.img …` | 整个 `installer.img` 在一台虚拟平板里：别的内存和屏幕会被拒绝或标成社区适配（`--memory 8 --panel tm` 换一台虚拟平板走完全部步骤）；点触屏安装、中途断电、继续、从选择页进安装程序、联网更新、恢复安卓；`install-single look-single restore-single` 是 0 GB 的单系统。约 8 分钟 |
 
 ## TM512 工作流
@@ -118,7 +120,7 @@ aarch64-linux-gnu-strip --strip-debug linux-apfs-rw/apfs.ko
 
 改内核或驱动时，不必每次写启动分区：`fastboot boot first-start/boot-名字.img` 只在内存里运行。它要求平板上已经有一份系统。两种情况：
 
-- 用安装程序装好的平板：数据卷和安装时的账户文件对应，另做的启动镜像认不出原来的数据，会当成空的。**现在还不能这样混用。**
+- 用安装程序装好的平板：数据卷和安装时的账户文件对应，另做的启动镜像认不出原来的数据。**不能直接混用**，要先[读回平板上的数据种子](SEED-READBACK.md)，用它来构建。
 - 全部从 Mac 装：`fastboot flash userdata first-start/userdata-root.simg` 把系统写进 `userdata`（清空平板），用加了 `data-reset=1` 的镜像启动**一次**，之后用不加它的。`seed-backup/` 一直留着，换一份就等于重装。
 
 启动日志经 USB 传到 Mac：
@@ -156,6 +158,8 @@ LIUQIN_RAM_GB=8 scripts/build-mac.sh pack 0.1.5
 
 8 GB 的内存表来自 [#6](https://github.com/fangjiejiee/xiaomi-pad-6pro-2-macos/pull/6)，跟着一台 8 GB 平板的 Bootloader 给出的内存节点走；[#10](https://github.com/fangjiejiee/xiaomi-pad-6pro-2-macos/pull/10) 的另一份没有采用。天马屏在安装时换固件的做法来自 [#8](https://github.com/fangjiejiee/xiaomi-pad-6pro-2-macos/pull/8)。这些都没有在项目自己的平板上试过。
 
+8 GB 各种屏幕和存储容量共用一份内存表。在原有 8 MiB 预留之外，再保留 `[0x837C00000, 0x83AF00000)` 和 `[0x83B500000, 0x83D300000)`，少交给系统 81 MiB。一台 8 GB + 128 GB 华星屏平板在第一段的 `0x839700000` 发生异常，见[社区实测](../reports/ram-starts.md#8-gb-华星屏社区实测)。两段都要留：[#20](https://github.com/fangjiejiee/xiaomi-pad-6pro-2-macos/pull/20) 里读出的同一台平板的内存节点缺 `[0x839700000, 0x839D00000)` 和 `[0x83BB00000, 0x840000000)`，后一处从第二段中间开始。一台 8 GB + 128 GB 天马屏平板（HyperOS 3.0.7）的内存节点和它完全一样。Bootloader 不报的位置每个系统版本不同，所以从 `0x837400000` 到 `0x840000000` 整段都不用。`scripts/check-liuqin.py` 会检查该页是否保留。12 GB 的内存表不变。
+
 ## 默认配置
 
 主要的值在 `board.toml`：
@@ -163,7 +167,7 @@ LIUQIN_RAM_GB=8 scripts/build-mac.sh pack 0.1.5
 | 项目 | 值 | 来源 |
 | --- | --- | --- |
 | UniXNU 核心、uefi-sheng | 固定 `733ec93`、`f8cd578` | 核心之后的 `main` 与 `patches/unixnu/0004` 冲突 |
-| 内存布局 | `owned_memory_size = 0x180000000`，高位 `0x800000000` 起归内核；低位 2 GiB 里空闲的部分经 `owned_memory_outside_reserved` 排除后也交给系统。系统看到 10.98 GiB | 本机 `/proc/iomem`；[1696108518/UniXNU-liuqin-ipados27](https://github.com/1696108518/UniXNU-liuqin-ipados27) 的 12 GB 真机 |
+| 内存布局 | `owned_memory_size = 0x180000000`，高位 `0x800000000` 起归内核；低位 2 GiB 里空闲的部分经 `owned_memory_outside_reserved` 排除后也交给系统；其中 `0xF4000000` 起的 64 MiB 留给外接显示器的两块缓冲区（`package/ShengExternalDisplay.cpp`）。默认关闭外屏（`dp=0`），临时测试 `dp=3` 时也必须保留这 64 MiB | 本机 `/proc/iomem`；[1696108518/UniXNU-liuqin-ipados27](https://github.com/1696108518/UniXNU-liuqin-ipados27) 的 12 GB 真机 |
 | 从 Mac 装时的 `userdata` | `first_lba = 2758144`、`last_lba = 124212218`、`lba_bytes = 4096` | TM512 的 497,475,891,200 字节。安装器读取平板 GPT |
 | Data 卷 | `data_gib = 200`（从 Mac 装）；安装包里按分区大小选，24 到 480 GiB | |
 | 触摸固件 | 默认 `touch-fw=1`，天马屏 | 统一安装器根据面板选择天马或华星固件 |
@@ -216,7 +220,7 @@ python3 "$UNIXNU_DEVICE/scripts/build-userdata-macos.py" --page-size 16k
 ./unixnu bootimg -D "$UNIXNU_DEVICE" --uefi "$UNIXNU_UEFI"
 ```
 
-- 第一步之前要给 UniXNU 打上 `patches/` 里 `unixnu/`、`adrenometal/`、`gopframebuffer/`、`darwinboot/` 的补丁。`scripts/package.sh` 会自己打，已经打过的跳过；改了一个打过的补丁，要先把旧的撤掉。
+- 第一步之前要给 UniXNU 打上 `patches/` 里 `unixnu/`、`adrenometal/`、`gopframebuffer/`、`applekeystorestate/`、`armdtplatform/`、`darwinboot/` 的补丁。`scripts/package.sh` 会自己打，已经打过的跳过；改了一个打过的补丁，要先把旧的撤掉。
 - `prepare-macos-install.py` 给三个系统镜像算出完整的块哈希表，和 `scripts/policies/macos-27.3-26C5035r/` 里的签名策略核对；`build-userdata-macos.py` 把系统和哈希表做成一个镜像。平板读每一块时都按它校验，没有跳过校验的路径。
 - 没有选用的上游模块（指纹、面板电源等）由 `scripts/gen-liuqin-weak-defaults.py` 在构建时补上空的默认实现。
 - 数据卷模板、设备编号和所有构建产物都只留在本机，不提交。

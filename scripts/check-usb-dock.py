@@ -23,16 +23,27 @@ model = r"""
 #include "UsbRole.h"
 #include <cassert>
 using wait_result_t = int;
+int current_thread() { return 0; }
+void thread_set_thread_name(int, const char *) {}
 constexpr int THREAD_UNINT = 0, THREAD_TIMED_OUT = 1, kSecondScale = 1000, kMillisecondScale = 1;
 UsbRole gRoles{};
 int gRoleLock, gCoreRole;
 bool held, gDeviceStackAllowed;
-unsigned scans, waits, native_usb_stats[56];
+unsigned scans, waits, native_usb_stats[56], gHostGone;
+struct { bool paused; } gOwnPort;
+unsigned shortWaits;
 void IOLockLock(int) { assert(!held); held = true; }
 void IOLockUnlock(int) { assert(held); held = false; }
 void clock_interval_to_deadline(unsigned n, unsigned scale, uint64_t *d) { *d = n * scale; }
 int IOLockSleepDeadline(int, UsbRole *, uint64_t deadline, int) {
-    assert(held && deadline >= 15000 && deadline <= 30000);
+    if (deadline == 1000) {
+        assert(held && !scans && ++shortWaits <= 3);
+        if (shortWaits == 1) { gRoles.request(kRoleHost, true); return 0; }
+        if (shortWaits == 3) gHostGone = 1;
+        return THREAD_TIMED_OUT;
+    }
+    assert(shortWaits == 3);
+    assert(held && deadline == 15000);
     if (++waits == 1) { assert(scans == 1); return 0; }
     if (waits == 2) assert(scans == 1);
     if (waits == 3) { assert(scans == 2); gRoles.request(kRoleDevice); }
@@ -44,7 +55,7 @@ void IOLockSleep(int, UsbRole *, int) {
     throw 1;
 }
 void hostStats() { assert(!held && gRoles.applied == kRoleHost); ++scans; }
-void leaveRole(int) { assert(!held); }
+void leaveRole(int) { assert(!held && shortWaits >= 2); }
 bool enterRole(int role) { gCoreRole = role; return true; }
 void IOLog(const char *, ...) { assert(false); }
 struct QcomDwc3Nub { static void route(void *) { assert(false); } };

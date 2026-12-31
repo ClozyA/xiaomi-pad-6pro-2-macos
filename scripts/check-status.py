@@ -96,6 +96,10 @@ if 'fangjiejiee/xiaomi-pad-6pro-2-macos' in profile or 'github: "ClozyA/xiaomi-p
     raise SystemExit('FAIL: TM512 must use its own release repository')
 if 'mirror_manifest: "https://cnb.cool/ClozyAA/xiaomi-pad-6pro-2-macos/-/releases/latest/download/installer.json"' not in profile:
     raise SystemExit('FAIL: MiPadTools CNB mirror_manifest is missing')
+patches = sorted((ROOT / 'status').glob('*.patch'))
+if [p.name[:5] for p in patches] != [f'{i:04d}-' for i in range(1, 12)] or [p.name for p in patches[-2:]] != [
+        '0010-never-collapse.patch', '0011-keep-in-bar-switch.patch']:
+    raise SystemExit('FAIL: unexpected MiPadTools patch sequence')
 refresh = (ROOT / 'status/0009-refresh.patch').read_text()
 assert 'if (!ErhaiBootRequest(_profile.bootSwitch, @"refresh-keep", NO, &keepError))' in refresh
 assert 'NSLog(@"MiPadTools: refresh-keep failed: %@", keepError)' in refresh

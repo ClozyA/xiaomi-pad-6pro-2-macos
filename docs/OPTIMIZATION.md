@@ -304,15 +304,15 @@ Select-String -Path ../hz120.log -Pattern 'liuqin-display:'
 
 ### 下一轮平板测试
 
-正式包继承 `board.toml` 的 `usb=1`。临时镜像的 `boot` 默认带 `usb=4`，制作扩展坞测试镜像时在调用参数末尾显式覆盖为 `usb=1`，核对最终参数。模式 4 独占数据口输出日志，不能同时运行 Apple USB 栈。不要设置 `usb-host` 或 `usb-back`。每次启动都需机主单独批准，先用非破坏性的 `fastboot boot`，在 `reports/ram-starts.md` 记录结果。无需写分区、切槽或清数据。
+正式包继承 `board.toml` 的 `usb=1`。临时镜像的 `boot` 默认带 `usb=4`，制作扩展坞测试镜像时在调用参数末尾显式覆盖为 `usb=1`，核对最终参数。模式 4 在切到 Host 时暂停日志，返回 Device 后恢复。不要设置 `usb-host` 或 `usb-back`。每次启动都需机主单独批准，先用非破坏性的 `fastboot boot`，在 `reports/ram-starts.md` 记录结果。无需写分区、切槽或清数据。
 
 1. 分别测试冷启动已接坞、桌面热插、快速拔插和正反两面。先接直连键鼠，再接无源 Hub、有源 Hub。检查 `[usb host]` 的角色和设备数、键鼠实际输入、拔出清零和重插恢复。用本机日志或 `ioreg -r -c LiuqinStatus -l` 观察，不能靠另一台电脑从同一根线实时读日志。
 2. U 盘先只读核对文件，正常推出后再拔。USB 网卡分别记录枚举、驱动匹配、取址和连通性。PD 直通坞先后插拔充电器，核对供电方向、实际电池电流和 USB 数据角色。逐项记录 VID/PID，主机测试没有验证 Apple 类驱动、板端供电或 PD 合同。
-3. 接 HDMI/DP 坞和显示器，分别记录接入、显示器开关、拔线时的 `[usb dock]` 和状态属性。DP1 不会点亮显示器。DisplayLink 等 USB 显卡不一定使用 DP Alt Mode。
+3. 接 HDMI/DP 坞和显示器，分别记录接入、显示器开关、拔线时的 `[usb dock]` 和状态属性。默认 `dp=0` 不会点亮显示器。临时测试 `dp=3` 需保留 `0xF4000000:0x04000000`。DisplayLink 等 USB 显卡不一定使用 DP Alt Mode。
 
 ### 读数和安全边界
 
-- `usb-role` 为 0 无、1 Device、2 Host。日志 `role` 从低字节起为已应用、请求、核心角色和连续失败次数。启动失败或请求过期时清理现场，失败后间隔 100、200、400 ms 重试，等新连接或新角色才重置预算。Host 成功仅代表 xHCI 启动成功。
+- `usb-role` 为 0 无、1 Device、2 Host。日志 `role` 从低字节起为已应用、请求、核心角色和连续失败次数。启动失败或请求过期时清理现场，失败后间隔 100、200、400 ms 重试，等新连接或新角色才重置预算。Host 首次进入前等待 1000 ms 稳定，空闲时每 15 秒更新统计，等待旧 Host 退出时每秒复查。Host 成功仅代表 xHCI 启动成功。
 - `usb-connected`、`usb-partner`、`usb-source` 和 `usb-power-mode` 来自连接器 1。对端 1 为 DFP，2 为 UFP，4 为带 UFP 的有源线。USB 数据标志有效时，后两者让平板做 Host。供电方向 0 为受电、1 为供电，电源模式 3 为 PD。保持固件协商，原有 MiPPS 路径只请求数据角色，不强制改变电源角色。ShengBattery 的这条路径没有 NVRAM 重试。
 - `usb-orientation`（cc）为 0 未知、1 正向、2 反向。需要 UCSI 2.0 及足够长的状态。固件声明 Alt Mode 详情且对端标志有效时，读 SOP 前 16 个模式，查找 SVID `0xFF01`。`dp-capability` 和 `dp-active` 分别表示支持与激活，0 未知、1 否、2 是。仅在单个当前 CAM 能映射到本地 DP SVID 时确认激活。没有 SET_NEW_CAM。
 - `dp-pins` 为对端支持掩码，`dp-pin` 为 GET_CAM_CS 返回的实际选择。C/D/E 分别为 0x04/0x08/0x10，C/E 对应 4 通道，D 对应 2 通道。`dp-lanes=0` 表示未知。模式能力无法证明已选通道或链路训练成功。`dp-hpd` 为 0 未知、1 低、2 高，`dp-irq` 为最近一次有效状态的 IRQ 位。仅解释匹配 CAM 的状态或 DP Attention。缺少固件支持、查询失败或数据不完整时保留未知，拔出清空。

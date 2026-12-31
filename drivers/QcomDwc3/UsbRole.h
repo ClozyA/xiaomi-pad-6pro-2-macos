@@ -2,7 +2,7 @@
 #pragma once
 #include <stdint.h>
 
-enum Role {kRoleNone, kRoleDevice, kRoleHost};
+#include "PortRole.h"
 
 // All calls under the role lock. Blocking IOKit operations run between begin and finish.
 struct UsbRole {

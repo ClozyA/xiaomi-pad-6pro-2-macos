@@ -69,6 +69,117 @@ volatile uint32_t native_touch_spi_wait[8];
 int armcpu_spi_mask(uint32_t, bool) __attribute__((weak_import));
 }
 
+static struct {
+    IOLock *lock;
+    touch_trace_row *ring;
+    uint32_t total;
+    bool frozen;
+    uint16_t counter;
+    touch_trace_row last[11]; // wire IDs 1..10, independent of packet order
+    uint16_t x[11], y[11];
+    uint64_t irq, read;
+} pathTrace;
+static uint64_t lastTouchIrq;
+
+static void initPathTrace() {
+    unsigned enabled = 0;
+    if (!PE_parse_boot_argn("tlog", &enabled, sizeof enabled) || enabled != 1) return;
+    IOLock *lock = IOLockAlloc();
+    if (!lock) return;
+    pathTrace.ring = static_cast<touch_trace_row *>(IOMalloc(sizeof(touch_trace_row) * TouchTraceCapacity));
+    if (!pathTrace.ring) { IOLockFree(lock); return; }
+    __atomic_store_n(&pathTrace.lock, lock, __ATOMIC_RELEASE);
+}
+
+extern "C" const touch_trace_row *sheng_touch_trace_freeze(uint32_t *total) {
+    IOLock *lock = __atomic_load_n(&pathTrace.lock, __ATOMIC_ACQUIRE);
+    if (!lock) return nullptr;
+    IOLockLock(lock);
+    pathTrace.frozen = true;
+    *total = pathTrace.total;
+    IOLockUnlock(lock);
+    return pathTrace.ring;
+}
+
+static uint64_t touchUs(uint64_t ticks) {
+    uint64_t ns = 0;
+    absolutetime_to_nanoseconds(ticks, &ns);
+    return ns / 1000;
+}
+
+static bool tracing() { return __atomic_load_n(&pathTrace.lock, __ATOMIC_ACQUIRE) != nullptr; }
+
+static void traceStart() {
+    if (!tracing()) return;
+    pathTrace.irq = __atomic_load_n(&lastTouchIrq, __ATOMIC_ACQUIRE);
+    ++pathTrace.counter;
+}
+static void traceRead() {
+    if (tracing()) pathTrace.read = mach_absolute_time();
+}
+
+// Only the panel thread produces rows. Freeze serializes with the ring copy.
+static void recordPaths(unsigned count, const int *ids, const int *xs, const int *ys,
+                        unsigned reason = 0, unsigned rawId = 0, unsigned x = 0, unsigned y = 0) {
+    if (!tracing()) return;
+    touch_trace_row frame = {};
+    frame.irq_us = touchUs(pathTrace.irq);
+    frame.read_us = touchUs(pathTrace.read);
+    frame.counter = pathTrace.counter;
+    frame.peer_distance = UINT16_MAX;
+    frame.count = count;
+    frame.flags = TouchAbsolute;
+    if (!reason) {
+        frame.report_us = touchUs(mach_absolute_time());
+        if (ids) frame.flags |= TouchReport;
+    }
+    IOLockLock(pathTrace.lock);
+    if (!pathTrace.frozen) {
+        auto append = [](const touch_trace_row &row) {
+            pathTrace.ring[pathTrace.total++ % TouchTraceCapacity] = row;
+        };
+        if (reason) {
+            frame.flags |= TouchDropped;
+            frame.miss_reason = reason;
+            frame.id = rawId;
+            frame.raw_dx = (int16_t)x;
+            frame.raw_dy = (int16_t)y;
+            append(frame);
+        } else {
+            unsigned seen = 0;
+            for (unsigned i = 0; i < count; ++i) {
+                const unsigned id = ids[i];
+                seen |= 1u << id;
+                auto row = frame;
+                row.id = id;
+                row.flags |= TouchVisible;
+                if (!pathTrace.last[id].id) row.flags |= TouchBegin;
+                row.raw_dx = (int16_t)pathTrace.x[id];
+                row.raw_dy = (int16_t)pathTrace.y[id];
+                row.out_dx = xs[i];
+                row.out_dy = ys[i];
+                pathTrace.last[id] = row;
+                append(row);
+            }
+            for (unsigned id = 1; id <= 10; ++id) {
+                auto &last = pathTrace.last[id];
+                if (!last.id || (seen & (1u << id))) continue;
+                auto end = frame;
+                end.flags |= TouchEnd;
+                end.id = id;
+                end.raw_dx = last.raw_dx;
+                end.raw_dy = last.raw_dy;
+                end.out_dx = last.out_dx;
+                end.out_dy = last.out_dy;
+                append(end);
+                last.id = 0;
+            }
+            if (!count) {frame.flags |= TouchEmpty; append(frame);}
+        }
+    }
+    IOLockUnlock(pathTrace.lock);
+}
+
 namespace {
 struct Region {OSSharedPtr<IOMemoryMap> keep; uintptr_t va = 0;};
 
@@ -471,13 +582,18 @@ static void loadTouchOrientation() {
     PE_parse_boot_argn("touch-swap-xy", &gSwapXY, sizeof gSwapXY);
 }
 
-void publish(unsigned count, const nvt_contact *c) {
+void publish(unsigned count, const nvt_contact *c, bool panel = false) {
 #if defined(XNU_TARGET_OS_OSX) && XNU_TARGET_OS_OSX
     if (&native_keyboard_lid_closed) {
         const bool closed = touch_lid_closed_word(__atomic_load_n(&native_keyboard_lid_closed, __ATOMIC_ACQUIRE));
         switch (touch_lid_gate_step(&gTouchLidGate, closed)) {
-        case TouchLidDrop: return;
-        case TouchLidRelease: count = 0; break;
+        case TouchLidDrop:
+            if (panel) recordPaths(0, nullptr, nullptr, nullptr, TraceLid);
+            return;
+        case TouchLidRelease:
+            if (panel && count) recordPaths(0, nullptr, nullptr, nullptr, TraceLid);
+            count = 0;
+            break;
         case TouchLidPass: break;
         }
     }
@@ -508,6 +624,7 @@ void publish(unsigned count, const nvt_contact *c) {
     }
     __asm__ volatile("dmb ish" ::: "memory");
     native_touch_seq = native_touch_seq + 1;
+    if (panel) recordPaths(count, ids, xs, ys);
     if (void (*sink)(void *) = __atomic_load_n(&gTouchSink, __ATOMIC_ACQUIRE)) sink(gTouchSinkContext);
 }
 
@@ -667,91 +784,10 @@ extern "C" void liuqin_touch_wake(void) {
 }
 static volatile int32_t gTouchChargerWanted = TouchChargerUnknown;
 static volatile uint32_t *gTouchPin;
-static struct {
-    IOLock *lock;
-    touch_trace_row *ring;
-    uint32_t total;
-    bool frozen;
-    struct { int id, x, y; uint8_t edges; } origin[NVT_SLOTS];
-} pathTrace;
-static uint64_t lastTouchIrq;
-
-static void initPathTrace() {
-    unsigned enabled = 0;
-    if (!PE_parse_boot_argn("tlog", &enabled, sizeof enabled) || !enabled) return;
-    IOLock *lock = IOLockAlloc();
-    if (!lock) return;
-    pathTrace.ring = static_cast<touch_trace_row *>(IOMalloc(sizeof(touch_trace_row) * TouchTraceCapacity));
-    if (!pathTrace.ring) { IOLockFree(lock); return; }
-    __atomic_store_n(&pathTrace.lock, lock, __ATOMIC_RELEASE);
-}
-
-extern "C" const touch_trace_row *sheng_touch_trace_freeze(uint32_t *total) {
-    IOLock *lock = __atomic_load_n(&pathTrace.lock, __ATOMIC_ACQUIRE);
-    if (!lock) return nullptr;
-    IOLockLock(lock);
-    pathTrace.frozen = true;
-    *total = pathTrace.total;
-    IOLockUnlock(lock);
-    return pathTrace.ring;
-}
-
-static uint64_t touchUs(uint64_t ticks) {
-    uint64_t ns = 0;
-    absolutetime_to_nanoseconds(ticks, &ns);
-    return ns / 1000;
-}
-
-static void recordPaths(const nvt_touch_core &core, touch_trace_row frame) {
-    IOLockLock(pathTrace.lock);
-    if (!pathTrace.frozen) {
-        for (unsigned i = 0; i < NVT_SLOTS; ++i) {
-            const auto &slot = core.slots[i];
-            auto &origin = pathTrace.origin[i];
-            if (origin.id && (!slot.active || slot.age == 1 || origin.id != slot.tracking_id)) {
-                auto end = frame;
-                end.id = origin.id;
-                end.flags |= TouchEnd;
-                end.origin_edges = origin.edges;
-                end.miss_reason = slot.miss_reason;
-                pathTrace.ring[pathTrace.total++ % TouchTraceCapacity] = end;
-                origin.id = 0;
-            }
-            if (!slot.active) continue;
-            auto row = frame;
-            if (!origin.id) {
-                const unsigned edge = 48 * NVT_SUPER_RESOLUTION;
-                origin = {slot.tracking_id, slot.x, slot.y, static_cast<uint8_t>(
-                    (slot.x < (int)edge) | ((slot.x >= NVT_LONG_AXIS_MAX - (int)edge) << 1) |
-                    ((slot.y < (int)edge) << 2) | ((slot.y >= NVT_SHORT_AXIS_MAX - (int)edge) << 3))};
-                row.flags |= TouchBegin;
-            }
-            row.id = origin.id;
-            row.origin_edges = origin.edges; // left, right, bottom, top
-            row.raw_dx = slot.x - origin.x;
-            row.raw_dy = origin.y - slot.y;
-            row.out_dx = slot.rx - origin.x;
-            row.out_dy = origin.y - slot.ry;
-            if (slot.age >= 2) row.flags |= TouchVisible;
-            if (slot.missed) {row.flags |= TouchHeld; row.miss_reason = slot.miss_reason;}
-            for (unsigned j = 0; j < NVT_SLOTS; ++j) {
-                const auto &other = core.slots[j];
-                if (j == i || !other.active || other.missed || slot.missed) continue;
-                const int dx = slot.x >= other.x ? slot.x - other.x : other.x - slot.x;
-                const int dy = slot.y >= other.y ? slot.y - other.y : other.y - slot.y;
-                const int distance = dx > dy ? dx : dy;
-                if (distance < row.peer_distance) row.peer_distance = distance;
-            }
-            pathTrace.ring[pathTrace.total++ % TouchTraceCapacity] = row;
-        }
-    }
-    IOLockUnlock(pathTrace.lock);
-}
-
 static void touchIrq(void *) {
     if (!(gTouchPin[0xc / 4] & 1)) {native_touch_irq_stats[2] = native_touch_irq_stats[2] + 1; return;}
     gTouchPin[0xc / 4] = 0;
-    if (pathTrace.lock) __atomic_store_n(&lastTouchIrq, mach_absolute_time(), __ATOMIC_RELEASE);
+    if (tracing()) __atomic_store_n(&lastTouchIrq, mach_absolute_time(), __ATOMIC_RELEASE);
     native_touch_irq_stats[1] = native_touch_irq_stats[1] + 1;
     __atomic_fetch_add(&gTouchIrqFrameEvents, 1, __ATOMIC_RELEASE);
     __atomic_fetch_add(&gTouchIrqEvents, 1, __ATOMIC_RELEASE);
@@ -1019,7 +1055,7 @@ static void touchThread(void *, wait_result_t) {
             static const char *const names[] = {"", "the cover was opened", "it was reset", "its watchdog ran out",
                                                 "frames without a finger", "doze recovery"};
             const nvt_contact none[1] = {};
-            if (prevCount) publish(0, none);
+            if (prevCount) publish(0, none, true);
             native_touch_contacts = prevCount = 0;
             const bool lidOpen = why == TouchReloadLid;
             const uint64_t from = touchTicks();
@@ -1103,8 +1139,11 @@ static void touchThread(void *, wait_result_t) {
                 nvt_set_custom_cmd(&s->chip, 0x19, 0x00) || touchTicks() >= end ||
                 nvt_get_fw_info(&s->chip, &check) || check.fw_ver != info.fw_ver ||
                 check.pid != info.pid || touchTicks() >= end) return false;
-            if (!restoreCharger() || touchTicks() >= end ||
-                nvt_read(&s->chip, s->chip.map->event_buf, pkt, sizeof pkt)) return false;
+            if (!restoreCharger() || touchTicks() >= end) return false;
+            traceStart();
+            const int rc = nvt_read(&s->chip, s->chip.map->event_buf, pkt, sizeof pkt);
+            traceRead();
+            if (rc) {recordPaths(0, nullptr, nullptr, nullptr, TraceBus); return false;}
             // Reject reset/watchdog reports and a floating bus. An empty
             // coordinate packet is valid without a finger on the glass.
             bool reset = true, fault = true, floating = true;
@@ -1113,10 +1152,12 @@ static void touchThread(void *, wait_result_t) {
                 fault &= pkt[i] == 0xfd || pkt[i] == 0xfe;
                 floating &= pkt[i] == 0xff;
             }
-            return !reset && !fault && !floating;
+            if (reset || fault || floating) {
+                recordPaths(0, nullptr, nullptr, nullptr, TraceReloadBase + (unsigned)TouchReloadDoze);
+                return false;
+            }
+            return true;
         };
-        (void)touchUs;
-        (void)recordPaths;
         for (;;) {
             bool wakePacket = false;
             uint32_t wakeFrame = 0;
@@ -1189,14 +1230,16 @@ static void touchThread(void *, wait_result_t) {
                 }
             }
 #endif
-            const uint64_t irq = __atomic_load_n(&lastTouchIrq, __ATOMIC_ACQUIRE);
-            (void)irq;
             const bool high = (rd32(s->tlmmIrq.va, 4) & 1) != 0;
             s->irqHigh = high;
             if (high) ++s->irqSeen;
             native_touch_loop_step = 4;
             const uint64_t readAt = touchTicks();
-            if (!wakePacket && nvt_read(&s->chip, s->chip.map->event_buf, pkt, sizeof pkt)) {
+            if (!wakePacket) traceStart();
+            const bool readFailed = !wakePacket && nvt_read(&s->chip, s->chip.map->event_buf, pkt, sizeof pkt);
+            if (!wakePacket) traceRead();
+            if (readFailed) {
+                recordPaths(0, nullptr, nullptr, nullptr, TraceBus);
                 fail(11, NVT_ERR_BUS);
                 IOSleep(10);
                 continue;
@@ -1213,9 +1256,13 @@ static void touchThread(void *, wait_result_t) {
             for (unsigned i = 0; i < 10 && n < NVT_SLOTS; ++i) {
                 const unsigned pos = 6 * i;
                 const uint8_t id = static_cast<uint8_t>(pkt[pos] >> 3);
-                if (id == 0 || id > 10) continue;
+                if (id == 0) continue;
+                if (id > 10) {recordPaths(0, nullptr, nullptr, nullptr, TraceInvalidId, id); continue;}
                 const uint8_t st = static_cast<uint8_t>(pkt[pos] & 0x07);
-                if (st != 1 && st != 2) continue;
+                if (st != 1 && st != 2) {
+                    if (st != 3) recordPaths(0, nullptr, nullptr, nullptr, TraceStatus, id);
+                    continue;
+                }
                 unsigned rawX, rawY, area;
                 if (is16Bit) {
                     rawX = (static_cast<unsigned>(pkt[pos + 1]) << 8) | pkt[pos + 2];
@@ -1232,7 +1279,11 @@ static void touchThread(void *, wait_result_t) {
                     native_touch_diag[7] = ((uint32_t)pkt[pos] << 24) | ((uint32_t)pkt[pos + 1] << 16) |
                                            ((uint32_t)pkt[pos + 2] << 8) | (uint32_t)pkt[pos + 3];
                 }
-                if (rawX > absXMax || rawY > absYMax) continue;
+                if (rawX > absXMax || rawY > absYMax) {
+                    recordPaths(0, nullptr, nullptr, nullptr, TraceRange, id, rawX, rawY);
+                    continue;
+                }
+                if (tracing()) {pathTrace.x[id] = rawX; pathTrace.y[id] = rawY;}
                 if (rawX == absXMax) rawX = absXMax - 1u;
                 if (rawY == absYMax) rawY = absYMax - 1u;
                 // Scale into TB_PANEL_X_MAX x TB_PANEL_Y_MAX (18000 x 28800).
@@ -1250,6 +1301,7 @@ static void touchThread(void *, wait_result_t) {
             }
             if (const auto why = touch_reload_frame(&reload, pkt, n); why != TouchKeep) {
                 ++s->bad;
+                recordPaths(0, nullptr, nullptr, nullptr, TraceReloadBase + (unsigned)why);
                 if (!loadAgain(why)) scheduleReloadRetry(why);
                 else { reloadRetryPending = false; reloadRetryStage = 0; }
                 continue;
@@ -1260,8 +1312,10 @@ static void touchThread(void *, wait_result_t) {
             if ((n > 0 || prevCount > 0) && !gScriptedDown) {
                 native_touch_contacts = n;
                 if (n > 0) {native_touch_last_x = out[0].x; native_touch_last_y = out[0].y;}
-                publish(n, out);
+                publish(n, out, true);
                 prevCount = n;
+            } else {
+                recordPaths(0, nullptr, nullptr, nullptr, gScriptedDown ? TraceScript : 0);
             }
             touchCostAdd(8, processAt);
             native_touch_cost[5] = native_touch_cost[5] + 1;

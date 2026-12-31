@@ -92,6 +92,10 @@
 
 ## 触控休眠与 GPU 调度观测
 
+### 触控轨迹
+
+默认关闭。启用 tlog=1 后，诊断导出的 kernel.touchpath.bin 保留最近 16384 行 TPR1 记录，每行 48 字节。IRQ、读取完成和发布时刻以微秒计。NT36532 保留原始触点 ID，TouchVisible 表示已发布。带 TouchAbsolute 的行按无符号 16 位读取四个坐标字段，依次为原始 X/Y 与方向变换后的面板 X/Y。抬起行保留最后坐标，空帧的 ID 为 0。丢弃原因见 [TouchTrace.h](../package/TouchTrace.h) 的 miss_reason 定义。仅完成主机模拟验证。
+
 ### 触控 A/B
 
 发行镜像不带 `touch-doze`。A 组省略参数或设 `touch-doze=0`，B 组只加 `touch-doze=1`。仅在触控 IRQ 挂接成功且固件信息校验通过时启用。每次实机启动须先获机主批准，用 `fastboot boot` 临时启动并记入 `reports/ram-starts.md`。本轮只跑了主机测试。

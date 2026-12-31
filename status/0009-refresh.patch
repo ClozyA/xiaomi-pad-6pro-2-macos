@@ -18,19 +18,22 @@ index 0e160f8..ff7dc31 100644
      NSMenuItem *_updateMenuItem;
      NSMenuItem *_toolUpdateMenuItem;
  }
-@@ -153,6 +155,11 @@ static void *kAppearanceKVOContext = &kAppearanceKVOContext;
+@@ -153,6 +155,14 @@ static void *kAppearanceKVOContext = &kAppearanceKVOContext;
 
      [self buildStatusBarAndPopover];
      [self buildMoreMenu];
 +    // Only renew after macOS reached a user session with verified 120 Hz.
 +    io_service_t displayService = _profile.bootSwitch.service.service;
 +    if (displayService && [ErhaiRegProperty(displayService, @"refresh-hz") isEqual:@120] &&
-+        ErhaiRegProperty(displayService, @"next-refresh-hz"))
-+        ErhaiBootRequest(_profile.bootSwitch, @"refresh-keep", NO, NULL);
++        ErhaiRegProperty(displayService, @"next-refresh-hz")) {
++        NSString *keepError = nil;
++        if (!ErhaiBootRequest(_profile.bootSwitch, @"refresh-keep", NO, &keepError))
++            NSLog(@"MiPadTools: refresh-keep failed: %@", keepError);
++    }
      [self rebuildControlItems];
      for (ErhaiControl *control in _controls) [control refresh];
      _popoverController.launchAtLogin = SMAppService.mainAppService.status == SMAppServiceStatusEnabled;
-@@ -308,6 +315,13 @@ static void *kAppearanceKVOContext = &kAppearanceKVOContext;
+@@ -308,6 +318,13 @@ static void *kAppearanceKVOContext = &kAppearanceKVOContext;
          _toolUpdateMenuItem.hidden = YES;
      }
      if (_platformUpdater) [self.moreMenu addItem:[NSMenuItem separatorItem]];
@@ -44,7 +47,7 @@ index 0e160f8..ff7dc31 100644
      add(L(@"menu.customize"), @selector(openCustomizeFromMenu:), @",");
      [self.moreMenu addItem:[NSMenuItem separatorItem]];
      add(L(@"app.quit"), @selector(quitApp:), @"q");
-@@ -857,10 +871,42 @@ static void *kAppearanceKVOContext = &kAppearanceKVOContext;
+@@ -857,10 +874,42 @@ static void *kAppearanceKVOContext = &kAppearanceKVOContext;
 
  - (void)popoverRequestShowMoreMenuFromView:(NSView *)anchorView {
      [self refreshUpdateState];

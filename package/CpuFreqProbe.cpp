@@ -61,6 +61,7 @@ volatile uint32_t native_cpufreq_stage;
 // Mode 4, per domain over the last 10 s: level changes, mean MHz, mean busy % of the busiest CPU
 volatile uint32_t native_cpufreq_gov[9];
 // Mode 4, per domain the sum of MHz x ns since the governor started, the ns it covers, and the highest level in MHz (LiuqinStatus.cpp)
+volatile uint32_t native_cpufreq_seq;
 volatile uint64_t native_cpufreq_sum[3], native_cpufreq_sum_ns;
 // Domain state MHz x ns, falling back to the vote when the register reads zero.
 volatile uint64_t native_cpufreq_state_sum[3];
@@ -413,6 +414,7 @@ void governorThread(void *, wait_result_t) {
         absolutetime_to_nanoseconds(dt, &ns);
         winNs += ns;
         native_cpufreq_rec rec = {};
+        uint64_t votes[3] = {}, states[3] = {};
         rec.abs = t;
         bool settling = false;
         IOLockLock(gLock);
@@ -513,8 +515,8 @@ void governorThread(void *, wait_result_t) {
             const uint64_t voteNs = (uint64_t)l.khz[prevCur] / 1000 * ns;
             const uint64_t stateNs = (uint64_t)(prevStateKHz ? prevStateKHz : l.khz[prevCur]) / 1000 * ns;
             khzNs[d] += voteNs;
-            __atomic_fetch_add(&native_cpufreq_sum[d], voteNs, __ATOMIC_RELAXED);
-            __atomic_fetch_add(&native_cpufreq_state_sum[d], stateNs, __ATOMIC_RELAXED);
+            votes[d] = voteNs;
+            states[d] = stateNs;
             busyNs[d] += busy[d] * ns / 10;
             rec.vote_mhz[d] = (uint16_t)(l.khz[prevCur] / 1000);
             rec.state_mhz[d] = (uint16_t)(prevStateKHz / 1000);
@@ -535,7 +537,14 @@ void governorThread(void *, wait_result_t) {
                               gpu, boost, framing, busy[0] >= 100 || busy[1] >= 100 || busy[2] >= 100,
                               settling || l3Down);
         }
-        __atomic_store_n(&native_cpufreq_sum_ns, native_cpufreq_sum_ns + ns, __ATOMIC_RELEASE);
+        // Single governor writer. Keep MMIO and blocking operations outside the odd interval.
+        __atomic_fetch_add(&native_cpufreq_seq, 1, __ATOMIC_ACQ_REL);
+        for (unsigned d = 0; d < 3; ++d) {
+            __atomic_fetch_add(&native_cpufreq_sum[d], votes[d], __ATOMIC_RELAXED);
+            __atomic_fetch_add(&native_cpufreq_state_sum[d], states[d], __ATOMIC_RELAXED);
+        }
+        __atomic_fetch_add(&native_cpufreq_sum_ns, ns, __ATOMIC_RELAXED);
+        __atomic_fetch_add(&native_cpufreq_seq, 1, __ATOMIC_RELEASE);
         if (native_cpufreq_rec *ring = native_cpufreq_ring) {
             const uint32_t n = __atomic_load_n(&native_cpufreq_count, __ATOMIC_RELAXED);
             ring[n & (kCpuFreqRing - 1)] = rec;

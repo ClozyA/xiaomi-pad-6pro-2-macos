@@ -28,7 +28,7 @@ diff --git a/osfmk/ipc/mach_msg.c b/osfmk/ipc/mach_msg.c
 index afaaf38..eee4fee 100644
 --- a/osfmk/ipc/mach_msg.c
 +++ b/osfmk/ipc/mach_msg.c
-@@ -384,6 +384,17 @@ out:
+@@ -384,6 +384,20 @@ out:
  	return mr;
  }
  
@@ -39,14 +39,17 @@ index afaaf38..eee4fee 100644
 +static inline bool
 +sheng_sb_wait_target(void)
 +{
-+	return __improbable(os_atomic_load(&sheng_sb_wait_tid, relaxed) == thread_tid(current_thread()) &&
++	const uint64_t target = os_atomic_load(&sheng_sb_wait_tid, relaxed);
++	if (__probable(target == 0))
++		return false;
++	return __improbable(target == thread_tid(current_thread()) &&
 +	           sheng_sb_wait_hook != NULL);
 +}
 +
  void
  mach_msg_receive_continue(void)
  {
-@@ -392,6 +403,9 @@ mach_msg_receive_continue(void)
+@@ -392,6 +406,9 @@ mach_msg_receive_continue(void)
  	ipc_port_thread_group_unblocked();
  
  	mr = mach_msg_receive_results(NULL);
@@ -56,7 +59,7 @@ index afaaf38..eee4fee 100644
  	thread_syscall_return(mr);
  }
  
-@@ -946,6 +960,27 @@ mach_msg2_trap(
+@@ -946,6 +963,27 @@ mach_msg2_trap(
  
  	KDBG(MACHDBG_CODE(DBG_MACH_IPC, MACH_IPC_KMSG_INFO) | DBG_FUNC_START);
  
@@ -84,7 +87,7 @@ index afaaf38..eee4fee 100644
  	mr = ipc_preflight_msg_option64(option64);
  	if (mr != MACH_MSG_SUCCESS) {
  		goto send_fail;
-@@ -1042,11 +1077,17 @@ send_fail:
+@@ -1042,11 +1080,17 @@ send_fail:
  			sync_send = (mach_port_name_t)mr_lp;
  		}
  

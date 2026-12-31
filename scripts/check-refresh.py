@@ -29,8 +29,63 @@ for source, expr in (("package/CpuFreqProbe.cpp", "recent != 0 || lastT < boostE
     code = (ROOT / source).read_text()
     assert "liuqin::refresh(PE_boot_args())" in code and f"refresh.pollMs({expr})" in code
 
+reset = (ROOT / "package/BootReset.c").read_text()
+commit = reset[reset.index("static int next_mark("):reset.index("int boot_reset_next(")]
 TEST = r"""
 #include <cassert>
+#include <cstdio>
+#include "NextStart.h"
+#include "BootResetCore.h"
+""" + commit + r"""
+struct PMIC {
+    unsigned char bytes[256] = {};
+    int writes = 0, reads = 0, failWrite = 0, failRead = 0;
+    bool permanent = false;
+    static int read(void *p, unsigned char cell, unsigned char *v) {
+        auto &m = *static_cast<PMIC *>(p);
+        if (++m.reads == m.failRead) return 1;
+        *v = m.bytes[cell];
+        return 0;
+    }
+    static int write(void *p, unsigned char cell, unsigned char v) {
+        auto &m = *static_cast<PMIC *>(p);
+        if (++m.writes == m.failWrite || (m.permanent && m.writes > m.failWrite)) return 1;
+        m.bytes[cell] = v;
+        return 0;
+    }
+};
+void restartTest() {
+    char text[96];
+    PMIC m;
+    ns_cells c{PMIC::read, PMIC::write, &m};
+    auto reset = [&] {
+        m = PMIC{};
+        m.bytes[BR_REBOOT_CELL] = 5;
+        m.bytes[NS_CELL] = NS_TM120;
+        m.bytes[NS_CELL+1] = (unsigned char)~NS_TM120;
+    };
+    for (int fault = 1; fault <= 10; ++fault) {
+        reset();
+        if (fault <= 4) m.failWrite = fault;
+        else m.failRead = fault - 4;
+        assert(next_commit(&c, 2, text, sizeof text) == (fault >= 5 && fault <= 7 ? 61 : 62));
+        if (fault >= 5 && fault <= 7) assert(!m.writes);
+        assert(m.bytes[BR_REBOOT_CELL] == 5 && ns_get(&c) == NS_TM120);
+    }
+    reset();
+    m.failWrite = 3;
+    m.permanent = true;
+    assert(next_commit(&c, 2, text, sizeof text) == 63);
+    reset();
+    m.failWrite = 2;
+    assert(ns_set(&c, NS_NONE) == -2 && ns_get(&c) == NS_TM120);
+    reset();
+    assert(!next_commit(&c, 2, text, sizeof text));
+    assert(m.bytes[BR_REBOOT_CELL] == 1 && ns_get(&c) == NS_SETUP);
+    assert(!next_commit(&c, 1, text, sizeof text));
+    assert(m.bytes[BR_REBOOT_CELL] == 5 && ns_get(&c) == NS_NONE);
+}
+
 #include <cstdint>
 #include <initializer_list>
 #include "RefreshPolicy.h"
@@ -84,6 +139,7 @@ void check(const char *args, unsigned hz, unsigned ns, unsigned ms) {
     assert(cur == 1);
 }
 int main() {
+    restartTest();
     check("vsync=60 vsync-fixed=1", 60, 16666666, 16);
     check("touch-fw=1 vsync=120\tvsync-fixed=1 ", 120, 8333333, 8);
     check("vsync-fixed=1 vsync=144 touch-fw=0", 144, 6944444, 7);

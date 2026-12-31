@@ -47,6 +47,7 @@ extern "C" unsigned liuqin_tm_scan_state(void);
 extern kmod_info_t g_kernel_kmod_info;
 extern "C" {
 // CpuFreqProbe.cpp: per cluster the sum of MHz x ns since the governor started, the ns it covers, and the highest level in MHz
+extern volatile uint32_t native_cpufreq_seq;
 extern volatile uint64_t native_cpufreq_sum[3], native_cpufreq_sum_ns;
 extern volatile uint64_t native_cpufreq_state_sum[3];
 extern volatile uint32_t native_cpufreq_max[3];
@@ -64,6 +65,20 @@ int boot_refresh_request(int hz);
 int boot_reset_next(int where, char *text, unsigned cap);   // BootReset.c
 void liuqin_status_static_init(void) __asm__("__GLOBAL__sub_I_LiuqinStatus.cpp");
 void liuqin_status_probe(void);
+}
+
+static uint64_t cpuSnapshot(uint64_t votes[3], uint64_t states[3]) {
+    for (;;) {
+        const uint32_t seq = __atomic_load_n(&native_cpufreq_seq, __ATOMIC_ACQUIRE);
+        if (seq & 1) continue;
+        const uint64_t ns = __atomic_load_n(&native_cpufreq_sum_ns, __ATOMIC_RELAXED);
+        for (unsigned d = 0; d < 3; ++d) {
+            votes[d] = __atomic_load_n(&native_cpufreq_sum[d], __ATOMIC_RELAXED);
+            states[d] = __atomic_load_n(&native_cpufreq_state_sum[d], __ATOMIC_RELAXED);
+        }
+        __atomic_thread_fence(__ATOMIC_ACQUIRE);
+        if (seq == __atomic_load_n(&native_cpufreq_seq, __ATOMIC_RELAXED)) return ns;
+    }
 }
 
 class LiuqinStatus : public IOService {
@@ -102,11 +117,12 @@ class LiuqinStatus : public IOService {
             number("dp-irq", (dp >> 19) & 1);
         }
         uint32_t limit = HEAT_FULL;
-        const uint64_t ns = __atomic_load_n(&native_cpufreq_sum_ns, __ATOMIC_ACQUIRE);
+        uint64_t votes[3], states[3];
+        const uint64_t ns = cpuSnapshot(votes, states);
         for (unsigned d = 0; d < 3; ++d) {
-            const uint64_t sum = __atomic_load_n(&native_cpufreq_sum[d], __ATOMIC_RELAXED);
+            const uint64_t sum = votes[d];
             const uint32_t mhz = lq_mean_mhz(sums[d], sum, sumNs, ns);
-            const uint64_t state = __atomic_load_n(&native_cpufreq_state_sum[d], __ATOMIC_RELAXED);
+            const uint64_t state = states[d];
             const uint32_t actual = lq_mean_mhz(stateSums[d], state, sumNs, ns);
             sums[d] = sum;
             stateSums[d] = state;
@@ -203,6 +219,7 @@ public:
                 return kIOReturnNotReady;
             }
             const int rc = boot_refresh_request(hz);
+            if (rc) IOLog("liuqin status: %s failed rc=%d\n", name->getCStringNoCopy(), rc);
             if (!rc) {
                 refreshChosen = true;
                 number("next-refresh-hz", hz);

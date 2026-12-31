@@ -3,10 +3,16 @@
 #define SHENG_TOUCH_TRACE_H
 #include <stdint.h>
 
-// TPR1 records use microseconds on the kernel uptime clock. Displacements
-// are relative to the contact's first sample (0.1 panel px, Y down).
+// TPR1 records use microseconds on the kernel uptime clock. Legacy rows contain relative
+// displacements. TouchAbsolute rows store unsigned 16-bit packet X/Y and
+// published panel X/Y in the same four fields. NT36532 preserves the packet
+// ID on publication. TouchVisible indicates a published contact, id 0 a
+// frame event. TouchEnd repeats the last coordinates for that ID.
 enum { TouchTraceCapacity = 16384 };
-enum { TouchBegin = 1, TouchEnd = 2, TouchHeld = 4, TouchVisible = 8, TouchReport = 16 };
+enum { TouchBegin = 1, TouchEnd = 2, TouchHeld = 4, TouchVisible = 8, TouchReport = 16,
+       TouchAbsolute = 32, TouchEmpty = 64, TouchDropped = 128 };
+enum { TraceBus = 1, TraceRange, TraceScript, TraceLid, TraceInvalidId, TraceStatus,
+       TraceReloadBase = 16 }; // plus touch_reload_reason
 struct touch_trace_row {
     uint64_t irq_us, read_us, report_us;
     int32_t hid_result;

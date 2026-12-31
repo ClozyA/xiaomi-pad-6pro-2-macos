@@ -39,20 +39,77 @@ uint32_t *sleepWord=&asleep;
 bool gScriptedDown;
 struct {bool armed=true;} gSpiWait;
 struct nvt_fw_info {int fw_ver, pid, defaulted=0;};
-struct nvt_contact {};
+struct nvt_contact {int slot,tracking_id,x,y,area,peak,weight;};
 int native_touch_charger_diag[4], native_touch_contacts;
 uint32_t native_touch_wake_diag[6], native_touch_doze[4];
 std::vector<int> calls;
-void PE_parse_boot_argn(const char *key,unsigned *out,size_t) {
+unsigned tlog, allocations, timestamps;
+bool PE_parse_boot_argn(const char *key,unsigned *out,size_t) {
+    if(!strcmp(key,"tlog")) *out=tlog;
     if(!strcmp(key,"touch-doze") && mode!=Off)*out=mode==ExplicitOff?0:1;
+    return true;
 }
 uint64_t touchTicks() {return now;}
-uint64_t mach_absolute_time() {return now;}
+uint64_t mach_absolute_time() {++timestamps;return now;}
 void nanoseconds_to_absolutetime(uint64_t n,uint64_t *out) {*out=n/1000000;}
 void absolutetime_to_nanoseconds(uint64_t n,uint64_t *out) {*out=n*1000000;}
 void IOLog(const char *,...) {}
 void IOSleep(unsigned ms) {now+=ms;}
-void publish(int,const nvt_contact *) {}
+#include "TouchTrace.h"
+static_assert(sizeof(touch_trace_row)==48);
+struct IOLock {};
+IOLock lock;
+IOLock *IOLockAlloc() {++allocations;return &lock;}
+void IOLockFree(IOLock *) {}
+void IOLockLock(IOLock *) {}
+void IOLockUnlock(IOLock *) {}
+touch_trace_row ring[TouchTraceCapacity];
+void *IOMalloc(size_t n) {assert(n==sizeof ring);++allocations;return ring;}
+constexpr int NVT_SLOTS=10, TB_PANEL_X_MAX=18000, TB_PANEL_Y_MAX=28800;
+int native_touch_seq,native_touch_count,native_touch_xs[10],native_touch_ys[10],native_touch_ids[10];
+void trackStrokes(int,int *,int *,int *) {}
+void (*gTouchSink)(void *);
+void *gTouchSinkContext;
+""" + section("static struct {\n    IOLock *lock;", "namespace {") + section(
+    "static unsigned gFlipX", "bool snapshot(Session").replace('__asm__ volatile("dmb ish" ::: "memory");', '') + r"""
+void traceTest() {
+    uint32_t native_touch_diag[8]={};
+    const unsigned absXMax=9000, absYMax=14400;
+    bool is16Bit=true;
+    gFlipY=1;
+    auto packet = [&](unsigned x) {
+        uint8_t pkt[60]={};
+        if(x) {pkt[0]=(7<<3)|1;pkt[1]=x>>8;pkt[2]=x;pkt[4]=25;}
+        lastTouchIrq=10;
+        traceStart();
+        now=12; traceRead(); now=13;
+""" + section("            struct nvt_contact out[NVT_SLOTS];", "            if (const auto why = touch_reload_frame") + r"""
+        publish(n,out,true);
+    };
+    initPathTrace();
+    packet(10);
+    assert(!allocations && !timestamps && !pathTrace.total);
+    tlog=1;
+    initPathTrace();
+    packet(10);
+    assert(native_touch_diag[5]==10 && ring[0].id==7 && (ring[0].flags&TouchBegin));
+    assert(ring[0].irq_us==10000 && ring[0].read_us==12000 && ring[0].report_us==13000);
+    assert(ring[0].raw_dx==10 && ring[0].raw_dy==25 && ring[0].out_dx==20 && ring[0].out_dy==28749);
+    packet(20);
+    assert(!(ring[1].flags&TouchBegin) && ring[1].out_dx==40 && ring[1].id==native_touch_ids[0]);
+    packet(0);
+    assert((ring[2].flags&TouchEnd) && ring[2].id==7 && ring[2].out_dx==40);
+    assert((ring[3].flags&TouchEmpty) && ring[3].counter==ring[2].counter);
+    packet(9001);
+    assert((ring[4].flags&TouchDropped) && ring[4].miss_reason==TraceRange && ring[4].raw_dx==9001);
+    for(unsigned i=0;i<TouchTraceCapacity;++i) packet(0);
+    uint32_t total;
+    assert(sheng_touch_trace_freeze(&total)==ring && total==TouchTraceCapacity+6);
+    assert(ring[5].counter==TouchTraceCapacity+4 && (ring[0].flags&TouchEmpty));
+    packet(22);
+    assert(pathTrace.total==total);
+}
+
 struct Map {unsigned event_buf;};
 struct Chip {Map *map; unsigned dl_attempt=0, dl_stage=0, dl_polls=0, dl_wait_value=0, dl_reset_state[5]={};};
 unsigned identifies;
@@ -103,7 +160,7 @@ void run() {
     const bool irqArmed=true;
     Map map{};
     struct Device {Chip chip;} device{{&map}}, *s=&device;
-    int fw=0, touchUs=0, recordPaths=0;
+    int fw=0;
     nvt_fw_info info={7,8,mode==DefaultInfo};
 """ + section("        unsigned chargerModeEnabled", "            seenFrame = curFrame;") + r"""
         (void)reload;
@@ -126,6 +183,7 @@ int main() {
             }
         }
     }
+    traceTest();
     touch_doze_state state={10,false,false};
     assert(touch_doze_wake(&state,10,3,true,false)==TouchDozeNone);
     assert(touch_doze_wake(&state,13,3,false,false)==TouchDozeAttempt);
@@ -143,4 +201,4 @@ with tempfile.TemporaryDirectory() as directory:
     subprocess.run([compiler, "-std=c++20", "-Wall", "-Wextra", "-Werror",
                     "-I", str(PACKAGE), "-x", "c++", "-", "-o", str(exe)], input=test, text=True, check=True)
     subprocess.run([exe], check=True, timeout=15)
-print("Touch doze deadlines, wake notifications, charger restore and latch passed")
+print("TPR1 paths, wrap, freeze, disabled tracing, touch doze deadlines, wake notifications, charger restore and latch passed")

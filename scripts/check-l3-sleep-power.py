@@ -177,8 +177,9 @@ void cpuSleep() {
         uint64_t busy[3] = {};
         if (!idle) busy[0] = busy[1] = busy[2] = 1000;
         native_cpufreq_rec rec = {};
+        [[maybe_unused]] uint64_t votes[3] = {}, states[3] = {};
 """ + fragment(CPU[CPU.index("void governorThread("):], "        IOLockLock(gLock);",
-               "        __atomic_store_n(&native_cpufreq_sum_ns") + r"""
+               "        // Single governor writer") + r"""
         assert(!gLock->held);
         if (idle) return;
         assert(ddrRest == !!sheng_system_sleeping);

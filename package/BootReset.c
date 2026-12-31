@@ -158,34 +158,57 @@ int boot_refresh_request(int hz) {
   if (!rc && m.f.owner != m.a.ee) rc = 5;
   if (!rc) {
     const struct ns_cells cells = {next_read, next_write, &m};
-    const int old = ns_get(&cells);
+    struct ns_pair before;
+    const int old = ns_snapshot(&cells, &before);
     if (hz == 0) {
-      rc = old == NS_TM120 && !ns_set(&cells, NS_NONE) ? 120 : 0;
+      rc = old == NS_TM120 && !ns_replace(&cells, before, NS_NONE) ? 120 : 0;
     } else if (old != NS_NONE && old != NS_TM120) {
       rc = -1;
     } else {
       const int value = hz == 120 ? NS_TM120 : NS_NONE;
-      rc = old == value ? 0 : ns_set(&cells, value);
+      rc = old == value ? 0 : ns_replace(&cells, before, value);
     }
   }
   unmap_all(&m);
   return rc;
 }
 
-int boot_reset_next(int where, char *text, unsigned cap) {
-  char mark[56];
-  int rc = boot_reset_mark(where == 1, mark, sizeof mark), next = 0;
-  if (!rc) {   // the mark found the memory and may write it
-    struct reset_maps m;
-    rc = open_maps(&m, 1);
-    if (!rc) {
-      const struct ns_cells cells = {next_read, next_write, &m};
-      next = ns_set(&cells, where == 2 ? NS_SETUP : NS_NONE);
-      if (next && (where == 2 || next != -1)) rc = 60 - next;   // cells of somebody else's do not matter unless they are needed
-    }
-    unmap_all(&m);
+static int next_mark(const struct ns_cells *c, unsigned char mark) {
+  unsigned char check;
+  return c->write(c->context, BR_REBOOT_CELL, mark) ||
+         c->read(c->context, BR_REBOOT_CELL, &check) || check != mark;
+}
+
+static int next_commit(const struct ns_cells *c, int where, char *text, unsigned cap) {
+  struct ns_pair before;
+  unsigned char mark;
+  const int old = ns_snapshot(c, &before);
+  if (old == -2 || (old == -1 && where == 2) || c->read(c->context, BR_REBOOT_CELL, &mark)) {
+    snprintf(text, cap, "snapshot refused next=%d", old);
+    return 61;
   }
-  snprintf(text, cap, "%s next=%d", mark, next);
+  const unsigned reason = where == 1 ? BR_REBOOT_BOOTLOADER : BR_REBOOT_NORMAL;
+  const unsigned char wanted = (mark & ~BR_REBOOT_MASK) | (reason << BR_REBOOT_SHIFT);
+  int rc = next_mark(c, wanted);
+  // Foreign cells do not select a destination and must never be overwritten.
+  if (!rc && old >= 0) rc = ns_replace(c, before, where == 2 ? NS_SETUP : NS_NONE);
+  const int rollback = rc && next_mark(c, mark);
+  snprintf(text, cap, "mark=%02x->%02x next=%d rc=%d rollback=%s", mark, wanted, old, rc,
+           !rc ? "none" : rollback || rc == -3 ? "unverified" : "verified");
+  return !rc ? 0 : rollback || rc == -3 ? 63 : 62;
+}
+
+int boot_reset_next(int where, char *text, unsigned cap) {
+  // One mapping for snapshot, commit and recovery. No mapping can fail mid-commit.
+  struct reset_maps m;
+  int rc = open_maps(&m, 1);
+  if (!rc && m.f.owner != m.a.ee) rc = 5;
+  if (rc) snprintf(text, cap, "next refused: open/owner=%d", rc);
+  else {
+    const struct ns_cells cells = {next_read, next_write, &m};
+    rc = next_commit(&cells, where, text, cap);
+  }
+  unmap_all(&m);
   return rc;
 }
 // Done once early in an unattended run, it sends every later restart to fastboot: the timed one below, a watchdog bite, or a long press

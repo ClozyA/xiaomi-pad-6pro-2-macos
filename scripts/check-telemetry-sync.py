@@ -52,6 +52,48 @@ constexpr unsigned reads = 1000000;
 """ + fragment(cpu, "struct native_cpufreq_rec {", "\n") + r"""
 static_assert(sizeof(native_cpufreq_rec) == 32);
 volatile uint64_t native_cpufreq_sum[3], native_cpufreq_state_sum[3], native_cpufreq_sum_ns;
+volatile uint32_t native_cpufreq_seq;
+""" + fragment(status, "static uint64_t cpuSnapshot", "class LiuqinStatus") + r"""
+void addWindow(uint64_t ns, const uint64_t votes[3], const uint64_t states[3]) {
+""" + fragment(cpu, "// Single governor writer", "if (native_cpufreq_rec *ring") + r"""
+}
+void cumulative() {
+    std::atomic<bool> stop{false};
+    std::thread writer([&] {
+        for (uint64_t i = 1; !stop.load(); ++i) {
+            const uint64_t ns = i % 17 + 1;
+            uint64_t votes[3], states[3];
+            for (unsigned d = 0; d < 3; ++d) {
+                votes[d] = ns * (900 + d);
+                states[d] = ns * (600 + d);
+            }
+            addWindow(ns, votes, states);
+            if (!(i % 32)) std::this_thread::yield();
+        }
+    });
+    auto reader = [] {
+        uint64_t prev = 0, v[3] = {}, s[3] = {};
+        for (unsigned i = 0; i < reads / 2; ) {
+            uint64_t votes[3], states[3];
+            const auto ns = cpuSnapshot(votes, states);
+            assert(ns >= prev);
+            if (ns == prev) continue;
+            ++i;
+            for (unsigned d = 0; d < 3; ++d) {
+                assert(votes[d] - v[d] == (ns - prev) * (900 + d));
+                assert(states[d] - s[d] == (ns - prev) * (600 + d));
+                v[d] = votes[d]; s[d] = states[d];
+            }
+            prev = ns;
+        }
+        assert(prev);
+    };
+    std::thread other(reader);
+    reader();
+    other.join();
+    stop = true;
+    writer.join();
+}
 volatile uint32_t native_cpufreq_max[3], native_cpufreq_throttle[9];
 uint32_t caps[4];
 #define native_heat_limit_pm (*limitsArray)
@@ -76,9 +118,11 @@ void windowTest(unsigned before, unsigned load, unsigned reg, unsigned cap,
     native_cpufreq_sum[d] = 0;
     native_cpufreq_state_sum[d] = 0;
     const unsigned vote = l.khz[before] / 1000, state = reg * 19200 / 1000;
+    uint64_t votes[3] = {}, states[3] = {};
     do {
 """ + window + r"""
     } while (false);
+    addWindow(ns, votes, states);
     if (before != after) assert(settling);
     assert(cur[d] == after && late[d] == expectedLate);
     assert(khzNs[d] == vote * ns && native_cpufreq_sum[d] == vote * ns);
@@ -217,6 +261,7 @@ void fields() {
     }
 }
 int main() {
+    cumulative();
     windowTest(0, 950, 25, HEAT_FULL, 2, 1);
     windowTest(2, 100, 75, HEAT_FULL, 1, 0);
     windowTest(1, 950, 50, 600, 1, 0);
@@ -242,4 +287,4 @@ with tempfile.TemporaryDirectory(prefix="liuqin-telemetry-") as folder:
                     "-I", str(PACKAGE), "-x", "c++", "-", "-o", str(binary)],
                    input=test, text=True, encoding="utf-8", check=True, env=env)
     subprocess.run([binary], check=True, env=env, timeout=90)
-print("telemetry: PASS (windows, caps, fields, 1M snapshots, 1M tails, 0 mismatches)")
+print("telemetry: PASS (windows, caps, fields, 1M CPU differences, 1M thermal snapshots, 1M tails, 0 mismatches)")

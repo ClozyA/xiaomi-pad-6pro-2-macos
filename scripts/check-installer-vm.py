@@ -104,6 +104,7 @@ def _asked(self, page, **fields):
 setup.Ui.ask = _asked
 apple.official = lambda url: url
 if os.path.exists('/latest'):
+    setup.MIRROR_LATEST = ''
     setup.LATEST = open('/latest').read()
     setup.RELEASE = setup.LATEST + 'release'
 archive = apple.Archive.__init__
@@ -313,6 +314,8 @@ class Server(check.Apple):
         data, range_ = self.files[name], self.headers.get('Range')
         first = int(range_.removeprefix('bytes=').split('-')[0]) if range_ else 0
         self.send_response(206 if range_ else 200)
+        if range_:
+            self.send_header('Content-Range', f'bytes {first}-{len(data)-1}/{len(data)}')
         self.send_header('Content-Length', str(len(data) - first))
         self.end_headers()
         # half of a large file at first, so that the rest has to be asked for
@@ -636,7 +639,7 @@ def online(args, work, other=True, local=False):
         struct.pack_into('<I', head, 16, len(both))
         newer = b''.join(part + bytes(-len(part) % 4096) for part in (bytes(head), kernel, both, dtb))
         # GitHub's interface; once it only says that it was asked too often, and the website has to do.
-        release = dict(message='rate limit') if other else dict(assets=[dict(name=n, url=place + n) for n in ('installer.img', 'installer.json')])
+        release = dict(message='rate limit') if other else dict(tag_name=version, assets=[dict(name=n, url=place + n) for n in ('installer.img', 'installer.json')])
         Server.files = {'release': json.dumps(release).encode(), 'installer.img': newer, 'installer.json': json.dumps(dict(version=version, size=len(newer), sha256=hashlib.sha256(newer).hexdigest(), changes='测试',
                                                                                                                             models=bootimage.models_of(info))).encode()}
         tablet = from_start_page(args, work, {'latest': place.encode()}, not other, ' ' + check.PANEL.format(PANELS[args.panel]))

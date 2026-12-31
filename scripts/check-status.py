@@ -96,6 +96,12 @@ if 'fangjiejiee/xiaomi-pad-6pro-2-macos' in profile or 'github: "ClozyA/xiaomi-p
     raise SystemExit('FAIL: TM512 must use its own release repository')
 if 'mirror_manifest: "https://cnb.cool/ClozyAA/xiaomi-pad-6pro-2-macos/-/releases/latest/download/installer.json"' not in profile:
     raise SystemExit('FAIL: MiPadTools CNB mirror_manifest is missing')
+mirror = (ROOT / 'status/0008-cnb-update-mirror.patch').read_text()
+for step in ('erhai_version_compare_strings(tag.UTF8String, strongSelf->_currentVersion.UTF8String',
+             'if (valid && cmp > 0)', 'fetchGitHubReleasesWithFallback:valid ? synthetic : nil',
+             'handleReleasesJSON:json ?: fallback'):
+    if step not in mirror:
+        raise SystemExit(f'FAIL: missing mirror confirmation step {step}')
 if 'upgrade: "docs/INSTALL.md#更新"' not in profile:
     raise SystemExit('FAIL: upgrade instructions path is missing')
 directory = re.search(r'directory: "/Library/(Application Support/[\w-]+)"', profile)

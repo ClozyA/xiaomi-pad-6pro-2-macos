@@ -300,6 +300,79 @@ class PlainWindows(unittest.TestCase):
             self.exercise(bytes(2 * system.MIB + B + 1), excess=1)
 
 
+class PartitionBinding(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.root = Path(folder.name)
+        self.entries = []
+        self.parts = {}
+        for number, name in enumerate(('metadata', 'userdata', 'macos', 'boot_a', 'boot_b'), 1):
+            parent = {'boot_a': 'sdb', 'boot_b': 'sdc'}.get(name, 'sda')
+            self.parts[name] = SimpleNamespace(number=number, first=number * 100, bytes=8192)
+            self.add_node(parent, name)
+        self.add_node('sdz', 'macos')
+        self.tablet = setup.Tablet.__new__(setup.Tablet)
+        self.tablet.storage = SimpleNamespace(table=self.table('/dev/sda'), tail=['userdata', 'macos'])
+        self.tablet.boot_disks = {'boot_a': '/dev/sdb', 'boot_b': '/dev/sdc'}
+        # Supply resolved sysfs paths without needing Windows symlink privileges.
+        self.enterContext(patch.object(Path, 'iterdir', return_value=self.entries))
+
+    def table(self, path):
+        return SimpleNamespace(path=path, part=self.parts.get)
+
+    def add_node(self, parent, name):
+        part = self.parts[name]
+        entry = self.root / parent / f'{parent}{part.number}'
+        entry.mkdir(parents=True)
+        (entry / 'uevent').write_text(f'PARTNAME={name}\nDEVNAME={entry.name}\n')
+        for key, value in [('partition', part.number), ('start', part.first * 8), ('size', part.bytes // 512)]:
+            (entry / key).write_text(str(value))
+        self.entries.append(entry)
+
+    def test_duplicate_and_missing_parent(self):
+        found = disk.nodes()
+        self.assertEqual(len(found['macos']), 2)
+        self.assertEqual(disk.storage_disk(found), '/dev/sda')
+        self.assertEqual(self.tablet.macos_device, '/dev/sda3')
+        self.add_node('sdz', 'metadata')
+        with self.assertRaises(Refused):
+            disk.storage_disk(disk.nodes())
+        self.entries.remove(self.root / 'sda/sda3')
+        with patch.object(setup.time, 'sleep'), self.assertRaises(Refused):
+            self.tablet.storage_nodes()
+
+    def test_stale_layout_before_wipe(self):
+        self.tablet.storage_nodes()
+        for name, field in [('userdata', 'bytes'), ('macos', 'first'), ('metadata', 'number')]:
+            with self.subTest(name=name), patch.object(self.parts[name], field, 999), self.assertRaises(Refused):
+                self.tablet.storage_nodes()
+
+    def test_repartition_refuses_before_first_wipe(self):
+        tablet = self.tablet
+        tablet.disk, tablet.changed = '/dev/sda', set()
+        tablet.storage.shared = Mock()
+        tablet.storage.apply = Mock()
+        tablet.storage.userdata = self.parts['userdata']
+        tablet.open_storage = Mock(side_effect=lambda: setattr(self.parts['macos'], 'first', 512))
+        installer = setup.Installer(Mock(), tablet, None)
+        installer.number = Mock(return_value=42)
+        with patch.object(setup, 'Work'), patch.object(setup, 'writable'), patch.object(setup, 'wipe') as wipe:
+            with self.assertRaisesRegex(Refused, 'GPT entry for macos'):
+                installer.do_install(128)
+            tablet.storage.apply.assert_called_once()
+            wipe.assert_not_called()
+
+    def test_boot_luns(self):
+        with patch.object(disk, 'Table', side_effect=self.table):
+            for slot, node in [('boot_a', '/dev/sdb4'), ('boot_b', '/dev/sdc5')]:
+                self.tablet.slot = slot
+                self.assertEqual(self.tablet.boot_node(), (node, node[:-1]))
+            (self.root / 'sdc/sdc5/start').write_text('1')
+            with self.assertRaises(Refused):
+                self.tablet.boot_node()
+
+
 class Recovery(unittest.TestCase):
     def setUp(self):
         folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
@@ -332,7 +405,7 @@ class Recovery(unittest.TestCase):
         self.tablet = SimpleNamespace(present=self.present, model=SimpleNamespace(storage=512),
                                       storage=Mock(macos=SimpleNamespace(bytes=self.path.stat().st_size), room=463),
                                       macos_device=self.path, mounted_macos=lambda: False, macos_in_userdata=lambda: False,
-                                      nodes=dict(boot_a=(self.boot, None), userdata=('userdata',), metadata=('metadata',)),
+                                      boot_node=lambda: (self.boot, None), storage_nodes=lambda: dict(userdata='userdata', metadata='metadata'),
                                       slot='boot_a', changed=set(), words={}, disk='disk', open_storage=Mock())
         pack = SimpleNamespace(system=PACK, manifest=lambda: MANIFEST, seeds=folder)
         self.i = setup.Installer(Mock(), self.tablet, pack)

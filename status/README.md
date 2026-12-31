@@ -10,7 +10,7 @@ MiPadTools 在菜单栏显示 CPU、内存、网速和功耗，点开是详细�
 - `0005-close.patch`：面板右上角加关闭按钮；手指或鼠标点到面板外面（桌面、别的窗口）时面板收起。AppKit 不把落在别的程序里的手指告诉普通的弹出面板，所以和触屏键盘一样用 `+[NSEvent addBackgroundTouchMonitorWithHandler:]`（不公开的接口，系统里没有它时只听鼠标）。它不报落在本程序窗口上的手指，所以点面板自己不会关：27.3 的 BackBoardHIDTouchEventProcessor 跳过收到触摸的那个进程（读代码得知）。2026-12-29 在平板上试过（0.2.3）：关闭按钮和点外面收起都正常。
 - `0006-update-mark.patch`：有新版本时，菜单栏图标最前面多一个绿色的更新标记，没有新版本时和原来一样。软件自己去查：登录或唤醒一分钟后查一次，之后每天一次，没查到就每 15 分钟再试。原来只在点开面板时才查。还没有在平板上试过。
 - `0007-no-scroll-reverse.patch`：去掉“鼠标反向”和“触控板反向”两个开关，连同只有它们才用的滚动事件监听和辅助功能权限。反向只在软件运行时由它自己做，没有改系统设置，所以以前打开过的人，换到新版本后滚动方向就恢复成系统的；要改方向，用“系统设置”里鼠标、触控板的“自然滚动”。
-- `0008-cnb-update-mirror.patch`：支持在 `profile.json5` 里配置 `platform.mirror_manifest`（指向 CNB 国内镜像最新 Release 的 `installer.json`），检查更新时优先请求 CNB，失败自动回退到 GitHub Releases API。
+- `0008-cnb-update-mirror.patch`：支持在 `profile.json5` 里配置 `platform.mirror_manifest`（指向 CNB 国内镜像最新 Release 的 `installer.json`），检查更新时优先请求 CNB，失败或未发现新版本时向 GitHub Releases API 查询。GitHub 不可达时保留有效的 CNB 结果。
 - `AppIcon.svg`、`AppIcon.icns`：图标。其中的苹果和 mi 标分别是 Apple 和小米的商标。
 - `org.unixnu.mipadtools.plist`：登录后打开它的启动项。
 

@@ -171,7 +171,7 @@ macOS 和安卓装在同一台平板里，各用各的空间，每次开机选�
 
 ## 关于更新
 
-MiPadTools 和平板内置安装器均**优先通过国内 CNB 镜像（[`cnb.cool/ClozyAA/xiaomi-pad-6pro-2-macos`](https://cnb.cool/ClozyAA/xiaomi-pad-6pro-2-macos)）检查与下载更新，失败时自动回退到 GitHub（`ClozyA/xiaomi-pad-6pro-2-macos`）**。有新版本时，MiPadTools 菜单栏会提示并支持一键重启进入更新页，直接在平板上联网下载并更新；也可以下载最新的 `installer.img`，核对 SHA-256 后从电脑临时启动，在首页选“更新 macOS”。系统文件仍需联网下载。
+MiPadTools 和平板内置安装器均**优先通过国内 CNB 镜像（[`cnb.cool/ClozyAA/xiaomi-pad-6pro-2-macos`](https://cnb.cool/ClozyAA/xiaomi-pad-6pro-2-macos)）检查与下载更新，清单异常或未发现新版本时再查询 GitHub（`ClozyA/xiaomi-pad-6pro-2-macos`）**。GitHub 不可达时保留有效的 CNB 结果。安装器按已确认的版本下载，续传时核对区间，完成后校验长度和 SHA-256。有新版本时，MiPadTools 菜单栏会提示并支持一键重启进入更新页，直接在平板上联网下载并更新；也可以下载最新的 `installer.img`，核对 SHA-256 后从电脑临时启动，在首页选“更新 macOS”。系统文件仍需联网下载。
 
 中断后用同一安装包选择“继续安装”。恢复程序会核对原启动镜像和数据卷，无法确认时停止。不要用重新安装代替更新，重新安装会清空数据。详见[更新说明](docs/INSTALL.md#更新)。
 

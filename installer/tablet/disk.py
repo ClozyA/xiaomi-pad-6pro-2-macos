@@ -251,7 +251,7 @@ def mark_successful(path, name):
 
 
 def nodes(sysfs='/sys/class/block'):
-    """{partition name: (its node, its disk's node)} for every partition the kernel has."""
+    """Keep every candidate, including duplicate labels on removable storage."""
     found = {}
     for entry in sorted(Path(sysfs).iterdir()):
         try:
@@ -259,5 +259,32 @@ def nodes(sysfs='/sys/class/block'):
         except OSError:
             continue
         if 'PARTNAME' in facts:
-            found[facts['PARTNAME']] = ('/dev/' + facts['DEVNAME'], '/dev/' + entry.resolve().parent.name)
+            target = entry.resolve()
+            need(target.name == facts.get('DEVNAME'), f'inconsistent device name for {entry}')
+            found.setdefault(facts['PARTNAME'], []).append(target)
     return found
+
+
+def parents(found, name):
+    return {'/dev/' + entry.parent.name for entry in found.get(name, ())}
+
+
+def storage_disk(found):
+    disks = parents(found, 'metadata') & (parents(found, 'userdata') | parents(found, 'macos'))
+    need(len(disks) == 1, 'missing or ambiguous storage disk')
+    return disks.pop()
+
+
+def checked_node(found, table, name):
+    """Linux reports start and size in 512-byte sectors, even on 4K UFS."""
+    matches = [entry for entry in found.get(name, ()) if '/dev/' + entry.parent.name == table.path]
+    part = table.part(name)
+    need(part is not None and len(matches) == 1, f'missing or ambiguous {name} on {table.path}')
+    entry = matches[0]
+    try:
+        number, start, size = (int((entry / key).read_text()) for key in ('partition', 'start', 'size'))
+    except (ValueError, OSError) as error:
+        raise Refused(f'cannot verify {entry}') from error
+    need(number == part.number and start * 512 == part.first * SECTOR and size * 512 == part.bytes,
+         f'{entry} does not match the GPT entry for {name}')
+    return '/dev/' + entry.name

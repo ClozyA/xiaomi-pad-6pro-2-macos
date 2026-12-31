@@ -645,7 +645,7 @@ def pages():
         one, ui, _ = home(*tablet, 'back')
         ui.show = lambda *_, **__: None
         one.network, one.image = lambda: None, lambda *_: (_ for _ in ()).throw(AssertionError('downloaded'))
-        one.web = lambda *_, models=models: json.dumps(dict(version='1.3.0', size=5, sha256='', **(dict(models=models) if models else {}))).encode()
+        one.check_release = lambda *_, models=models: dict(version='1.3.0', size=5, sha256='0' * 64, **(dict(models=models) if models else {}))
         refused(one.newer, f'{tablet} went on', setup.Back)
         expect([seen[0] for seen in ui.seen] == [title], f'{tablet}, {models}: {ui.seen}')
     print('PASS: a tablet without a build is told so and nothing goes on; one that contributors adapted is called that first')
@@ -681,7 +681,7 @@ def given_back(folder):
                 (folder / name).write_bytes(b'Z' * 5000)
             present = type('', (), dict(macos=None, about={}, android=b'x' if there else None, parts=parts))
             tablet = type('', (), dict(storage=storage, disk=path, present=present, changed=set(), open_storage=lambda self: None, battery=lambda self: None,
-                                       nodes={name: (folder / name, path) for name in ('userdata', 'metadata')}))()
+                                       storage_nodes=lambda self: {name: folder / name for name in ('userdata', 'metadata')}))()
             one, written = setup.Installer(Ui(), tablet, None), []
             one.ready, one.present_image, one.write_boot = lambda **_: None, lambda image=image: image, lambda image, work, written=written: (work.next(), written.append(image))
             try:
@@ -883,11 +883,11 @@ def releases(folder):
         broken, pieces = set(), 0
 
         def do_GET(self):
-            name = self.path.strip('/')
+            name = self.path.strip('/').replace('site-download/0.2.0/', 'site-')
             asked.append(name)
             place = f'http://127.0.0.1:{self.server.server_port}/'
-            files = {'api': json.dumps(dict(assets=[dict(name=n, url=place + 'asset-' + n) for n in ('installer.img', 'installer.json')])).encode(),
-                     'files-installer.json': b'{"version": "0.2.0"}', 'files-installer.img': image}
+            files = {'api': json.dumps(dict(tag_name='0.2.0', assets=[dict(name=n, url=place + 'asset-' + n) for n in ('installer.img', 'installer.json')])).encode(),
+                     'files-installer.json': json.dumps(dict(version='0.2.0', size=len(image), sha256=hashlib.sha256(image).hexdigest())).encode(), 'files-installer.img': image}
             if name.partition('-')[0] in self.broken:
                 self.send_response(403)
                 self.end_headers()
@@ -900,6 +900,8 @@ def releases(folder):
             else:
                 data, first = files[name], int((self.headers['Range'] or 'bytes=0-')[6:-1])
                 self.send_response(206 if first else 200)
+                if first:
+                    self.send_header('Content-Range', f'bytes {first}-{len(data)-1}/{len(data)}')
                 self.send_header('Content-Length', str(len(data) - first))
                 self.end_headers()
                 self.wfile.write(data[first:first + (1 << 20)])      # and the connection ends
@@ -909,7 +911,7 @@ def releases(folder):
     server = http.server.ThreadingHTTPServer(('127.0.0.1', 0), GitHub)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     place = f'http://127.0.0.1:{server.server_port}/'
-    setup.RELEASE, setup.LATEST = place + 'api', place + 'site-'
+    setup.MIRROR_LATEST, setup.RELEASE, setup.LATEST = '', place + 'api', place + 'site-'
 
     class Work:
         def report(self, *_, **__):
@@ -917,7 +919,7 @@ def releases(folder):
 
     def fetched(path):
         one = setup.Installer(None, None, None)
-        expect(one.web('installer.json', 99) == b'{"version": "0.2.0"}', 'the newest version was not found')
+        expect(one.check_release('0')['version'] == '0.2.0', 'the newest version was not found')
         waited, apple.time.sleep = apple.time.sleep, lambda seconds: None
         try:
             apple.persistent(lambda: one.download('installer.img', path, len(image), Work()))
@@ -938,16 +940,19 @@ def releases(folder):
     expect(got == first + ' files-installer.img asset-installer.img files-installer.img files-installer.img files-installer.img', f'asked for {got}')
     left, digest = folder / 'left', hashlib.sha256(image).hexdigest()
     left.write_bytes(bytes(len(image)))      # an earlier download, whole but damaged
-    setup.Installer(None, None, None).image(left, len(image), digest, Work())
+    one = setup.Installer(None, None, None)
+    one.check_release('0')
+    one.image(left, len(image), digest, Work())
     expect(left.read_bytes() == image, 'the download before this one was kept')
-    refused(lambda: setup.Installer(None, None, None).image(left, len(image), '0' * 64, Work()), 'a damaged download was accepted', (apple.Invalid,))
+    one.check_release('0')
+    refused(lambda: one.image(left, len(image), '0' * 64, Work()), 'a damaged download was accepted', (apple.Invalid,))
     asked.clear()
     for broken in ('api', 'asset'):
         GitHub.broken = {broken}
         got = fetched(folder / broken)[0]
         expect(got.count('site-') == 2 and got.count('files-installer.img') == 3, f'asked for {got}')
     GitHub.broken = {'api', 'site'}
-    refused(lambda: setup.Installer(None, None, None).web('installer.json', 99), 'nothing answered, and nobody noticed')
+    refused(lambda: setup.Installer(None, None, None).check_release('0'), 'nothing answered, and nobody noticed')
     server.shutdown()
     server.server_close()
     print("PASS: the newest release is found by GitHub's interface or its website and fetched in pieces")

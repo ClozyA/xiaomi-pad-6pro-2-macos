@@ -45,6 +45,7 @@ from disk import GIB, Refused, need  # noqa: E402
 MIRROR_LATEST = 'https://cnb.cool/ClozyAA/xiaomi-pad-6pro-2-macos/-/releases/latest/download/'
 RELEASE = 'https://api.github.com/repos/ClozyA/xiaomi-pad-6pro-2-macos/releases/latest'
 LATEST = 'https://github.com/ClozyA/xiaomi-pad-6pro-2-macos/releases/latest/download/'
+UPDATE_ERRORS = (OSError, http.client.HTTPException, ValueError, KeyError, TypeError)
 LOCAL_UPDATE_ONLY = '未配置在线更新地址，请用本仓库的 installer.img 在本地更新。'
 LEAST_MACOS = 24          # GiB for the user's data
 WIPE = 16 << 20
@@ -158,25 +159,34 @@ def number_of(version):
 class Tablet:
     def __init__(self):
         said = model.said()
-        self.words, self.nodes = words(said), {}
+        self.words = words(said)
         self.changed = set()      # what was written since the start: 'storage', 'boot'
         for _ in range(60):
-            self.nodes = disk.nodes()
-            if {'metadata', 'boot_a', 'boot_b'} <= self.nodes.keys() and ('userdata' in self.nodes or 'macos' in self.nodes):
+            found = disk.nodes()
+            if {'metadata', 'boot_a', 'boot_b'} <= found.keys() and ('userdata' in found or 'macos' in found):
                 break
             time.sleep(0.5)
-        need({'metadata', 'boot_a', 'boot_b'} <= self.nodes.keys() and ('userdata' in self.nodes or 'macos' in self.nodes),
+        need({'metadata', 'boot_a', 'boot_b'} <= found.keys() and ('userdata' in found or 'macos' in found),
              'the storage was not found')
-        self.disk = (self.nodes.get('userdata') or self.nodes.get('macos'))[1]
+        self.disk = disk.storage_disk(found)
         self.storage = disk.Storage(self.disk)
+        self.storage_nodes()
+        self.boot_disks = {}
+        active = []
+        for slot in ('boot_a', 'boot_b'):
+            disks = disk.parents(found, slot)
+            need(len(disks) == 1, f'ambiguous {slot} disk')
+            self.boot_disks[slot] = whole = disks.pop()
+            table = disk.Table(whole)
+            disk.checked_node(found, table, slot)
+            if table.part(slot).flags & disk.ACTIVE:
+                active.append(slot[4:])
         suffix = self.words.get('androidboot.slot_suffix', '')
-        if suffix not in ('_a', '_b'):    # the bootloader's own mark in the partition table
-            table = disk.Table(self.nodes['boot_a'][1])
-            active = [s for s in ('_a', '_b') if table.part('boot' + s).flags & disk.ACTIVE]
+        if suffix not in ('_a', '_b'):
             need(len(active) == 1, 'it is not known which of the two boot partitions is used')
             suffix = active[0]
         self.slot = 'boot' + suffix
-        with open(self.nodes[self.slot][0], 'rb') as boot:
+        with open(self.boot_node()[0], 'rb') as boot:
             self.present = bootimage.Present(boot.read())
         memory = int(re.search(r'MemTotal:\s+(\d+)', Path('/proc/meminfo').read_text())[1]) << 10
         self.model = model.Model(memory, self.storage.table.last_usable * disk.SECTOR, said)
@@ -191,16 +201,25 @@ class Tablet:
 
     def open_storage(self):
         """Read the table again; the nodes follow it."""
-        self.nodes, self.storage = disk.nodes(), disk.Storage(self.disk)
+        self.storage = disk.Storage(self.disk)
+
+    def boot_node(self):
+        whole = self.boot_disks[self.slot]
+        return disk.checked_node(disk.nodes(), disk.Table(whole), self.slot), whole
+
+    def storage_nodes(self):
+        table = self.storage.table
+        names = ['metadata', *self.storage.tail]
+        for _ in range(40):
+            found = disk.nodes()
+            if all(table.path in disk.parents(found, name) for name in names):
+                return {name: disk.checked_node(found, table, name) for name in names}
+            time.sleep(0.25)
+        raise Refused('the storage partitions did not appear')
 
     @property
     def macos_device(self):
-        for _ in range(40):
-            self.nodes = disk.nodes()
-            if 'macos' in self.nodes:
-                return self.nodes['macos'][0]
-            time.sleep(0.25)
-        raise Refused('the partition for macOS did not appear')
+        return self.storage_nodes()['macos']
 
     def battery(self):
         """(percent, charging), or None where nothing tells."""
@@ -229,9 +248,9 @@ class Tablet:
 
     def macos_in_userdata(self):
         """macOS as it was installed from a Mac, in the place of Android's data."""
-        if 'userdata' not in self.nodes:
+        if not self.storage.userdata:
             return False
-        with open(self.nodes['userdata'][0], 'rb') as part:
+        with open(self.storage_nodes()['userdata'], 'rb') as part:
             return part.read(8) == b'SHNGROOT'
 
 
@@ -284,7 +303,8 @@ class Installer:
         self.ui, self.tablet, self.pack, self.wifi = ui, tablet, pack, None
         self.online = False
         self.told = False      # that this tablet's build is the work of contributors
-        self.files, self.places = {}, {}      # of the newest release: name -> address, and where that led
+        self.files, self.places = {}, {}      # pinned release assets and their temporary redirects
+        self.sources = []
 
     # ---- pages
 
@@ -655,12 +675,12 @@ class Installer:
             tablet.changed.add('storage')
             tablet.storage.apply(tablet.storage.shared(android))
             tablet.open_storage()
-        device = tablet.macos_device  # wait until the kernel sees the new layout
-        if android is not None:
+            nodes = tablet.storage_nodes()
             if tablet.storage.userdata:
-                wipe(tablet.nodes['userdata'][0])
-            wipe(tablet.nodes['metadata'][0])
+                wipe(nodes['userdata'])
+            wipe(nodes['metadata'])
         work.next()
+        device = tablet.macos_device
         writable(device, True)
         with checking_data() if android is None else nullcontext():
             target = system.System(device, pack.system, lambda name, done, total: work.report(done, total, unit='bytes'))
@@ -703,7 +723,7 @@ class Installer:
     def write_boot(self, image, work):
         tablet = self.tablet
         work.next()
-        node, whole = tablet.nodes[tablet.slot]
+        node, whole = tablet.boot_node()
         writable(whole, True)
         writable(node, True)
         tablet.changed.add('boot')
@@ -760,8 +780,9 @@ class Installer:
         if tablet.storage.macos:
             tablet.storage.apply(tablet.storage.whole())
             tablet.open_storage()
-        wipe(tablet.nodes['userdata'][0])
-        wipe(tablet.nodes['metadata'][0])
+        nodes = tablet.storage_nodes()
+        wipe(nodes['userdata'])
+        wipe(nodes['metadata'])
         work.report(1, 1, force=True)
         if not whole:
             self.message('空间还给安卓了', '点下面的按钮进入 Fastboot，再用电脑刷小米的官方线刷包。', '进入 Fastboot')
@@ -770,7 +791,7 @@ class Installer:
         restart()
 
     def present_image(self):
-        with open(self.tablet.nodes[self.tablet.slot][0], 'rb') as boot:
+        with open(self.tablet.boot_node()[0], 'rb') as boot:
             return boot.read()
 
     # ---- a newer installer from the internet
@@ -783,11 +804,11 @@ class Installer:
         while True:
             self.ui.show('list', title='正在检查更新…', text='', items=[])
             try:
-                info = json.loads(self.web('installer.json', 1 << 16))
+                info = self.check_release(have)
                 version, size, digest = info['version'], int(info['size']), info['sha256']
                 newer = number_of(version) > number_of(have)
                 break
-            except (OSError, http.client.HTTPException, ValueError, KeyError) as error:
+            except UPDATE_ERRORS as error:
                 print('update:', type(error).__name__, error, flush=True)
                 if isinstance(error, urllib.error.HTTPError) and error.code == 404:
                     self.message('没有找到新版本', '项目的发布页现在打不开，或者还没有发布过。', back=True)
@@ -816,57 +837,130 @@ class Installer:
         self.image(path, size, digest, work)
         self.run(path)
 
-    def open(self, name, **headers):
-        """A file of the newest release: try CNB mirror first, then GitHub's API and website."""
-        if not MIRROR_LATEST and not (RELEASE and LATEST):
-            raise Refused(LOCAL_UPDATE_ONLY)
-        if MIRROR_LATEST:
+    def manifest(self, source, version=None):
+        """Resolve latest once. A fallback after confirmation must use the same tag."""
+        base = MIRROR_LATEST if source == 'cnb' else LATEST
+        tagged = base.removesuffix('latest/download/') + 'download/'
+        files = {}
+        if source == 'api':
+            url = RELEASE if not version else RELEASE.removesuffix('latest') + 'tags/' + version
+            with net.fetch(url) as reply:
+                release = json.load(reply)
+            files = {asset['name']: asset['url'] for asset in release['assets']}
+            url = files['installer.json']
+        else:
+            url = (tagged + version + '/' if version else base) + 'installer.json'
+        with net.fetch(url, Accept='application/octet-stream') as reply:
+            data = reply.read(65537)
+            if reply.status != 200 or len(data) > 65536:
+                raise apple.Invalid('invalid installer manifest response')
             try:
-                return net.fetch(MIRROR_LATEST + name, **headers)
-            except (OSError, http.client.HTTPException, ValueError) as error:
-                print('CNB mirror:', type(error).__name__, error, flush=True)
-                if not (RELEASE and LATEST):
-                    raise
-        for _ in range(2):      # now and then a connection does not come about
-            try:
-                if not self.files:
-                    with net.fetch(RELEASE) as reply:
-                        self.files = {one['name']: one['url'] for one in json.load(reply)['assets']}
-                return net.fetch(self.files[name], Accept='application/octet-stream', **headers)
-            except (OSError, http.client.HTTPException, ValueError, KeyError) as error:
-                print("GitHub's interface:", type(error).__name__, error, flush=True)
-                if isinstance(error, (urllib.error.HTTPError, ValueError, KeyError)):
-                    break
-        return net.fetch(LATEST + name, **headers)
+                info = json.loads(data)
+            except RecursionError as error:
+                raise apple.Invalid('invalid installer manifest') from error
+        tag, size, digest = info['version'], info['size'], info['sha256']
+        models = info.get('models', model.BEFORE)
+        if (not re.fullmatch(r'[0-9]+\.[0-9]+\.[0-9]+(?:-[A-Za-z0-9.-]+)?', tag)
+                or type(size) is not int or size <= 0 or not re.fullmatch('[0-9a-fA-F]{64}', digest)
+                or not isinstance(info.get('changes', ''), str)
+                or not isinstance(models, dict) or any(not isinstance(models.get(k), list) or not models[k]
+                    or any(type(n) is not int for n in models[k]) for k in ('memory', 'touch'))
+                or (version and tag != version)):
+            raise apple.Invalid('invalid installer metadata')
+        info['sha256'] = digest.lower()
+        if source == 'api':
+            if release['tag_name'] != tag or not isinstance(files['installer.img'], str) or not files['installer.img']:
+                raise apple.Invalid('inconsistent GitHub release')
+        else:
+            files['installer.img'] = tagged + tag + '/installer.img'
+        return info, files
 
-    def web(self, name, most):
-        self.files = {}      # a release that came out since is seen
-        with self.open(name) as reply:
-            return reply.read(most)
+    def check_release(self, have):
+        self.files.clear()
+        self.places.clear()
+        self.version = None
+        self.sources = (['cnb'] if MIRROR_LATEST else []) + (['api', 'site'] if RELEASE and LATEST else [])
+        need(self.sources, LOCAL_UPDATE_ONLY)
+        mirror = None
+        while self.sources:
+            source = self.sources.pop(0)
+            try:
+                info, files = self.manifest(source)
+                newer = number_of(info['version']) > number_of(have)
+            except UPDATE_ERRORS as error:
+                print(source, error, flush=True)
+                if not self.sources and mirror is None:
+                    raise
+                continue
+            if source == 'cnb' and not newer:
+                mirror = info
+                continue
+            if not newer and mirror:
+                return mirror
+            self.files, self.version = files, info['version']
+            return info
+        return mirror
 
     def image(self, path, size, digest, work):
-        """The new installer, whole. What an attempt before this one left is not gone on with: it may be damaged, or of another release."""
-        path.unlink(missing_ok=True)
-        apple.persistent(lambda: self.download('installer.img', path, size, work))
-        with open(path, 'rb') as file:
-            if hashlib.file_digest(file, 'sha256').hexdigest() != digest:
-                raise apple.Invalid('the download is damaged')
+        """Only resume within this release. Never carry a failed source's bytes to another."""
+        while True:
+            try:
+                # Try another source before spending the full offline retry budget.
+                apple.persistent(lambda: self.download('installer.img', path, size, work),
+                                 attempts=3 if self.sources else None)
+                with open(path, 'rb') as file:
+                    if path.stat().st_size != size or hashlib.file_digest(file, 'sha256').hexdigest() != digest:
+                        raise apple.Invalid('the download is damaged')
+                return
+            except (OSError, http.client.HTTPException, ValueError):
+                self.files.clear()
+                self.places.clear()
+                path.unlink(missing_ok=True)
+                while self.sources:
+                    try:
+                        info, files = self.manifest(self.sources.pop(0), self.version)
+                        if (info['size'], info['sha256']) == (size, digest):
+                            self.files = files
+                            break
+                    except UPDATE_ERRORS as error:
+                        print('fallback:', error, flush=True)
+                else:
+                    raise
 
     def download(self, name, path, size, work):
         have = path.stat().st_size if path.exists() else 0
-        part, place = {'Range': f'bytes={have}-'} if have else {}, self.places.get(name)
+        if have == size:
+            return      # image() verifies the complete file before any further request
+        if have > size:
+            raise apple.Invalid('oversized installer')
+        headers = {'Accept-Encoding': 'identity'}
+        if have:
+            headers['Range'] = f'bytes={have}-'
+        place = self.places.get(name)
         try:
-            reply = net.fetch(place, Accept='application/octet-stream', **part) if place else self.open(name, **part)
+            reply = net.fetch(place or self.files[name], Accept='application/octet-stream', **headers)
         except urllib.error.HTTPError as error:
-            if place:      # where the file's address led holds for less than an hour
+            if place:
                 del self.places[name]
-                raise OSError('that address of the file does not hold any more') from error
+                raise OSError('the temporary download address expired') from error
             raise
-        self.places[name] = reply.geturl()
-        with reply, open(path, 'ab' if reply.status == 206 else 'wb') as out:
-            while data := reply.read(1 << 18):
-                out.write(data)
-                work.report(out.tell(), size, unit='bytes')
+        with reply:
+            if reply.status == 206:
+                apple.check_range(reply, have, size - 1, size)
+            elif reply.status == 200:
+                have = 0
+            else:
+                raise apple.Invalid('unexpected installer response')
+            length = reply.headers.get('Content-Length')
+            if length is not None and int(length) != size - have:
+                raise apple.Invalid('wrong installer response length')
+            self.places[name] = reply.geturl()
+            with open(path, 'ab' if have else 'wb') as out:
+                while data := reply.read(1 << 18):
+                    if len(data) > size - out.tell():
+                        raise apple.Invalid('oversized installer response')
+                    out.write(data)
+                    work.report(out.tell(), size, unit='bytes')
         if path.stat().st_size < size:
             raise OSError('the connection ended early')
 

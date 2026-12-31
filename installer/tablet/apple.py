@@ -9,6 +9,7 @@ import hashlib
 import hmac
 import http.client
 import json
+import re
 import struct
 import threading
 import time
@@ -40,16 +41,27 @@ class Redirect(urllib.request.HTTPRedirectHandler):
         return super().redirect_request(req, fp, code, msg, headers, newurl)
 
 
-def persistent(get, stop=None):
+def persistent(get, stop=None, attempts=None):
     """get() again while the network fails; a refusal by the server counts at once."""
-    for attempt in range(1, RETRIES + 1):
+    attempts = attempts or RETRIES
+    for attempt in range(1, attempts + 1):
         try:
             return get()
         except (OSError, http.client.HTTPException) as error:
             refused = isinstance(error, urllib.error.HTTPError) and error.code < 500
-            if attempt == RETRIES or refused or (stop and stop.is_set()):
+            if attempt == attempts or refused or (stop and stop.is_set()):
                 raise OSError(f'{type(error).__name__}: {error}') from error
             time.sleep(min(15, 1 + attempt))
+
+
+def check_range(reply, first, last, total=None):
+    """An Apple slice may be inside a larger file whose length is unknown."""
+    if hasattr(reply.headers, 'get_all') and len(reply.headers.get_all('Content-Range', [])) != 1:
+        raise Invalid('expected exactly one Content-Range')
+    span = re.fullmatch(r'bytes ([0-9]+)-([0-9]+)/([0-9]+)', reply.headers.get('Content-Range', ''))
+    if (reply.status != 206 or not span or int(span[1]) != first or int(span[2]) != last
+            or int(span[3]) <= last or (total is not None and int(span[3]) != total)):
+        raise Invalid('the server did not send the part that was asked for')
 
 
 class Remote:
@@ -72,8 +84,7 @@ class Remote:
             first = self.start + at + len(got)
             request = urllib.request.Request(self.url, headers={'Range': f'bytes={first}-{self.start + at + count - 1}', 'Accept-Encoding': 'identity'})
             with self.open(request, timeout=30) as reply:
-                if reply.status != 206 or not reply.headers.get('Content-Range', '').startswith(f'bytes {first}-'):
-                    raise Invalid('the server did not send the part that was asked for')
+                check_range(reply, first, self.start + at + count - 1)
                 while len(got) < count:
                     if self.stop.is_set():
                         raise OSError('stopped')

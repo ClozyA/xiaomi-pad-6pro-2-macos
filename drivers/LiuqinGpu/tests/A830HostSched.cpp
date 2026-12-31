@@ -71,8 +71,14 @@ int a830AssertWait(void *event,uint64_t deadline,bool)
     return A830WaitWaiting;
 }
 
+thread_local std::function<void()> a830HostBeforeBlock;
 int a830Block(void)
 {
+    if(a830HostBeforeBlock) {
+        auto hook=std::move(a830HostBeforeBlock);
+        a830HostBeforeBlock=nullptr;
+        hook();
+    }
     Waiter &w=self();
     std::unique_lock<std::mutex> g(lock());
     while(w.waiting) {

@@ -2,6 +2,7 @@
 /* What a program may rely on (Sm8750Gpu/gpu_abi.h), against a modelled SMMU and CP. */
 #include "GpuRig.h"
 #include <atomic>
+#include <future>
 #include <thread>
 
 using Tags=std::vector<uint32_t>;
@@ -616,6 +617,34 @@ static void limits()
     CHECK(rig.ran.back()==4);
 }
 
+static void closedWhileWaiting()
+{
+    Rig rig;
+    Client a(rig);
+    const auto e=a.event(0);
+    CHECK(a.wait({{e.handle,1},{0,1}},now())==kIOReturnBadArgument);
+    std::promise<void> registered[2],resume[2];
+    IOReturn status[2]={kIOReturnBusy,kIOReturnBusy};
+    std::thread waiters[2];
+    for(unsigned i=0;i<2;++i) {
+        waiters[i]=std::thread([&,i] {
+            a830HostBeforeBlock=[&,i] {registered[i].set_value();resume[i].get_future().wait();};
+            // One inline point and a heap array of duplicate points on the same view.
+            status[i]=a.wait(std::vector<GpuPoint>(i?9:1,{e.handle,1}),now()+UINT64_C(5000000000));
+        });
+        registered[i].get_future().wait();
+    }
+    CHECK(!rig.device.closeHandle(a.c,e.handle));
+    const auto replacement=a.event(0);
+    CHECK(replacement.value_slot!=e.value_slot && a.slot(e.value_slot)==UINT64_MAX);
+    for(unsigned i=0;i<2;++i) {
+        resume[i].set_value();
+        waiters[i].join();
+        CHECK(!status[i]);
+        CHECK((a.event(0).value_slot==e.value_slot)==(i==1));
+    }
+}
+
 static void waiting()
 {
     Rig rig;
@@ -1012,7 +1041,7 @@ int main()
 {
     std::setvbuf(stdout,nullptr,_IONBF,0);
     memory();closing();imports();budget();purgeable();purgeRace();surfaces();presenting();notes();surfacePages();
-    order();surfaceOrder();promises();governor();limits();fairness();fullRing();zeros();cpuLocks();surfacePurge();waiting();sharedEvents();dying();
+    order();surfaceOrder();promises();governor();limits();fairness();fullRing();zeros();cpuLocks();surfacePurge();closedWhileWaiting();waiting();sharedEvents();dying();
     skippedWriter();recoveryLimits();recovery();lostWriters();asleep();recovering();refusals();clocks();shares();
     a830HostShutdown();
     if(!failures)std::puts("gpu device: ok");

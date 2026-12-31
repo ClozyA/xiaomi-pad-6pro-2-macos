@@ -3,6 +3,7 @@
  * Linux ath11k owns MHI/QMI/radio state. Optional failure leaves boot running;
  * endpoint DMA storage and translation tables stay retained until reset. */
 #include <IOKit/IOLib.h>
+#include <IOKit/IOLocks.h>
 #include <IOKit/IOBufferMemoryDescriptor.h>
 #include <IOKit/IOMapper.h>
 #include <IOKit/IODeviceMemory.h>
@@ -48,12 +49,17 @@ namespace {
 IOLock *gRpmhLock;
 IOMemoryMap *gRscMap;
 volatile uint8_t *gRsc;
+// Published once before the worker starts. Only buffer access runs with interrupts disabled.
+static IOSimpleLock *gWifiLogLock;
 static size_t gWifiLogLen;
 void wifiLogAppend(const char *s) {
     if (!s || !*s) return;
     size_t len = strlen(s);
-    if (len + 2 >= sizeof(native_liuqin_wifi_log)) return;
-    if (gWifiLogLen + len + 2 >= sizeof(native_liuqin_wifi_log)) {
+    if (len >= sizeof(native_liuqin_wifi_log) - 2) return;
+    IOSimpleLock *lock = __atomic_load_n(&gWifiLogLock, __ATOMIC_ACQUIRE);
+    if (!lock) return;
+    const IOInterruptState state = IOSimpleLockLockDisableInterrupt(lock);
+    while (gWifiLogLen + len + 2 >= sizeof(native_liuqin_wifi_log)) {
         // Keep the newest lines so wifid/Settings wifi-net ioctls are never dropped.
         size_t drop = gWifiLogLen / 2;
         while (drop < gWifiLogLen && native_liuqin_wifi_log[drop] != '\n') ++drop;
@@ -70,6 +76,7 @@ void wifiLogAppend(const char *s) {
     gWifiLogLen += len;
     native_liuqin_wifi_log[gWifiLogLen++] = '\n';
     native_liuqin_wifi_log[gWifiLogLen] = '\0';
+    IOSimpleLockUnlockEnableInterrupt(lock, state);
 }
 uint32_t rscRd(unsigned off) { uint32_t v = *reinterpret_cast<volatile uint32_t *>(gRsc + off); __asm__ volatile("dmb oshld":::"memory"); return v; }
 void rscWr(unsigned off, uint32_t v) { *reinterpret_cast<volatile uint32_t *>(gRsc + off) = v; __asm__ volatile("dsb oshst":::"memory"); }
@@ -828,5 +835,6 @@ extern "C" __attribute__((weak)) unsigned boot_cpu_kick(char *out,unsigned size)
 extern "C" void liuqin_wifi_start_optional(void) {
  uint32_t enabled=0;if(!PE_parse_boot_argn("wifi",&enabled,sizeof enabled)||!enabled)return;
  static uint32_t started;if(__atomic_exchange_n(&started,1,__ATOMIC_ACQ_REL))return;
+ __atomic_store_n(&gWifiLogLock, IOSimpleLockAlloc(), __ATOMIC_RELEASE);
  thread_t t=nullptr;if(kernel_thread_start(worker,nullptr,&t)==KERN_SUCCESS)thread_deallocate(t);else log(3,"WiFi worker allocation failed");
 }

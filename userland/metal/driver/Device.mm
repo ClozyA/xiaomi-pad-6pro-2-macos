@@ -23,6 +23,7 @@
 #include <algorithm>
 #include <chrono>
 #include <mach/mach_time.h>
+#include <memory>
 #include <mutex>
 #include <os/log.h>
 #include <pthread.h>
@@ -54,23 +55,30 @@ NSError *driverError(NSString *text) {
     return [NSError errorWithDomain:@"AdrenoMetal" code:1 userInfo:@{NSLocalizedDescriptionKey: text}];
 }
 
-void startThread(const char *name, std::function<void()> run) {
+bool startThread(const char *name, std::function<void()> run) {
     struct Start {
         const char *name;
         std::function<void()> run;
     };
     pthread_attr_t attributes;
-    pthread_attr_init(&attributes);
-    pthread_attr_setdetachstate(&attributes, PTHREAD_CREATE_DETACHED);
+    if (pthread_attr_init(&attributes)) return false;
+    if (pthread_attr_setdetachstate(&attributes, PTHREAD_CREATE_DETACHED)) {
+        pthread_attr_destroy(&attributes);
+        return false;
+    }
     pthread_attr_set_qos_class_np(&attributes, QOS_CLASS_USER_INTERACTIVE, 0);
     pthread_t thread;
-    pthread_create(&thread, &attributes, [](void *argument) -> void * {
+    auto pending = std::make_unique<Start>(Start{name, std::move(run)});
+    const int error = pthread_create(&thread, &attributes, [](void *argument) -> void * {
         const std::unique_ptr<Start> start(static_cast<Start *>(argument));
         pthread_setname_np(start->name);
         start->run();
         return nullptr;
-    }, new Start{name, std::move(run)});
+    }, pending.get());
     pthread_attr_destroy(&attributes);
+    if (error) return false;
+    pending.release();
+    return true;
 }
 
 @implementation AdrenoDevice {

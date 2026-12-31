@@ -17,6 +17,12 @@ def fragment(name, start, end):
     return text[pos:text.index(end, pos)]
 
 
+platform = "../drivers/LiuqinWifi/LiuqinWifiPlatform.cpp"
+append = fragment(platform, "static IOSimpleLock *gWifiLogLock", "uint32_t rscRd")
+assert "IOLog(" not in append and "snprintf(" not in append
+assert "log(" not in fragment(platform, "void irq(void *)", "\n}")
+start = fragment(platform, "void liuqin_wifi_start_optional(void)", "\n}")
+assert start.index("IOSimpleLockAlloc()") < start.index("kernel_thread_start(")
 bt = "BluetoothProbe.cpp"
 wifi = fragment("WifiNet.cpp", "void trafficLog(", "\n}")
 assert 'PE_parse_boot_argn("log-wifi", &diagnostics' in wifi
@@ -30,6 +36,40 @@ model = r"""
 #include <cstdint>
 #include <cstring>
 #include <cerrno>
+#include <mutex>
+#include <thread>
+#include <string>
+using IOSimpleLock = std::mutex;
+using IOInterruptState = int;
+int IOSimpleLockLockDisableInterrupt(IOSimpleLock *lock) { lock->lock(); return 1; }
+void IOSimpleLockUnlockEnableInterrupt(IOSimpleLock *lock, int state) { assert(state == 1); lock->unlock(); }
+""" + fragment(platform, "char native_liuqin_wifi_log[", "\n") + append + r"""
+void checkWifiLog() {
+    static IOSimpleLock lock;
+    wifiLogAppend("before startup");
+    assert(!gWifiLogLen);
+    gWifiLogLock = &lock;
+    for (int i=0; i<20; ++i) wifiLogAppend(std::string(99, 'a').c_str());
+    assert(gWifiLogLen == 2000);
+    // Dropping half once leaves 900 bytes, still too many for this line.
+    std::string longest(sizeof(native_liuqin_wifi_log)-3, 'b');
+    wifiLogAppend(longest.c_str());
+    wifiLogAppend((longest + "x").c_str());
+    assert(gWifiLogLen == longest.size()+1 && native_liuqin_wifi_log == longest+"\n");
+    std::thread writers[4];
+    for (int i=0; i<4; ++i) writers[i] = std::thread([i] {
+        const std::string line(31, char('A'+i));
+        for (int n=0; n<2000; ++n) wifiLogAppend(line.c_str());
+    });
+    for (auto &writer : writers) writer.join();
+    assert(gWifiLogLen && gWifiLogLen%32 == 0 && gWifiLogLen < sizeof(native_liuqin_wifi_log));
+    assert(strlen(native_liuqin_wifi_log) == gWifiLogLen);
+    for (size_t i=0; i<gWifiLogLen; i+=32) {
+        const char *line = native_liuqin_wifi_log+i;
+        assert(*line >= 'A' && *line <= 'D' && line[31] == '\n');
+        for (int j=1; j<31; ++j) assert(line[j] == *line);
+    }
+}
 unsigned period(unsigned diagnostic, int interval) {
     unsigned periodMs = 0;
     auto PE_parse_boot_argn = [&](const char *key, unsigned *out, unsigned) {
@@ -55,6 +95,7 @@ void publishHealth() { ++snapshots; }
 uint64_t qbt_deadline(int) { assert(bt.powered); return UINT64_MAX; }
 uint64_t qbt_geni_deadline(int *) { assert(bt.powered); return UINT64_MAX; }
 int main() {
+    checkWifiLog();
     assert(!period(0,-1) && period(1,-1)==100 && period(0,25)==25);
     assert(period(1,75)==75 && period(1,0)==0);
     native_gpu_addon_stage = -1;
@@ -89,6 +130,6 @@ with tempfile.TemporaryDirectory() as folder:
     binary = Path(folder) / ("diag.exe" if os.name == "nt" else "diag")
     src = Path(folder) / "model.cpp"
     src.write_text(model, encoding="utf-8")
-    subprocess.run([os.environ.get("CXX", "g++"), "-std=c++17", "-Wall", "-Wextra", "-Werror",
+    subprocess.run([os.environ.get("CXX", "g++"), "-std=c++17", "-pthread", "-Wall", "-Wextra", "-Werror",
                     src, "-o", binary], check=True)
     subprocess.run([binary], check=True, timeout=10)

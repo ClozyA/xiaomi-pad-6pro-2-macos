@@ -25,7 +25,7 @@ public:
 
     explicit Notifications(Kernel kernel = {}) : _kernel(kernel) {}
 
-    // False when there is no memory for another thread's alarm.
+    // False if the alarm or its worker could not be created.
     bool add(Event event, uint64_t value, Notice notice) {
         if (_kernel.value(event) >= value) {
             notice();
@@ -69,7 +69,11 @@ private:
             auto slot = _sleepers.emplace(_sleepers.end());
             room = &*slot;
             room->alarm = alarm;
-            _kernel.start([this, slot] { run(slot); });
+            if (!_kernel.start([this, slot] { run(slot); })) {
+                _sleepers.erase(slot);
+                _kernel.freeAlarm(alarm);
+                return {};
+            }
         }
         room->wanted.push_back({event, {}});
         return {room, &room->wanted.back()};

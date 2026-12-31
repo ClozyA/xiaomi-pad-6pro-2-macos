@@ -252,7 +252,12 @@ TextureShape shapeOf(MTLTextureDescriptor *descriptor) {
 - (bool)findMemory {
     if (_parent) {
         if (![_parent findMemory]) return false;
-        _memory = _parent->_memory;
+        os_unfair_lock_lock(&_parent->_lock);
+        AdrenoMemory *memory = _parent->_memory;
+        os_unfair_lock_unlock(&_parent->_lock);
+        os_unfair_lock_lock(&_lock);
+        if (_memory != memory) _memory = memory;
+        os_unfair_lock_unlock(&_lock);
         return true;
     }
     os_unfair_lock_lock(&_lock);
@@ -261,6 +266,10 @@ TextureShape shapeOf(MTLTextureDescriptor *descriptor) {
         if (AdrenoMemory *memory = [_device takeMemoryless:_imageSize]) {
             _memory = memory;
             found = [self bindAtOffset:0];
+            if (!found) {
+                _memory = _device.noMemory;
+                [_device giveMemoryless:memory];
+            }
         }
     os_unfair_lock_unlock(&_lock);
     return found;
@@ -575,7 +584,10 @@ TextureShape shapeOf(MTLTextureDescriptor *descriptor) {
 // ---- views
 
 - (instancetype)initAsViewOf:(AdrenoTexture *)parent shape:(const TextureShape &)shape level:(NSUInteger)level slice:(NSUInteger)slice {
-    self = [self initWithDevice:parent->_device memory:parent->_memory shape:shape options:parent->_options];
+    os_unfair_lock_lock(&parent->_lock);
+    AdrenoMemory *memory = parent->_memory;
+    os_unfair_lock_unlock(&parent->_lock);
+    self = [self initWithDevice:parent->_device memory:memory shape:shape options:parent->_options];
     _parent = parent;
     _image = parent->_image;
     _heap = parent->_heap;

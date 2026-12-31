@@ -57,10 +57,13 @@ std::shared_ptr<Submissions> Submissions::make(AdrenoDevice *device) {
     const QueueTimeline timeline = {device->_gpu, queue};
     auto retirement = std::make_shared<QueueRetirement>(timeline);
     // Handlers run on this thread, or on one that waits for a command buffer.
-    startThread("Metal completion", [retirement, timeline] {
+    if (!startThread("Metal completion", [retirement, timeline] {
         retirement->run();
         adreno::freeQueue(timeline.gpu, timeline.queue);
-    });
+    })) {
+        adreno::freeQueue(device->_gpu, queue);
+        return nullptr;
+    }
     std::shared_ptr<Submissions> made(new Submissions(std::make_unique<State>(State{device, queue, retirement, 0, [NSMutableSet set]})));
     [device add:made];
     return made;

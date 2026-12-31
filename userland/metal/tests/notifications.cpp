@@ -16,7 +16,7 @@ struct Machine {
     std::mutex lock;
     std::condition_variable moved;
     std::atomic<int> threads = 0, sleeps = 0, freed = 0;
-    bool failNext = false;
+    bool failNext = false, failStart = false;
 };
 
 struct Counter {
@@ -53,9 +53,14 @@ struct Kernel {
         }
         return true;
     }
-    void start(std::function<void()> run) const {
+    bool start(std::function<void()> run) const {
+        if (machine->failStart) {
+            machine->failStart = false;
+            return false;
+        }
         machine->threads++;
         std::thread(std::move(run)).detach();
+        return true;
     }
 };
 
@@ -82,6 +87,19 @@ struct Listeners {
         while (told < count) std::this_thread::yield();
     }
 };
+
+void failedStartCanRetry() {
+    auto &all = *new Listeners(1);
+    all.machine.failStart = true;
+    auto token = std::make_shared<int>(0);
+    expect("failed to start", !all.notifications.add(all.events[0], 1, [token, &all] { all.told += 10; }));
+    expect("alarm and notice released", all.machine.freed == 1 && !all.machine.threads && token.use_count() == 1);
+    expect("retry accepted", all.notifications.add(all.events[0], 1, [&all] { all.told++; }));
+    expect("fresh worker", all.machine.threads == 1);
+    all.kernel.signal(all.events[0], 1);
+    all.wait(1);
+    expect("only the retry fired", all.told == 1 && all.machine.freed == 1);
+}
 
 void whatIsPastIsToldAtOnce() {
     auto &all = *new Listeners(1);
@@ -203,6 +221,7 @@ void everyoneOnce() {
 
 int main() {
     alarm(60);                                         // a deadlock is a failure
+    failedStartCanRetry();
     whatIsPastIsToldAtOnce();
     aLowerValueWakesTheThread();
     moreEventsThanACallCanName();

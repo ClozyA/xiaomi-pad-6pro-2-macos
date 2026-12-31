@@ -215,6 +215,7 @@ private:
     IOReturn addTimelineLocked(GpuConnection *,GpuTimeline *,GpuHandleEntry::Kind,uint64_t *handle,uint32_t *slot);
     void dropHandleLocked(GpuConnection *,GpuHandleEntry &);
     void dropViewLocked(GpuView *);
+    void reclaimViewLocked(GpuView *);
     void whenIdleLocked(GpuBuffer *);
     uint64_t doneUpTo(const GpuConnection *c) const {return c->first?c->first->serial-1:c->submitted;}
     GpuBuffer *newBuffer(GpuConnection *);

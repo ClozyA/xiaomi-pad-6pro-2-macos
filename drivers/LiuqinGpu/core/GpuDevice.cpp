@@ -128,8 +128,13 @@ void GpuDevice::dropViewLocked(GpuView *view)
         view->unlink();
         slots->store(view->slot,UINT64_MAX);           /* whoever waits for it is done waiting */
     }
-    slots->give(view->slot);
     slots->wake();
+    reclaimViewLocked(view);
+}
+void GpuDevice::reclaimViewLocked(GpuView *view)
+{
+    if(view->handles || view->waiters)return;
+    view->slots->give(view->slot);
     delete view;
 }
 void GpuDevice::dropHandleLocked(GpuConnection *c,GpuHandleEntry &e)
@@ -232,8 +237,8 @@ IOReturn GpuDevice::wait(GpuConnection *c,const void *input,size_t bytes)
     const auto request=read<GpuWait>(at);
     if(!request.count || request.flags&~GpuWaitAny || bytes!=sizeof request+request.count*uint64_t(sizeof(GpuPoint)))
         return kIOReturnBadArgument;
-    struct Slot {uint32_t slot;uint64_t value;};
-    Slot few[8],*slots=request.count<=8?few:IONewData(Slot,request.count);
+    struct Slot {GpuView *view;uint64_t value;};
+    Slot few[8],*slots=request.count<=8?few:IONew(Slot,request.count);
     if(!slots)return kIOReturnNoMemory;
     IOReturn status=kIOReturnSuccess;
     {
@@ -242,17 +247,26 @@ IOReturn GpuDevice::wait(GpuConnection *c,const void *input,size_t bytes)
             const auto point=read<GpuPoint>(at);
             const GpuHandleEntry *e=entryLocked(c,point.handle,1u<<GpuHandleEntry::Queue|1u<<GpuHandleEntry::Event);
             if(!e) {status=kIOReturnBadArgument;break;}
-            slots[i]={e->view->slot,point.value};
+            slots[i]={e->view,point.value};
+        }
+        if(!status)for(uint32_t i=0;i<request.count;++i)++slots[i].view->waiters;
+    }
+    if(!status) {
+        status=sleep(&c->slots.waiting,&c->closed,request.deadline,[&] {
+            uint32_t reached=0;
+            for(uint32_t i=0;i<request.count;++i)reached+=c->slots.load(slots[i].view->slot)>=slots[i].value;
+            return request.flags&GpuWaitAny?reached!=0:reached==request.count;
+        });
+        GpuHeld held(lock_);
+        for(uint32_t i=0;i<request.count;++i) {
+            GpuView *view=slots[i].view;
+            --view->waiters;
+            reclaimViewLocked(view);
         }
     }
-    if(!status)status=sleep(&c->slots.waiting,&c->closed,request.deadline,[&] {
-        uint32_t reached=0;
-        for(uint32_t i=0;i<request.count;++i)reached+=c->slots.load(slots[i].slot)>=slots[i].value;
-        return request.flags&GpuWaitAny?reached!=0:reached==request.count;
-    });
     if(!status)GpuSchedStats::count(liuqinGpuStats.waits);
     else if(status==kIOReturnTimeout)GpuSchedStats::count(liuqinGpuStats.timeouts);
-    if(slots!=few)IODeleteData(slots,Slot,request.count);
+    if(slots!=few)IODelete(slots,Slot,request.count);
     return status;
 }
 

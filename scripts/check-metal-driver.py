@@ -16,7 +16,18 @@ for file, symbol in [('Pipeline.mm', 'MTLForwardProgressUsage'), ('TransferCommo
     source = (driver / file).read_text()
     typed = source.split('#if __MAC_OS_X_VERSION_MAX_ALLOWED >= 270300', 1)[1].split('#else', 1)[0]
     assert symbol in typed and symbol not in source.replace(typed, '')
-assert (driver / 'Texture.mm').read_text().count('- (float)minLOD {') == 1
+texture = (driver / 'Texture.mm').read_text()
+assert texture.count('- (float)minLOD {') == 1
+# Objective-C++ needs the Apple SDK. Check the lock order and the bind failure path here.
+find = texture.split('- (bool)findMemory {', 1)[1].split('- (bool)isMemoryless', 1)[0]
+view, root = find.split('return true;', 1)
+assert view.index('if (![_parent findMemory]) return false;') < view.index('os_unfair_lock_lock(')
+assert (view.index('os_unfair_lock_lock(&_parent->_lock)') < view.index('memory = _parent->_memory;')
+        < view.index('os_unfair_lock_unlock(&_parent->_lock)') < view.index('os_unfair_lock_lock(&_lock)')
+        < view.index('_memory = memory;') < view.index('os_unfair_lock_unlock(&_lock)'))
+assert ('found = [self bindAtOffset:0]; if (!found) { _memory = _device.noMemory; '
+        '[_device giveMemoryless:memory]; }') in ' '.join(root.split())
+assert root.index('os_unfair_lock_lock(&_lock)') < root.index('takeMemoryless:') < root.index('giveMemoryless:') < root.index('os_unfair_lock_unlock(&_lock)')
 PROGRAMS = {
     'range checks': ['range_check.cpp'],
     'heap placement': ['heap_placement.cpp'],

@@ -5,6 +5,10 @@
 #include "A830Sched.h"
 #include <cstdint>
 #include <thread>
+#include <functional>
+
+/* One-shot barrier after the last ready check, before blocking. */
+extern thread_local std::function<void()> a830HostBeforeBlock;
 
 /* thread_abort_safely() on a thread: a wait it is blocked in (or its next assert_wait) ends with THREAD_INTERRUPTED. */
 void a830HostAbort(std::thread::id thread);

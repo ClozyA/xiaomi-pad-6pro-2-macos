@@ -29,7 +29,7 @@ struct NotificationKernel {
         for (const auto &one : wanted) points.push_back({one.event->_event, one.value});
         return adreno::waitAny(gpu, points);
     }
-    void start(std::function<void()> run) const { startThread("Metal shared events", std::move(run)); }
+    bool start(std::function<void()> run) const { return startThread("Metal shared events", std::move(run)); }
 };
 
 // The process's, as the device is.
@@ -76,7 +76,7 @@ Notifications<NotificationKernel> &notifications(adreno::Device *gpu) {
     // QuartzCore passes IOSurface's listener, which has the queue without an accessor.
     dispatch_queue_t queue = [(NSObject *)listener valueForKey:@"dispatchQueue"];
     if (!notifications(_device->_gpu).add(self, value, [=] { dispatch_async(queue, ^{ block(self, self.signaledValue); }); }))
-        logRefusal(@"a notification of a shared event: out of memory");
+        logRefusal(@"could not create an alarm or start a shared event listener");
 }
 
 - (mach_port_t)eventPort {

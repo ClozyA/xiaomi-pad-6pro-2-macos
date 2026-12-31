@@ -31,6 +31,7 @@ struct GpuSlots {
 struct GpuView {
     GpuSlots *slots=nullptr;
     uint32_t slot=0,handles=0;
+    uint64_t waiters=0;                               /* one per wait point, under the device lock */
     GpuView *next=nullptr,**at=nullptr;                /* at: what points here */
 
     void link(GpuView *&list) {at=&list;next=list;if(next)next->at=&next;list=this;}

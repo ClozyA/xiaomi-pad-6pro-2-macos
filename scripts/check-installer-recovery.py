@@ -6,6 +6,7 @@ import hashlib
 import io
 import os
 import random
+import runpy
 import struct
 import subprocess
 import sys
@@ -373,6 +374,92 @@ class PartitionBinding(unittest.TestCase):
                 self.tablet.boot_node()
 
 
+class OnlineInstaller(unittest.TestCase):
+    def setUp(self):
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.root = folder / 'new-unique'
+        self.root.mkdir()
+        self.image = folder / 'installer.img'
+        self.image.write_bytes(b'image')
+        archive = runpy.run_path(str(Path(__file__).with_name('build-installer.py')))['archive']
+        self.first = archive({'one': (0o100644, b'a')})
+        self.second = archive({'two': (0o100644, b'xyz')})
+
+    def test_archive_boundaries(self):
+        for data in (b'', self.first[:109], self.first[:112], self.first[:116], self.first[:117],
+                     self.first[:120], self.first[:-1], self.first + self.second[:-1], self.first + b'x'):
+            with self.subTest(length=len(data)), self.assertRaises(Refused):
+                setup.unpack(io.BytesIO(data), self.root)
+        setup.unpack(io.BytesIO(self.first + self.second), self.root)
+        self.assertEqual((self.root / 'one').read_bytes(), b'a')
+        self.assertEqual((self.root / 'two').read_bytes(), b'xyz')
+
+    def switch(self, *, status=0, failure=None, busy=False):
+        self.events = []
+        ui = Mock()
+        program = ui.program
+
+        def wait(timeout=None):
+            self.events.append(('wait', timeout))
+            if timeout and failure is None:
+                raise subprocess.TimeoutExpired('ui', timeout)
+
+        def command(args, check):
+            self.events.append((args[0], args[-1].name))
+            if self.events[-1] == ('mount', failure):
+                raise OSError('mount')
+
+        program.wait.side_effect = wait
+        program.kill.side_effect = lambda: self.events.append('kill')
+        with patch.object(tempfile, 'mkdtemp', return_value=str(self.root)) as create, \
+                patch.object(start_image, 'boot_parts', return_value=(None, None, b'compressed')), \
+                patch.object(subprocess, 'Popen') as popen, patch.object(subprocess, 'run', command), \
+                patch.object(setup, 'mounts_below', return_value=busy):
+            plain = popen.return_value.__enter__.return_value
+            plain.stdout = io.BytesIO(self.first + self.second)
+            plain.wait.return_value = status
+            if failure == 'exec':
+                real_open = os.open
+                def open_root(path, *args, **kwargs):
+                    return 77 if path == '/' else real_open(path, *args, **kwargs)
+                self.enterContext(patch.object(os, 'open', open_root))
+                real_close = os.close
+                self.enterContext(patch.object(os, 'close', lambda fd: None if fd == 77 else real_close(fd)))
+                chroot = self.enterContext(patch.object(os, 'chroot', create=True))
+                self.enterContext(patch.object(os, 'chdir'))
+                restore = self.enterContext(patch.object(os, 'fchdir', create=True))
+                self.enterContext(patch.object(os, 'execve', side_effect=OSError('exec')))
+            with self.assertRaises(Refused if status else OSError if failure else subprocess.TimeoutExpired):
+                setup.Installer(ui, None, None).run(self.image)
+            if failure == 'exec':
+                restore.assert_called_once_with(77)
+                self.assertEqual([c.args[0] for c in chroot.call_args_list], [self.root, '.'])
+            create.assert_called_once_with(dir='/run', prefix='new-')
+            self.assertEqual(self.root.exists(), busy)
+
+    def test_zstd_failure_before_mount(self):
+        self.switch(status=1)
+        self.assertEqual(self.events, [])
+
+    def test_partial_mount_failure(self):
+        self.switch(failure='dev')
+        self.assertEqual(self.events, [('mount', 'proc'), ('mount', 'sys'), ('mount', 'dev'),
+                                       ('umount', 'sys'), ('umount', 'proc')])
+
+    def test_ui_timeout(self):
+        self.switch()
+        self.assertEqual(self.events[4:], [('wait', 5), 'kill', ('wait', None), ('umount', 'run'),
+                                           ('umount', 'dev'), ('umount', 'sys'), ('umount', 'proc')])
+
+    def test_exec_failure(self):
+        self.switch(failure='exec')
+        self.assertEqual(self.events[4:], [('wait', 5), ('umount', 'run'), ('umount', 'dev'),
+                                           ('umount', 'sys'), ('umount', 'proc')])
+
+    def test_remaining_mount_prevents_removal(self):
+        self.switch(busy=True)
+
+
 class Recovery(unittest.TestCase):
     def setUp(self):
         folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
@@ -415,6 +502,7 @@ class Recovery(unittest.TestCase):
         self.enterContext(patch.object(setup.seedcfg, 'apply', side_effect=lambda blob, identity, settings: (blob, identity)))
         self.i.ready = self.i.network = self.i.message = Mock()
         self.i.boot_image = Mock(return_value=b'new boot')
+        self.enterContext(patch.object(bootimage, 'BOOT_BYTES', 64))
         self.i.write_boot = Mock()
         self.i.do_install = Mock(wraps=self.i.do_install)
         self.i.do_update = Mock(wraps=self.i.do_update)
@@ -603,6 +691,129 @@ class Recovery(unittest.TestCase):
             self.assertTrue(target.has_store(SIZE, IDENTITY))
             self.assertEqual(target._state(), {})
             self.assertTrue(target.is_there())
+
+    def final_break(self, mode, point):
+        before = self.store()
+        if mode == 'install':
+            # A configured seed must not be confused with the pre-install header.
+            custom = seed.pack(SIZE, {0: b'Z' * B})
+            identity = seed.identity(SIZE, {0: b'Z' * B})
+            self.enterContext(patch.object(setup.seedcfg, 'apply', return_value=(custom, identity)))
+        del self.i.write_boot
+        action = self.i.do_update if mode == 'update' else lambda: self.i.do_install(128)
+        original = getattr(FileSystem, point, None)
+
+        def interrupt(target, *args):
+            original(target, *args)
+            raise InterruptedError(point)
+
+        def write(node, image):
+            if point == 'rollback':
+                raise InterruptedError(point)
+            node.write_bytes(image.ljust(bootimage.BOOT_BYTES, b'\0'))
+            if mode == 'install':
+                self.present.volume.return_value = custom, 42
+
+        with patch.object(bootimage, 'write', side_effect=write) as writes, \
+                patch.object(disk, 'mark_successful') as mark:
+            if point == 'mark':
+                mark.side_effect = [InterruptedError(point), True]
+            with self.assertRaisesRegex(InterruptedError, point):
+                if original:
+                    with patch.object(FileSystem, point, interrupt):
+                        action()
+                else:
+                    action()
+            with self.open() as target:
+                state = target._state()
+                self.assertEqual((state['mode'], state['phase']), (mode, 'boot_pending'))
+                self.assertEqual(target.is_there(), point != 'new_store')
+            self.tablet.mounted_macos = lambda: True
+            self.assertEqual(self.i.unfinished(), 1)
+            self.tablet.changed.clear()
+            setup.remember_changes(self.tablet, self.tablet.changed)
+            self.assertIn('boot', self.tablet.changed)
+            point_before = point
+            point = 'retry'
+            self.i.go_on()
+            self.assertEqual(writes.call_count, 2 if point_before == 'rollback' else 1)
+            self.assertEqual(mark.call_count, 2 if point_before == 'mark' else 1)
+            self.assertEqual(self.i.boot_image.call_count, 1 if point_before == 'mark' else 2)
+        with self.open() as target:
+            self.assertEqual(target._state(), {})
+            self.assertTrue(target.is_there())
+        if mode == 'update':
+            self.new_store.assert_not_called()
+            self.assertEqual(self.store(), before)
+        else:
+            self.new_store.assert_called_once()
+
+    def test_install_after_store(self):
+        self.final_break('install', 'new_store')
+
+    def test_install_after_manifest(self):
+        self.final_break('install', 'finish')
+
+    def test_install_after_rollback(self):
+        self.final_break('install', 'rollback')
+
+    def test_install_after_mark_failure(self):
+        self.final_break('install', 'mark')
+
+    def test_update_after_manifest(self):
+        self.final_break('update', 'finish')
+
+    def test_update_after_rollback(self):
+        self.final_break('update', 'rollback')
+
+    def test_update_after_mark_failure(self):
+        self.final_break('update', 'mark')
+
+    def test_install_retry_with_new_salted_seed(self):
+        self.i.write_boot.side_effect = [InterruptedError, None]
+        with self.assertRaises(InterruptedError):
+            self.i.do_install(128)
+        custom = seed.pack(SIZE, {0: b'Z' * B})
+        identity = seed.identity(SIZE, {0: b'Z' * B})
+        with patch.object(setup.seedcfg, 'apply', return_value=(custom, identity)):
+            self.i.go_on()
+        with self.open() as target:
+            self.assertTrue(target.has_store(SIZE, identity))
+            self.assertTrue(target.empty_store(SIZE))
+            self.assertEqual(target._state(), {})
+
+    def test_pending_rejects_foreign_boot_and_nonempty_store(self):
+        self.i.write_boot.side_effect = InterruptedError
+        with self.assertRaises(InterruptedError):
+            self.i.do_install(128)
+        self.i.write_boot.reset_mock()
+        self.i.do_install.reset_mock()
+        self.new_store.reset_mock()
+        setup.wipe.reset_mock()
+        self.boot.write_bytes(b'foreign')
+        self.refuse()
+        self.boot.write_bytes(b'original boot')
+        with self.open() as target:
+            system.write_all(target.fd, b'X', self.start + B)
+        self.refuse()
+
+    def test_update_notice_and_reinstall(self):
+        with patch.object(Archive, 'interrupt', True), self.assertRaises(InterruptedError):
+            self.i.do_update()
+        self.assertEqual(self.tablet.changed, {'system'})
+        self.tablet.changed.clear()
+        setup.remember_changes(self.tablet, self.tablet.changed)
+        notice = setup.change_notice(self.tablet.changed)
+        self.assertIn('更新', notice)
+        self.assertNotIn('什么都没有改', notice)
+        self.assertNotIn('安卓', notice)
+        with self.open() as target:
+            self.assertEqual(target.manifest(), bytes(B))
+        self.present.macos = None
+        self.i.ui.choose.side_effect = setup.Back
+        with self.assertRaises(setup.Back):
+            self.i.install()
+        self.assertIn('安卓和现在这个 macOS 里的全部数据', self.i.ui.choose.call_args.args[1])
 
     def test_missing_or_unknown_intent(self):
         self.refuse()

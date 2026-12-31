@@ -19,6 +19,7 @@ import shutil
 import struct
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import traceback
@@ -160,7 +161,7 @@ class Tablet:
     def __init__(self):
         said = model.said()
         self.words = words(said)
-        self.changed = set()      # what was written since the start: 'storage', 'boot'
+        self.changed = set()      # what was written since the start: 'storage', 'system', 'boot'
         for _ in range(60):
             found = disk.nodes()
             if {'metadata', 'boot_a', 'boot_b'} <= found.keys() and ('userdata' in found or 'macos' in found):
@@ -280,12 +281,27 @@ def restart(how=''):
 
 def unpack(stream, root):
     """cpio archives (newc) behind each other, as scripts/build-installer.py writes them."""
-    while len(head := stream.read(110)) == 110:
-        need(head[:6] == b'070701', 'the new installer is damaged')
+    damaged = 'the new installer is damaged'
+    ended = False
+    while True:
+        head = stream.read(110)
+        if not head:
+            need(ended, damaged)
+            return
+        need(re.fullmatch(rb'070701[0-9a-fA-F]{104}', head), damaged)
         mode, size, name_size = (int(head[6 + 8 * i:14 + 8 * i], 16) for i in (1, 6, 11))
-        name = stream.read(name_size + -(110 + name_size) % 4)[:name_size - 1].decode()
-        data = stream.read(size + -size % 4)[:size]
-        if name in ('TRAILER!!!', '.'):
+        need(1 < name_size <= 4096, damaged)
+        length = name_size + -(110 + name_size) % 4
+        raw = stream.read(length)
+        need(len(raw) == length and raw[name_size - 1] == 0 and b'\0' not in raw[:name_size - 1], damaged)
+        name = raw[:name_size - 1].decode()
+        length = size + -size % 4
+        data = stream.read(length)
+        need(len(data) == length, damaged)
+        data = data[:size]
+        ended = name == 'TRAILER!!!'
+        if ended or name == '.':
+            need(not size, damaged)
             continue
         path = root / name
         need(root in path.parents and '..' not in path.parts, 'the new installer is damaged')
@@ -328,7 +344,7 @@ class Installer:
             text = f'这台平板是 {tablet.model}。\n这个安装程序{lacks}，所以不能安装或更新 macOS。平板上什么都没有改。'
         elif pack:
             unfinished = self.unfinished()
-            if installed:
+            if installed and unfinished is None:
                 version = present.about.get('version')
                 same = version == pack.version
                 items.append(dict(id='update', kind='main', title='更新 macOS' if not same else '重新写入启动部分',
@@ -363,7 +379,7 @@ class Installer:
         elif self.tablet.present.macos is not None and self.tablet.mounted_macos():
             target = system.System(self.tablet.macos_device, self.pack.system)
             try:
-                same = target.is_there()
+                same = target.is_there() and not target._state()
             finally:
                 target.close()
             if same:      # another version of macOS is a long download: the first page says so
@@ -535,7 +551,7 @@ class Installer:
 
     def unfinished(self):
         """How much of this pack's system is on the partition of an installation that was not finished."""
-        if not self.tablet.storage.macos or self.tablet.mounted_macos():
+        if not self.tablet.storage.macos:
             return None
         try:
             disk_ = system.System(self.tablet.macos_device, self.pack.system)
@@ -543,6 +559,8 @@ class Installer:
             return None
         try:
             state, windows = disk_._state(), self.pack.system['windows']
+            if state.get('phase') == 'boot_pending':
+                return 1.0
             done = sum(w['source']['size'] for w in windows if w['name'] in state.get('windows', [])) + (state.get('window') or {}).get('at', 0)
             return done / sum(w['source']['size'] for w in windows) if state else None
         finally:
@@ -579,7 +597,9 @@ class Installer:
             lost = '安卓的启动部分和平板上的全部数据'
         else:
             space = f'安卓 {android_gib} GB，macOS {room - android_gib} GB。'
-            lost = '安卓里的全部数据' if not tablet.mounted_macos() and not tablet.macos_in_userdata() else '安卓和现在这个 macOS 里的全部数据'
+            # Both STATE and SHNGDATA live on macos, even while SHNGROOT is clear.
+            existing = storage.macos or tablet.present.macos is not None or tablet.macos_in_userdata()
+            lost = '安卓和现在这个 macOS 里的全部数据' if existing else '安卓里的全部数据'
         self.rehearse(settings, (room - android_gib) * GIB)
         region = seedcfg.REGIONS[settings['region']]['title']
         self.ui.choose('最后确认', f'{space}\n管理员账户 {settings["user"]}，语言和地区 {region}。\n{lost}都会清空，照片、文件和软件都找不回来。'
@@ -594,12 +614,19 @@ class Installer:
             with closing(system.System(self.tablet.macos_device, self.pack.system)) as target:
                 state = target._state()
                 mode = state.get('mode')
-                if mode == 'update':
-                    self.own_data(target)
-                elif mode == 'install':
-                    self.check_install(target, state)
+                if mode == 'install':
+                    written = self.check_install(target, state) is None
+                elif mode == 'update':
+                    if state.get('phase') == 'boot_pending':
+                        written = self.pending_boot(target, state)
+                    else:
+                        self.own_data(target)
+                        written = False
                 else:
                     raise Refused('missing or unknown recovery mode')
+                if written:
+                    self.ready(android=False)
+                    return self.complete_slot(target, mode)
         self.ready()
         if mode == 'update':
             self.network()
@@ -639,10 +666,86 @@ class Installer:
     def check_install(self, target, state):
         erase = state.get('erase')
         need(state.get('mode') == 'install' and isinstance(erase, dict), 'missing erase confirmation')
+        if state.get('phase') == 'boot_pending' and self.pending_boot(target, state):
+            return None  # The configured seed is already in boot. Only the slot needs confirmation.
         seed_data = seed.for_size(self.pack.seeds, system.largest_seed(target.bytes, self.pack.system['image_bytes']))
-        need(erase == self.erase_record(target, *seed_data[1:]), 'boot image or data store changed since confirmation')
+        current = self.erase_record(target, *seed_data[1:])
+        if state.get('phase') == 'boot_pending':
+            need(state['size'] == seed_data[1], 'seed size changed')
+            erase = dict(erase, header=current['header'])
+        need(erase == current, 'boot image or data store changed since confirmation')
         number = self.boot_volume()[1] if self.tablet.present.macos else self.number()
         return seed_data, number
+
+    def pending_boot(self, target, state):
+        """Accept only the recorded old boot or the fully written, padded new boot."""
+        mode, size, identity = state.get('mode'), state.get('size'), state.get('identity')
+        need(mode in ('install', 'update') and isinstance(size, int) and isinstance(identity, str)
+             and state.get('slot') == self.tablet.slot and state.get('partition') == target.bytes
+             and state.get('offset') == target.store_offset(size), 'unexpected final commit layout')
+        digest = hashlib.sha256(self.present_image()).hexdigest()
+        written = digest == state.get('boot') and state.get('store_ready') is True and target.is_there()
+        need(written or digest == state.get('previous'), 'unexpected boot image')
+        header = target.store_header(size).hex()
+        if mode == 'update' or written:
+            blob, _ = self.own_data(target)
+            actual, pages = seed.pages_of(blob)
+            need(actual == size and seed.identity(actual, pages) == identity and header == state.get('header'),
+                 'unexpected user volume')
+        else:
+            erase = state.get('erase')
+            need(isinstance(erase, dict) and erase.get('boot') == digest and erase.get('size') == size,
+                 'missing erase confirmation')
+            # A reset inside new_store may leave its invalidated (zero) header.
+            if state.get('store_ready'):
+                need(header == state.get('header'), 'initialized store changed')
+            if state.get('store_ready') or header not in (state.get('header'), bytes(64).hex()):
+                need(target.has_store(size, identity) and target.empty_store(size), 'unexpected initialized store')
+        return written
+
+    def complete_slot(self, target, mode):
+        need(target.is_there(), 'missing final manifest')
+        tablet = self.tablet
+        writable(tablet.macos_device, True)
+        _, whole = tablet.boot_node()
+        tablet.changed.add('boot')
+        writable(whole, True)
+        disk.mark_successful(whole, tablet.slot)
+        target.clear_state()
+        self.message('更新好了' if mode == 'update' else '装好了', '启动分区已确认。点下面的按钮重新启动。', '重新启动')
+        restart()
+
+    def commit_system(self, target, work, mode, image, size, identity):
+        state = target._state()
+        need(state.get('mode') == mode, 'missing commit intent')
+        if state.get('phase') == 'boot_pending':
+            need(not self.pending_boot(target, state), 'boot already written')
+            previous = state['previous']
+        else:
+            previous = hashlib.sha256(self.present_image()).hexdigest()
+        need(len(image) <= bootimage.BOOT_BYTES, 'the boot image is too large')
+        boot = hashlib.sha256(image.ljust(bootimage.BOOT_BYTES, b'\0')).hexdigest()
+        header = target.store_header(size).hex()
+        pending = dict(mode=mode, phase='boot_pending', partition=target.bytes, offset=target.store_offset(size),
+                       windows=[w['name'] for w in self.pack.system['windows']],
+                       size=size, identity=identity, header=header, previous=previous, boot=boot, slot=self.tablet.slot)
+        if mode == 'install':
+            erase = state['erase']
+            need(previous == erase['boot'], 'boot changed before commit')
+            pending['erase'] = erase
+            if state.get('phase') != 'boot_pending':
+                need(header == erase['header'], 'store changed before commit')
+            target._keep(**pending)
+            # Re-entering account settings may produce a different salted seed.
+            if state.get('phase') != 'boot_pending' or not (target.has_store(size, identity) and target.empty_store(size)):
+                target.new_store(size, identity)
+            pending['header'] = target.store_header(size).hex()
+        else:
+            need(target.has_store(size, identity), 'update store changed before commit')
+        target._keep(**pending, store_ready=True)
+        target.finish(self.pack.manifest())
+        self.write_boot(image, work)
+        target.clear_state()
 
     def put_system(self, target, work):
         """Verify the whole system. Only an existing manifest gets one automatic repair."""
@@ -690,15 +793,16 @@ class Installer:
                 target._keep(mode='install', erase=self.erase_record(target, size, identity))
             else:
                 with checking_data():
-                    (blob, size, identity), number = self.check_install(target, target._state())
+                    resume = self.check_install(target, target._state())
+                if resume is None:
+                    return self.complete_slot(target, 'install')
+                (blob, size, identity), number = resume
             self.put_system(target, work)
             work.next()
-            # Resume checks the original store header until the boot download succeeds.
+            # Keep the old store intact until the boot image is ready.
             blob, identity = seedcfg.apply(blob, identity, settings)
             image = self.boot_image(blob, number, work)
-            target.new_store(size, identity)
-            target.finish(pack.manifest())
-        self.write_boot(image, work)
+            self.commit_system(target, work, 'install', image, size, identity)
         account = ('账户是 admin，密码也是 admin，进去以后请马上改掉。' if (settings['user'], settings['password']) == (seedcfg.DEFAULT_USER, seedcfg.DEFAULT_PASSWORD)
                    else f'账户是 {settings["user"]}，密码是你刚才设置的。')
         self.message('装好了', '点下面的按钮重新启动。开机会先停在选择页：点 macOS，或者按一下音量上键。\n\n'
@@ -749,13 +853,17 @@ class Installer:
             with checking_data():
                 own = self.own_data(target)
                 state = target._state()
+                need(state.get('mode') != 'install', 'installation still in progress')
+                if state.get('phase') == 'boot_pending' and self.pending_boot(target, state):
+                    return self.complete_slot(target, 'update')
+            tablet.changed.add('system')
             if state.get('mode') != 'update':
                 target._keep(mode='update')
             self.put_system(target, work)
             work.next()
             image = self.boot_image(*own, work)
-            target.finish(pack.manifest())
-        self.write_boot(image, work)
+            size, pages = seed.pages_of(own[0])
+            self.commit_system(target, work, 'update', image, size, seed.identity(size, pages))
         self.message('更新好了', '你的文件、软件和设置都还在。点下面的按钮重新启动。', '重新启动')
         restart()
 
@@ -966,23 +1074,88 @@ class Installer:
 
     def run(self, image):
         """Go on inside the new installer: its own programs, from its own first files."""
-        root = Path('/run/new')
-        shutil.rmtree(root, ignore_errors=True)
-        root.mkdir()
-        initrd = start_image.boot_parts(image.read_bytes())[2]
-        image.unlink()
-        (root / 'initrd').write_bytes(initrd)
-        with subprocess.Popen(['zstd', '-dcq', root / 'initrd'], stdout=subprocess.PIPE) as plain:
-            unpack(plain.stdout, root)
-        for name in ('proc', 'sys', 'dev', 'run'):
-            (root / name).mkdir(exist_ok=True)
-            subprocess.run(['mount', '--bind' if name == 'run' else '--rbind', f'/{name}', root / name], check=True)
-        os.environ.update(INSTALLER_INITRD='/initrd', INSTALLER_WISH='update')
-        self.ui.program.stdin.close()
-        self.ui.program.wait(5)
-        os.chroot(root)
-        os.chdir('/')
-        os.execv('/usr/bin/python3', ['python3', '/opt/installer/installer/tablet/setup.py'])
+        root = Path(tempfile.mkdtemp(dir='/run', prefix='new-'))
+        mounted = []
+        mounting = False
+        try:
+            initrd = start_image.boot_parts(image.read_bytes())[2]
+            image.unlink()
+            (root / 'initrd').write_bytes(initrd)
+            with subprocess.Popen(['zstd', '-dcq', root / 'initrd'], stdout=subprocess.PIPE) as plain:
+                unpack(plain.stdout, root)
+                need(plain.wait() == 0, 'zstd could not unpack the new installer')
+            mounting = True
+            for name in ('proc', 'sys', 'dev', 'run'):
+                point = root / name
+                point.mkdir(exist_ok=True)
+                need(not point.is_symlink(), 'invalid mount point')
+                subprocess.run(['mount', '--bind' if name == 'run' else '--rbind', f'/{name}', point], check=True)
+                mounted.append(point)
+            program = self.ui.program
+            try:
+                program.stdin.close()
+                program.wait(5)
+            except BaseException:
+                program.kill()
+                program.wait()
+                raise
+            # Keep access to the original namespace for cleanup if exec fails.
+            outside = os.open('/', os.O_RDONLY)
+            try:
+                os.chroot(root)
+                try:
+                    os.chdir('/')
+                    os.execve('/usr/bin/python3', ['python3', '/opt/installer/installer/tablet/setup.py'],
+                              dict(os.environ, INSTALLER_INITRD='/initrd', INSTALLER_WISH='update'))
+                finally:
+                    os.fchdir(outside)
+                    os.chroot('.')
+            finally:
+                os.close(outside)
+        finally:
+            # BusyBox umount -l detaches recursive bind mounts including child mounts.
+            detached = True
+            for point in reversed(mounted):
+                try:
+                    subprocess.run(['umount', '-l', point], check=True)
+                except (OSError, subprocess.CalledProcessError) as error:
+                    detached = False
+                    print('unmount:', error, flush=True)
+            if detached and (not mounting or not mounts_below(root)):
+                shutil.rmtree(root)
+
+
+def mounts_below(root):
+    with open('/proc/self/mountinfo') as mounts:
+        return any(Path(line.split()[4]).is_relative_to(root) for line in mounts)
+
+
+def remember_changes(tablet, changed):
+    if tablet.storage.macos:
+        with open(tablet.macos_device, 'rb') as part:
+            part.seek(system.STATE)
+            state = system.System.decode_state(part.read(system.BLOCK))
+        if state.get('mode') == 'update':
+            changed.add('system')
+        elif state.get('mode') == 'install':
+            changed.add('storage')
+        if state.get('phase') == 'boot_pending':
+            changed.add('boot')
+
+
+def change_notice(changed):
+    if not changed:
+        return '平板上什么都没有改。'
+    text = '无法读取上次的安装记录。' if 'unknown' in changed else ''
+    if 'storage' in changed:
+        text += '存储已开始重新划分，安卓的数据可能已经清空。'
+    if 'system' in changed:
+        text += 'macOS 更新已开始，系统可能尚未写完。更新会保留用户数据。'
+    if 'boot' in changed:
+        text += '启动分区可能已经写过，请先不要重新启动。'
+    if 'system' in changed or 'storage' in changed:
+        return text + '请用同一安装包选择“继续安装”。'
+    return text + '请回到开始页面检查。'
 
 
 def main():
@@ -998,8 +1171,12 @@ def main():
     os.environ['INSTALLER_WISH'] = ''      # once: stop() begins with the first page
     while True:
         try:
-            pack = bootimage.Pack(args.pack) if (args.pack / 'pack.json').exists() else None
             tablet = Tablet()
+            try:
+                remember_changes(tablet, changed)
+            except (OSError, Refused):
+                changed.add('unknown')
+            pack = bootimage.Pack(args.pack) if (args.pack / 'pack.json').exists() else None
             tablet.changed = changed      # also what an attempt before this one wrote
             installer = Installer(ui, tablet, pack)
             while True:
@@ -1023,12 +1200,9 @@ def main():
                 text = '网络断了太久，或者存储出错。已经写好的部分会留着，可以从那里接着来。'
             else:
                 text = '出现了没有预料到的错误。'
-            if not changed:
-                text += '\n平板上什么都没有改。'
-            elif 'boot' not in changed:
-                text += '\n启动分区还没有写，平板开机的样子和之前一样；安卓的数据已经清空。再打开安装程序可以接着装。'
-            else:
-                text += '\n启动分区已经写过。请先不要重新启动，点“回到开始”再做一次。'
+            text += '\n' + change_notice(changed)
+            if ui.program.poll() is not None:
+                ui = Ui(args.ui.split())
             choice = ui.choose('没有完成', f'{text}\n\n{type(error).__name__}: {error}'[:500],
                                [dict(id='again', kind='main', title='回到开始'), dict(id='restart', title='重新启动')])
             if choice == 'restart':

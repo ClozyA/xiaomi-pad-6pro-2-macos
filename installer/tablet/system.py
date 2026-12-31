@@ -80,6 +80,13 @@ class System:
 
     def _state(self):
         raw = read_all(self.fd, BLOCK, STATE)
+        state = self.decode_state(raw)
+        return state if state.get('system') == self.pack['manifest_sha256'] else {}
+
+    @staticmethod
+    def decode_state(raw):
+        if len(raw) != BLOCK:
+            return {}
         size, crc = struct.unpack_from('<II', raw)
         if size > BLOCK - 8 or zlib.crc32(raw[8:8 + size]) != crc or not size:
             return {}
@@ -87,7 +94,7 @@ class System:
             state = json.loads(raw[8:8 + size])
         except ValueError:
             return {}
-        return state if isinstance(state, dict) and state.get('system') == self.pack['manifest_sha256'] else {}
+        return state if isinstance(state, dict) else {}
 
     def _keep(self, **state):
         raw = json.dumps(dict(state, system=self.pack['manifest_sha256'])).encode()
@@ -259,8 +266,11 @@ class System:
 
     def finish(self, manifest):
         need(hashlib.sha256(manifest).hexdigest() == self.pack['manifest_sha256'], 'the manifest is damaged')
-        write_all(self.fd, bytes(BLOCK), STATE)
         write_all(self.fd, manifest, 0)
+        os.fsync(self.fd)
+
+    def clear_state(self):
+        write_all(self.fd, bytes(BLOCK), STATE)
         os.fsync(self.fd)
 
     # The store of the user's data at the end of the partition.
@@ -281,12 +291,19 @@ class System:
         write_all(self.fd, (header + struct.pack('<I', zlib.crc32(header))).ljust(BLOCK, b'\0'), at)
         os.fsync(self.fd)
 
-    def store_header(self, seed_bytes):
+    def store_offset(self, seed_bytes):
         pages = seed_bytes // BLOCK
         first = self.bytes // BLOCK - RESERVE // BLOCK - (1 - (-pages // (8 * BLOCK)) + pages)
         need(seed_bytes > 0 and not seed_bytes % BLOCK and first >= self.pack['image_bytes'] // BLOCK + GUARD,
              'the data store does not fit behind this system')
-        return read_all(self.fd, 64, first * BLOCK)
+        return first * BLOCK
+
+    def store_header(self, seed_bytes):
+        return read_all(self.fd, 64, self.store_offset(seed_bytes))
+
+    def empty_store(self, seed_bytes):
+        bitmap = -(-(seed_bytes // BLOCK) // (8 * BLOCK))
+        return not any(read_all(self.fd, bitmap * BLOCK, self.store_offset(seed_bytes) + BLOCK))
 
     def has_store(self, seed_bytes, identity):
         block = self.store_header(seed_bytes)

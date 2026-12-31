@@ -27,7 +27,8 @@ extern "C" {
 #include "LidClamshell.h"
 
 extern "C" int armcpu_spi_attach(uint32_t, bool, void (*)(void *), void *, uint32_t *, uint64_t *) __attribute__((weak_import));
-extern "C" volatile int32_t native_backlight_stats[8] __attribute__((weak_import));
+extern "C" uint32_t native_backlight_edges __attribute__((weak_import));
+extern "C" volatile int32_t native_backlight_stats[16] __attribute__((weak_import));
 extern "C" void sheng_backlight_lid(bool closed) __attribute__((weak_import));   // AppleARMBacklight.cpp
 #if defined(XNU_TARGET_OS_OSX) && XNU_TARGET_OS_OSX
 extern "C" volatile int32_t sheng_sleep_stats[8];   // LiuqinSleep.cpp: [0] 2 with the wake sources registered, [6] sleeps announced
@@ -309,7 +310,9 @@ void buttonsThread(void *, wait_result_t) {
         if ((mask ^ last) & kReportPower) IOLog("liuqin buttons: power key %s\n", mask & kReportPower ? "down" : "up");
         const bool lit = &native_backlight_stats && native_backlight_stats[0] >= 3 && native_backlight_stats[2] > 0;
         if (lq_power_press_unanswered(&powerPress, (mask & kReportPower) != 0, mach_absolute_time(),
-                                      lit && !__atomic_load_n(&sheng_system_sleeping, __ATOMIC_ACQUIRE), (uint32_t)sheng_sleep_stats[6],
+                                      lit, __atomic_load_n(&sheng_system_sleeping, __ATOMIC_ACQUIRE) != 0,
+                                      &native_backlight_edges ? __atomic_load_n(&native_backlight_edges, __ATOMIC_ACQUIRE) : 0,
+                                      (uint32_t)sheng_sleep_stats[6],
                                       powerLongest, powerWait) && sheng_sleep_stats[0] == 2) {
             IOLog("liuqin buttons: macOS left the power key without an answer, asking for sleep\n");
             if (IOPMrootDomain *root = IOService::getPMRootDomain()) root->receivePowerNotification(kIOPMSleepNow);

@@ -86,6 +86,22 @@ volatile uint32_t native_dpu_more[40];
 unsigned liuqin_tm_scan_hz(void) { return __atomic_load_n(&scanHz, __ATOMIC_ACQUIRE); }
 unsigned liuqin_tm_scan_state(void) { return __atomic_load_n(&scanState, __ATOMIC_ACQUIRE); }
 
+// WillSleep, before ArmCpu masks interrupts. Never acknowledge VSYNC, enable
+// counters or touch unverified handoffs. Reads are opt-in even for Tianma.
+void liuqin_display_sleep_audit(void) {
+    unsigned enabled = 0;
+    if (liuqin_tm_scan_hz() != 120 ||
+        !PE_parse_boot_argn("sleep-display-audit", &enabled, sizeof enabled) || enabled != 1) return;
+    Mmio bus{};
+    if (bus.open()) {
+        IOLog("liuqin sleep: display intf=%x/%x dsi_ctrl=%x/%x period=%x/%x\n",
+              bus.read(intf(0) + kEnable), bus.read(intf(1) + kEnable),
+              bus.read(dsi(0) + kCtrl), bus.read(dsi(1) + kCtrl),
+              bus.read(intf(0) + kPeriod), bus.read(intf(1) + kPeriod));
+    } else IOLog("liuqin sleep: display mapping unavailable\n");
+    bus.close();
+}
+
 int boot_refresh_request(int hz);
 
 void sheng_dpu_probe(void) {

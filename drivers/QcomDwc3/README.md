@@ -10,6 +10,13 @@ The upstream reference uses SM8550 with a PM8550B eUSB2 repeater, a QMP USB3/DP 
 
 ## liuqin / SM8475
 
+USB, DDR, keyboard and microphone rails share TCS2. Rail setup checks the
+channel under the shared lock before reuse because a timed-out DDR vote can
+still be running. Device validation of that timeout path is pending.
+
+USB、内存、键盘和麦克风共用 TCS2。DDR 请求超时后可能仍在执行，
+因此 USB 在持锁状态下先确认通道空闲，再设置供电。该异常路径待实机验证。
+
 This fork uses the NXP eUSB2 repeater and UTMI. SuperSpeed stays off. The
 role worker retries failed starts three times and tears down stale starts.
 Connector 1 reports orientation and read-only DP discovery through the battery

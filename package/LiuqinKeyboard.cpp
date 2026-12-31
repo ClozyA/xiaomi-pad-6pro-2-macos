@@ -220,7 +220,7 @@ bool setupRails() {
         const uint32_t addresses[3] = {r.address + 8, r.address, r.address + 4}, values[3] = {7, rails[i].millivolts, 1};
         QcomRpmhWrite writes[16];
         AppsSmmuLock owner;
-        if (!owner.ready()) return fail(2, -16);
+        if (!owner.ready() || !(rd32(rsc.va, tcs + layout.status) & 1u)) return fail(2, -16);
         const unsigned n = qcom_rpmh_active_request(&layout, kTcs, addresses, values, 3, writes, 16);
         for (unsigned k = 0; k < n; ++k) wr32(rsc.va, kRscTcs + writes[k].offset, writes[k].value);
         IOSleep(2);

@@ -51,6 +51,29 @@ static inline int32_t lq_sleep_mean_ma(int64_t before_uah, int64_t after_uah, ui
     return ms ? (int32_t)((before_uah - after_uah) * 3600 / (int64_t)ms) : 0;
 }
 
+// Only the most recent completed ArmCpu wait. Sampling includes sleep preparation
+// and the first readings after wake. Do not attribute a short or externally powered
+// interval to standby drain.
+enum lq_sample_state {LqPending, LqMissing, LqExternal, LqShort, LqValid};
+struct lq_sleep_report {
+    uint64_t wait_ms, sample_ms;
+    const char *source;
+    int32_t ma;
+    enum lq_sample_state state;
+};
+static inline void lq_sleep_sample(struct lq_sleep_report *r, int64_t before, int64_t after, uint64_t ms, bool external)
+{
+    r->sample_ms = ms;
+    r->ma = 0;
+    if (external) r->state = LqExternal;
+    else if (before < 0 || after < 0 || after > before || ms < r->wait_ms) r->state = LqMissing;
+    else if (r->wait_ms < 60000) r->state = LqShort;
+    else {
+        r->ma = lq_sleep_mean_ma(before, after, ms);
+        r->state = LqValid;
+    }
+}
+
 // The power key as reported to macOS. Its loginwindow ignores a press shorter than 350 ms, so a short one is held for `hold` ticks.
 // *until: when the reported press may end, 0 without one.
 static inline bool lq_power_key_hold(bool pressed, bool reported, uint64_t now, uint64_t hold, uint64_t *until)
@@ -66,16 +89,16 @@ static inline bool lq_power_key_hold(bool pressed, bool reported, uint64_t now, 
 
 // A short press that macOS leaves without an answer: its loginwindow sleeps the system for one on the desktop, within 0.2 s of the
 // release, but does nothing while the screen is locked. Such a press asks for the sleep itself.
-struct lq_power_press {bool held, counts; uint32_t sleeps; uint64_t since, due;};
+struct lq_power_press {bool held, counts; uint32_t sleeps, edges; uint64_t since, due;};
 
-// Once per look at the key as it is reported to macOS. awake: the panel is lit and no sleep is under way, so that a press that lights
-// the panel or takes a sleep back never counts. sleeps: the sleeps announced so far. A press of `longest` ticks or more belongs to
+// Once per look at the key as it is reported to macOS. Only the initial press needs a lit panel. A single falling edge
+// is not a sleep acknowledgement. A relight or an announced (even cancelled) sleep cancels the fallback. sleeps: the sleeps announced so far. A press of `longest` ticks or more belongs to
 // macOS's restart dialog. True once, `wait` ticks after the release, when nothing came of the press.
-static inline bool lq_power_press_unanswered(struct lq_power_press *p, bool pressed, uint64_t now, bool awake, uint32_t sleeps,
+static inline bool lq_power_press_unanswered(struct lq_power_press *p, bool pressed, uint64_t now, bool lit, bool sleeping, uint32_t edges, uint32_t sleeps,
                                              uint64_t longest, uint64_t wait)
 {
     if (pressed) {
-        if (!p->held) {p->held = true; p->counts = awake; p->sleeps = sleeps; p->since = now;}
+        if (!p->held) {p->held = true; p->counts = lit && !sleeping; p->edges = edges; p->sleeps = sleeps; p->since = now;}
         p->due = 0;
         return false;
     }
@@ -86,6 +109,6 @@ static inline bool lq_power_press_unanswered(struct lq_power_press *p, bool pres
     }
     if (!p->due || now < p->due) return false;
     p->due = 0;
-    return awake && sleeps == p->sleeps;
+    return !sleeping && sleeps == p->sleeps && (edges == p->edges || (!lit && edges - p->edges == 1u));
 }
 #endif

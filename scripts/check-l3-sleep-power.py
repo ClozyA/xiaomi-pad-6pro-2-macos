@@ -216,7 +216,8 @@ void cpuSleep() {
 IOLock gpuLock, *g_dcvs_lock = &gpuLock;
 bool g_gpu_vote_dirty, g_gpu_reset_baseline, g_gmu_power_ready = true, fail;
 unsigned g_gpu_cur = 2, calls, gmu, native_gpu_dcvs[15], native_liuqin_gpu_stats[8];
-constexpr int PongGpuSuccess = 0;
+constexpr int PongGpuSuccess = 0, PongGpuTimeout = 1;
+""" + fragment(GPU, '// Cumulative sleep vote outcomes', 'static bool g_gpu_reset_baseline') + r"""
 int PongAdrenoGmuVotePerfLevel(unsigned *, unsigned level, unsigned bus) {
     assert(gpuLock.held);
     if (sheng_system_sleeping) assert(level == 1 && bus == 2);
@@ -261,12 +262,17 @@ void gpuSleep() {
     __atomic_store_n(&sheng_system_sleeping, 1u, __ATOMIC_RELEASE);
     fail = true;
     sheng_gpu_sleep_quiesce();
-    assert(g_gpu_vote_dirty);
+    assert(g_gpu_vote_dirty && liuqin_gpu_sleep_votes[1] == 1);
     fail = false;
     for (int i = 0; i < 5; ++i) {
         tick();
         assert(g_gpu_cur == 1 && !g_gpu_vote_dirty && idle && !load.run_ns && !load.at);
     }
+    assert(liuqin_gpu_sleep_votes[0] == 1);
+    sheng_gpu_sleep_quiesce();
+    assert(liuqin_gpu_sleep_votes[3] == 1);
+    noteSleepVote(2);
+    assert(liuqin_gpu_sleep_votes[2] == 1);
     // A dirty vote must retry even when the cached level already matches.
     g_gpu_vote_dirty = true;
     unsigned before = calls;

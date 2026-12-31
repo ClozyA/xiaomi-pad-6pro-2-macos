@@ -1019,10 +1019,11 @@ static inline bool wifiM3Available() { return &nw_wifi_m3_request != nullptr && 
 //      user_wake auto-join after unlocking (observed 2026-12-28).
 //   2: after radio teardown drains, queue MHI M3 (WMI WoW handshake + ath12k_hif_suspend, no firmware reload) and leave
 //      back to M0 before radio on at wake.
-// sheng_wifi_sleep_stats: [0] off, [1] on, [2] already_off, [3] now_off, [4] m3_entered, [5] last_m3_state.
+// sheng_wifi_sleep_stats: [0] off, [1] on, [2] already_off, [3] teardown drained, [4] m3_entered, [5] last_m3_state.
 extern "C" {
 volatile uint32_t sheng_wifi_sleep_off_enabled = 1;
 volatile uint32_t sheng_wifi_sleep_stats[6];
+volatile uint32_t liuqin_wifi_sleep_timeouts;
 }
 static bool gSleepM3;
 extern "C" void sheng_wifi_sleep_radio(int sleeping) {
@@ -1040,13 +1041,24 @@ extern "C" void sheng_wifi_sleep_radio(int sleeping) {
     if (sheng_wifi_awdl_radio_power) sheng_wifi_awdl_radio_power(0);
     sheng_wifi_wake();
     gSleepM3 = false;
-    sheng_wifi_sleep_stats[0] = sheng_wifi_sleep_stats[0] + 1;
-    sheng_wifi_sleep_stats[3] = 1;
+    sheng_wifi_sleep_stats[3] = 0;
+    sheng_wifi_sleep_stats[5] = NW_M3_AWAKE;
     unsigned drained = 0;
     for (; drained < 2000 && nw_wifi_teardown_pending(); drained += 10) { sheng_wifi_wake(); IOSleep(10); }
-    log(6, "wifi-net: radio %s after %u ms", nw_wifi_teardown_pending() ? "still on" : "off", drained);
+    if (nw_wifi_teardown_pending()) {
+      liuqin_wifi_sleep_timeouts = liuqin_wifi_sleep_timeouts + 1;
+      log(6, "wifi-net: teardown still pending after %u ms", drained);
+      return; // Keep gSleepRadioOff for cancellation/wake. Never enter M3 on timeout.
+    }
+    sheng_wifi_sleep_stats[0] = sheng_wifi_sleep_stats[0] + 1;
+    sheng_wifi_sleep_stats[3] = 1;
+    log(6, "wifi-net: teardown drained after %u ms", drained);
     if (level < 2u || !wifiM3Available()) return;
-    nw_wifi_m3_request(1);
+    const int rc = nw_wifi_m3_request(1);
+    if (rc < 0) {
+      sheng_wifi_sleep_stats[5] = static_cast<uint32_t>(rc);
+      return;
+    }
     int state = NW_M3_BUSY;
     for (unsigned ms = 0; ms < 8000 && (state = nw_wifi_m3_state()) == NW_M3_BUSY; ms += 10) { sheng_wifi_wake(); IOSleep(10); }
     sheng_wifi_sleep_stats[5] = static_cast<uint32_t>(state);

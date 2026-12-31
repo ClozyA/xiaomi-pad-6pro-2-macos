@@ -13,7 +13,7 @@
 
 extern "C" {
 void liuqin_memory_speed(uint32_t busyPm, int touched, int screenOff, uint64_t ns);
-// [0] stage (negative: given up), [1] 1 fast, [2] changes, [3] requests not done in time, [4] ms at the highest rate, [5] ms in all
+// [0] stage (negative: given up), [1] last completed request (-1 unknown, 0 rest, 1 fast), [2] changes, [3] requests not done in time, [4] ms at the highest rate, [5] ms in all
 volatile int32_t liuqin_memory_stats[6];
 }
 
@@ -59,7 +59,8 @@ int prepare() {
     return 0;
 }
 
-// True: the request was sent. The controller answers within a millisecond; one it has not finished by then is counted.
+// Only report completion after TCS2 returns idle. A late request may still
+// change the vote, so invalidate the cache even if the target later reverses.
 bool request(uint32_t rate) {
     uint32_t addresses[kMemoryBcms], votes[kMemoryBcms];
     for (unsigned i = 0; i < kMemoryBcms; ++i) addresses[i] = gBcm[i].address;
@@ -68,6 +69,7 @@ bool request(uint32_t rate) {
     AppsSmmuLock owner;
     if (!owner.ready()) return false;
     const uint32_t tcs = kRscTcs + gLayout.tcs_stride * kTcs;
+    if (!(rd32(gRsc, tcs + gLayout.status) & 1u)) return false;
     const unsigned n = qcom_rpmh_active_request(&gLayout, kTcs, addresses, votes, kMemoryBcms, writes, 16);
     if (!n) return false;
     for (unsigned i = 0; i < n; ++i) wr32(gRsc, kRscTcs + writes[i].offset, writes[i].value);
@@ -75,7 +77,10 @@ bool request(uint32_t rate) {
     // Most RPMh TCS transactions finish in well under 100 us; poll briefly before sleeping.
     for (unsigned i = 0; i < 15 && !idle; ++i) {IODelay(20); idle = rd32(gRsc, tcs + gLayout.status) & 1u;}
     for (unsigned i = 0; i < 5 && !idle; ++i) {IOSleep(1); idle = rd32(gRsc, tcs + gLayout.status) & 1u;}
-    if (!idle) liuqin_memory_stats[3] = liuqin_memory_stats[3] + 1;
+    if (!idle) {
+        __atomic_fetch_add(&liuqin_memory_stats[3], 1, __ATOMIC_RELAXED);
+        return false; // Never clear a busy channel. The next idle request clears stale IRQ/control first.
+    }
     const unsigned m = qcom_rpmh_finish(&gLayout, kTcs, writes, 16);
     for (unsigned i = 0; i < m; ++i) wr32(gRsc, kRscTcs + writes[i].offset, writes[i].value);
     return true;
@@ -85,7 +90,9 @@ bool request(uint32_t rate) {
 // Serialized by the governor lock, including the sleep callback.
 extern "C" void liuqin_memory_speed(uint32_t busyPm, int touched, int screenOff, uint64_t ns) {
     static uint64_t sinceStart, fastNs, allNs, told;
-    static int now = -1;
+    static int now = -1, target = -1;
+    static unsigned failures;
+    static uint64_t retryNs;
     static uint32_t mode = ~0u;
     if (mode == ~0u) {mode = 0; PE_parse_boot_argn("mem-speed", &mode, sizeof mode);}
     if (mode != 1 || liuqin_memory_stats[0] < 0) return;
@@ -93,7 +100,8 @@ extern "C" void liuqin_memory_speed(uint32_t busyPm, int touched, int screenOff,
     if (sinceStart < kStartMs * 1000000ull) return;
     if (!liuqin_memory_stats[0]) {
         const int error = prepare();
-        liuqin_memory_stats[0] = error ? error : 1;
+        liuqin_memory_stats[1] = -1;
+        __atomic_store_n(&liuqin_memory_stats[0], error ? error : 1, __ATOMIC_RELEASE);
         if (error) {IOLog("LIUQIN MEMORY: the command database has no votes for it (%d)\n", error); return;}
         uint32_t votes[kMemoryBcms];
         memory_votes(gBcm, kMemoryFast, votes);
@@ -101,11 +109,24 @@ extern "C" void liuqin_memory_speed(uint32_t busyPm, int touched, int screenOff,
               gBcm[2].address, votes[0], votes[1], votes[2]);
     }
     const int fast = memory_fast(&gWant, busyPm, touched, screenOff, static_cast<uint32_t>(ns / 1000000));
-    if (fast != now && request(fast ? kMemoryFast : kMemoryRest)) {
-        if (now < 0) IOLog("LIUQIN MEMORY: the first request, %s, was %s\n", fast ? "fast" : "rest", liuqin_memory_stats[3] ? "not done after 5 ms" : "done");
-        now = fast;
-        liuqin_memory_stats[1] = fast;
-        liuqin_memory_stats[2] = liuqin_memory_stats[2] + 1;
+    // A new target or the explicit WillSleep callback gets an immediate
+    // attempt. Otherwise back off for 32/128/512 ms, then probe at most once per 5 s.
+    if (fast != target || !ns) {
+        target = fast;
+        retryNs = 0;
+        failures = 0;
+    }
+    retryNs = ns < retryNs ? retryNs - ns : 0;
+    if (fast != now && !retryNs) {
+        if (request(fast ? kMemoryFast : kMemoryRest)) {
+            now = fast;
+            failures = 0;
+            liuqin_memory_stats[2] = liuqin_memory_stats[2] + 1;
+        } else {
+            now = -1;
+            retryNs = failures < 3 ? (32000000ull << (2 * failures++)) : 5000000000ull;
+        }
+        __atomic_store_n(&liuqin_memory_stats[1], now, __ATOMIC_RELEASE);
     }
     allNs += ns;
     if (now > 0) fastNs += ns;

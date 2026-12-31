@@ -9,6 +9,7 @@
 // These four run on the boot core alone with interrupts masked: no locks, no logging, no allocation.
 // A wake by the lid or the power key asks the power manager for user activity, so that the display comes on.
 #include <IOKit/IOLib.h>
+#include <IOKit/IOLocks.h>
 #include <IOKit/IOService.h>
 #include <IOKit/IOMemoryDescriptor.h>
 #include <IOKit/IODeviceMemory.h>
@@ -56,6 +57,13 @@ extern "C" {
 volatile int32_t sheng_sleep_stats[8];
 // 1 from the notice of a sleep to that of its end (ArmCpu, HidInputProbe.cpp).
 volatile uint32_t sheng_system_sleeping;
+extern volatile int32_t native_backlight_stats[16];
+extern volatile uint32_t native_legacy_panel_off __attribute__((weak_import));
+extern volatile int32_t liuqin_memory_stats[6];
+extern volatile uint32_t sheng_wifi_sleep_stats[6], liuqin_wifi_sleep_timeouts;
+extern uint32_t liuqin_gpu_sleep_votes[4] __attribute__((weak_import));
+unsigned liuqin_tm_scan_hz(void);
+void liuqin_display_sleep_audit(void);
 extern volatile int32_t native_battery_raw[10], native_battery_stats[16];   // ShengBattery.cpp
 }
 
@@ -69,11 +77,15 @@ uint32_t gLoggedEntries;
 uint32_t gEntries;   // the waits so far as the sleep under way was announced
 volatile int gSource;   // sheng_wake_source of the last wake
 bool gLidWasClosed;     // at the start of the wait or since
-// What a sleep takes from the battery: the sum of its two gauges as the sleep was announced, and as the second or third round of readings
+// What a sleep takes from the battery: the sum of its two gauges as the sleep was announced, and as the second full round of readings
 // after the wake has it. The percentage does not tell: the firmware lets it follow slowly after a wake (56 to 52 % within 4 minutes, 2026-12-30).
-struct Charge {int64_t uah; int32_t mv; uint64_t at;};
-Charge gBefore;
-volatile uint32_t gReadAfter;   // the rounds of readings to wait for, 0: nothing to tell
+struct Charge {int64_t uah; int32_t mv; uint64_t at; bool external;};
+// Only the battery work loop reads the raw gauge pair. PM callbacks and
+// LiuqinStatus copy snapshots under this lock, never from the masked wait.
+IOLock *gReportLock;
+Charge gLatest = {-1, 0, 0, false}, gBefore;
+lq_sleep_report gReport;
+unsigned gReadAfter;
 const uint32_t kWakeSpis[] = {LQ_SLEEP_PIN_INTID, LQ_SLEEP_POWER_INTID};
 
 volatile uint32_t &reg(uint32_t pin, uint32_t offset) {
@@ -145,23 +157,58 @@ void logSleepWait() {
           st.ticks, st.unarmed, st.cpu_off_failures);
 }
 
-Charge charge() {
+uint64_t ticksNow() {
     uint64_t ticks;
     __asm__ volatile("isb\n\tmrs %0, cntpct_el0" : "=r"(ticks));
-    const int32_t one = native_battery_raw[1], two = native_battery_raw[3];   // uAh, negative without a reading
-    return {one >= 0 && two >= 0 && (one || two) ? static_cast<int64_t>(one) + two : -1, native_battery_stats[2], ticks};
+    return ticks;
 }
 
-// Called by the battery work loop after a reading. No periodic wake-up.
-extern "C" void liuqin_sleep_battery_updated(void) {
-    const uint32_t due = __atomic_load_n(&gReadAfter, __ATOMIC_ACQUIRE);
-    if (!due || static_cast<int32_t>(static_cast<uint32_t>(native_battery_stats[6]) - due) < 0) return;
-    __atomic_store_n(&gReadAfter, 0u, __ATOMIC_RELEASE);
-    const Charge now = charge(), before = gBefore;
-    if (now.uah < 0 || before.uah < 0) return;
+extern "C" bool liuqin_last_sleep(lq_sleep_report *out) {
+    auto *lock = __atomic_load_n(&gReportLock, __ATOMIC_ACQUIRE);
+    if (!lock) return false;
+    IOLockLock(lock);
+    *out = gReport;
+    IOLockUnlock(lock);
+    return out->source != nullptr;
+}
+
+extern "C" void liuqin_sleep_battery_updated(int external) {
+    auto *lock = __atomic_load_n(&gReportLock, __ATOMIC_ACQUIRE);
+    if (!lock) return;
+    const int32_t one = native_battery_raw[1], two = native_battery_raw[3];
+    const int64_t uah = external >= 0 && one >= 0 && two >= 0 && (one || two) ? (int64_t)one + two : -1;
+    IOLockLock(lock);
+    const Charge now = {uah, native_battery_stats[2], ticksNow(), external > 0};
+    gLatest = now;
+    if (gReadAfter || __atomic_load_n(&sheng_system_sleeping, __ATOMIC_ACQUIRE)) {
+        gBefore.external |= now.external;
+        if (external < 0) gBefore.uah = -1;
+    }
+    if (!gReadAfter) {IOLockUnlock(lock); return;}
+    if (--gReadAfter) {IOLockUnlock(lock); return;}
+    const Charge before = gBefore;
     const uint64_t ms = counterMs(now.at - before.at);
-    IOLog("liuqin sleep: battery %lld mAh, %d mV before, %lld mAh, %d mV after %llu s: %d mA out of it on average%s\n", before.uah / 1000, before.mv,
-          now.uah / 1000, now.mv, ms / 1000, lq_sleep_mean_ma(before.uah, now.uah, ms), native_battery_stats[5] & 2 ? "; a supply is there" : "");
+    lq_sleep_sample(&gReport, before.uah, now.uah, ms, before.external);
+    const auto report = gReport;
+    IOLockUnlock(lock);
+    if (before.uah >= 0 && now.uah >= 0 && ms > 0)
+        IOLog("liuqin sleep: battery %lld mAh, %d mV before, %lld mAh, %d mV after %llu s: %d mA out of it on average%s\n",
+              before.uah / 1000, before.mv, now.uah / 1000, now.mv, ms / 1000,
+              lq_sleep_mean_ma(before.uah, now.uah, ms), before.external ? "; a supply is there" : "");
+    IOLog("liuqin sleep: summary wait_ms=%llu wake=%s sample_ms=%llu state=%u ma=%d\n",
+          report.wait_ms, report.source, report.sample_ms, (unsigned)report.state, report.ma);
+}
+
+void logPreparation() {
+    uint32_t votes[4] = {};
+    if (&liuqin_gpu_sleep_votes)
+        for (unsigned i = 0; i < 4; ++i) votes[i] = __atomic_load_n(&liuqin_gpu_sleep_votes[i], __ATOMIC_RELAXED);
+    IOLog("liuqin sleep: prepare panel_off=%d backlight=%d boot_hz=%u ddr=%d late=%d gpu_ok=%u gpu_timeout=%u gpu_error=%u gpu_min=%u wifi_drained=%u wifi_timeouts=%u\n",
+          &native_legacy_panel_off ? (int)__atomic_load_n(&native_legacy_panel_off, __ATOMIC_ACQUIRE) : -1,
+          native_backlight_stats[0] >= 3 ? native_backlight_stats[2] : -1, liuqin_tm_scan_hz(),
+          __atomic_load_n(&liuqin_memory_stats[0], __ATOMIC_ACQUIRE) == 1 ? __atomic_load_n(&liuqin_memory_stats[1], __ATOMIC_ACQUIRE) : -1,
+          __atomic_load_n(&liuqin_memory_stats[3], __ATOMIC_RELAXED), votes[0], votes[1], votes[2], votes[3], sheng_wifi_sleep_stats[3], liuqin_wifi_sleep_timeouts);
+    liuqin_display_sleep_audit();
 }
 
 IOReturn sleepWake(void *, void *, UInt32 message, IOService *, void *, vm_size_t) {
@@ -173,8 +220,14 @@ IOReturn sleepWake(void *, void *, UInt32 message, IOService *, void *, vm_size_
         __atomic_store_n(&sheng_system_sleeping, 1u, __ATOMIC_RELEASE);
         gSource = ShengWakeNone;   // a sleep taken back before the wait must not claim the wake of the one before
         gEntries = armcpu_sleep_stats.entries;
-        __atomic_store_n(&gReadAfter, 0u, __ATOMIC_RELEASE);
-        gBefore = charge();
+        if (gReportLock) {
+            IOLockLock(gReportLock);
+            if (gReadAfter) gReport.state = LqMissing;
+            gReadAfter = 0;
+            gBefore = gLatest;
+            if (counterMs(ticksNow() - gBefore.at) > 60000) gBefore.uah = -1;
+            IOLockUnlock(gReportLock);
+        }
         count(6);
         IOLog("liuqin sleep: going to sleep, lid %s\n", lidClosed() ? "closed" : "open");
         sheng_battery_sleep(1);
@@ -183,6 +236,7 @@ IOReturn sleepWake(void *, void *, UInt32 message, IOService *, void *, vm_size_
         sheng_wifi_sleep_radio(1);
         if (sheng_cpufreq_sleep_quiesce) sheng_cpufreq_sleep_quiesce();
         if (sheng_gpu_sleep_quiesce) sheng_gpu_sleep_quiesce();
+        logPreparation();
         break;
     case kIOMessageSystemWillNotSleep:
         logSleepWait();
@@ -203,9 +257,14 @@ IOReturn sleepWake(void *, void *, UInt32 message, IOService *, void *, vm_size_
         sheng_battery_sleep(0);
         if (sheng_dp_sleep_wake) sheng_dp_sleep_wake();
         count(7);
-        __atomic_store_n(&gReadAfter, (static_cast<uint32_t>(native_battery_stats[6]) + 2) | 1u, __ATOMIC_RELEASE);
         const volatile struct armcpu_sleep_stats &st = armcpu_sleep_stats;
         if (st.entries == gEntries) {IOLog("liuqin sleep: ended before the processor slept\n"); break;}
+        if (gReportLock) {
+            IOLockLock(gReportLock);
+            gReport = {counterMs(st.asleep_ticks), 0, sheng_sleep_woke_by(st.last_reason, gSource), 0, LqPending};
+            gReadAfter = 2;
+            IOLockUnlock(gReportLock);
+        }
         IOLog("liuqin sleep: awake, by %s after %u waits\n", sheng_sleep_woke_by(st.last_reason, gSource), st.entries - gEntries);
         if (root && gSource != ShengWakeNone) root->requestUserActive(root, source);
         break;
@@ -223,6 +282,7 @@ void sleepThread(void *, wait_result_t) {
     for (unsigned tries = 0; tries <= 240 && (rc = armcpu_sleep_register(&gBoard)) != 0; ++tries) IOSleep(250);
     sheng_sleep_stats[5] = rc;
     if (rc) {sheng_sleep_stats[0] = -3; IOLog("liuqin sleep: ArmCpu refused the wake sources (%d)\n", rc); return;}
+    __atomic_store_n(&gReportLock, IOLockAlloc(), __ATOMIC_RELEASE);
     gLoggedEntries = armcpu_sleep_stats.entries;
     IONotifier *notifier = nullptr;
     for (unsigned tries = 0; tries <= 240 && !notifier; ++tries) {

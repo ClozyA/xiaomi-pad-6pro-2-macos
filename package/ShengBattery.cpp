@@ -67,7 +67,7 @@ extern "C" {extern volatile int32_t native_battery_stats[16];}
 // The raw readings behind the values: [0] capacity property (hundredths of a percent), [1] gauge 1 remaining, [2] gauge 1 full, [3] gauge 2
 // remaining, [4] gauge 2 full, [5] temperature property, [6] current property (uA, discharge positive), [7] valid field bits, [8] the field
 // the last timeout skipped (-1 none)
-extern "C" void liuqin_sleep_battery_updated(void) __attribute__((weak_import));
+extern "C" void liuqin_sleep_battery_updated(int external) __attribute__((weak_import));
 extern "C" {volatile int32_t native_battery_raw[10];}
 // The charger as the firmware reports it (-1 no reading): [0] USB online, [1] USB type, [2] adapter type, [3] the board's adapter type,
 // [4] input current limit mA, [5] the most the port offers mA, [6] USB mV, [7] USB mA, [8] battery status, [9] charge type, [10] thermal
@@ -493,6 +493,7 @@ class ShengBattery : public IOPMPowerSource {
         native_battery_stats[10] = (bm.valid >> BmUsbType) & 1 ? bm.value[BmUsbType] : -1;
         native_battery_stats[11] = s.full_mah; native_battery_stats[12] = s.design_mah; native_battery_stats[13] = s.cycles;
         recordRaw();
+        if (liuqin_sleep_battery_updated) liuqin_sleep_battery_updated(s.external_known ? (int)s.external : -1);
         if (!published && !s.charge_known) return;  // no charge reading yet: 0 % would read as an empty battery
         if (!published) {
             // The properties are in place before anyone finds the service.
@@ -514,7 +515,6 @@ class ShengBattery : public IOPMPowerSource {
     }
     void counters() {
         native_battery_stats[6] = (int32_t)bm.cycles_done;
-        if (liuqin_sleep_battery_updated) liuqin_sleep_battery_updated();
         native_battery_stats[7] = (int32_t)bm.responses;
         native_battery_stats[8] = (int32_t)(bm.timeouts | bm.errors << 16);
         native_battery_stats[9] = (int32_t)bm.notifications;

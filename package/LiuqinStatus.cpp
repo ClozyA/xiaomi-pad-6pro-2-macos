@@ -34,6 +34,9 @@
 #include <mach/mach_time.h>
 #include <pexpert/pexpert.h>
 #include "LiuqinStatus.h"
+#include "LiuqinSleep.h"
+#include <libkern/c++/OSNumber.h>
+extern "C" bool liuqin_last_sleep(lq_sleep_report *out) __attribute__((weak_import));
 #include "GpuSchedStats.h"
 // Zero readings in builds without the Turnip scheduler.
 __attribute__((weak, visibility("hidden"))) GpuSchedStats liuqinGpuStats{};
@@ -89,12 +92,34 @@ class LiuqinStatus : public IOService {
     uint64_t last = 0, interval = 0, sums[3] = {}, stateSums[3] = {}, sumNs = 0;
 
     void number(const char *key, int64_t value) {setProperty(key, static_cast<unsigned long long>(value), 32);}
+    lq_sleep_report publishedSleep{};
+    void updateSleep() {
+        lq_sleep_report r{};
+        if (!liuqin_last_sleep || !liuqin_last_sleep(&r)) return;
+        if (r.source == publishedSleep.source && r.wait_ms == publishedSleep.wait_ms &&
+            r.state == publishedSleep.state && r.ma == publishedSleep.ma && r.sample_ms == publishedSleep.sample_ms) return;
+        OSDictionary *row = OSDictionary::withCapacity(5);
+        if (!row) return;
+        auto put = [&](const char *key, uint64_t value) {
+            OSNumber *n = OSNumber::withNumber((unsigned long long)value, 64);
+            if (n) {row->setObject(key, n); n->release();}
+        };
+        OSString *source = OSString::withCString(r.source);
+        if (source) {row->setObject("wake", source); source->release();}
+        put("wait-ms", r.wait_ms);
+        put("sample-ms", r.sample_ms);
+        put("state", r.state);
+        put("ma", r.ma);
+        if (row->getCount() == 5 && setProperty("sleep-report", row)) publishedSleep = r;
+        row->release();
+    }
     void update() {
         if (!lock) return;   // read while it is being attached, before begin()
         IOLockLock(lock);
         const uint64_t now = mach_absolute_time();
         if (last && now - last < interval) {IOLockUnlock(lock); return;}
         last = now;
+        updateSleep();
         if (&native_usb_stats) {
             const uint32_t dp = native_usb_stats[54], us = native_usb_stats[41];
             const uint32_t role = native_usb_stats[44];

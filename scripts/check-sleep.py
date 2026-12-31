@@ -37,7 +37,7 @@ static uint64_t unanswered(uint64_t up, uint64_t lit, uint64_t answered, uint64_
     for (uint64_t now = 0; now < 9000; now += step) {
         reported = lq_power_key_hold(now >= 1000 && now < up, reported, now, 420, &until);
         const bool sleeping = answered && now >= answered && now < answered + 100;
-        if (lq_power_press_unanswered(&p, reported, now, now >= lit && !sleeping, answered && now >= answered, 1000, 700)) {asked = now; ++times;}
+        if (lq_power_press_unanswered(&p, reported, now, now >= lit, sleeping, 0, answered && now >= answered, 1000, 700)) {asked = now; ++times;}
     }
     check(times <= 1, "asked for once");
     return asked;
@@ -76,6 +76,18 @@ int main(void) {
         check((open & 0xff) == 0x7e, "open: both edges, to this processor, not yet enabled");
         check((shut & ~0xffu) == (cfg & ~0xffu) && (open & ~0xffu) == (cfg & ~0xffu), "the other bits stay");
     }
+    struct lq_sleep_report report = {3600000, 0, "power", 0, LqPending};
+    lq_sleep_sample(&report, 5000000, 4450000, 3600000, false);
+    check(report.ma == 550 && report.state == LqValid, "dual gauge average");
+    lq_sleep_sample(&report, 5000000, 4450000, 3600000, true);
+    check(!report.ma && report.state == LqExternal, "external supply");
+    lq_sleep_sample(&report, -1, 0, 3600000, false);
+    check(report.state == LqMissing, "missing gauge");
+    lq_sleep_sample(&report, 100, 200, 3600000, false);
+    check(report.state == LqMissing, "gauge increased");
+    report.wait_ms = 500;
+    lq_sleep_sample(&report, 200, 100, 501, false);
+    check(report.state == LqShort, "brief wait");
     // The ninth start: slept by the power key with the lid open, the lid's pin interrupted at once and every wait ended within 1 ms.
     bool was_closed = false;
     for (unsigned i = 0; i < 5; ++i) check(!lq_sleep_lid_wakes(false, &was_closed), "an open lid that did not move wakes nothing");
@@ -107,6 +119,15 @@ int main(void) {
             check(!unanswered(up, 1100, 0, step), "a press that lights the panel asks for nothing");
         }
         check(!unanswered(2100, 0, 0, step) && !unanswered(6000, 0, 0, step), "a long press belongs to the restart dialog");
+    }
+    for (unsigned mode = 0; mode < 6; ++mode) {
+        struct lq_power_press p = {0};
+        check(!lq_power_press_unanswered(&p,true,1000,true,false,UINT32_MAX,7,1000,700),"press");
+        check(!lq_power_press_unanswered(&p,false,1420,false,false,0,7,1000,700),"release after fade");
+        if (mode == 4) check(!lq_power_press_unanswered(&p,true,1600,false,false,0,7,1000,700),"second press wakes");
+        check(lq_power_press_unanswered(&p,false,2120,mode==1,mode==2,mode==1 ? 1 : mode==5 ? 2 : 0,
+                                        mode==3 ? 8 : 7,1000,700)==(mode==0),"dark fallback, relight, sleep or cancel");
+        check(!lq_power_press_unanswered(&p,false,3000,false,false,0,7,1000,700),"one request only");
     }
     // The ninth start: the display asked for darkness and, 3.5 s later, for light, 26 s before the system said that it was awake.
     check(lid_backlight_relit(0, 2047, true, false), "light asked for after darkness ends the hold of a sleep not reached");

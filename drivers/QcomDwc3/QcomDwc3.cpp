@@ -89,7 +89,11 @@ public:
     }
     Rpmh(const Rpmh &) = delete;
     Rpmh &operator=(const Rpmh &) = delete;
-    bool ready() const {return db && dbw.va && rsc.va;}
+    bool ready() const {
+        // A DDR request can outlive its lock on timeout. Do not reprogram a busy TCS.
+        return guard.ready() && db && dbw.va && rsc.va &&
+               (rsc.va[(0xd00 + kOwnedTcs * layout.tcs_stride + layout.status) / 4] & 1u);
+    }
     bool find(const char *name, QcomRpmhResource *out) const {return !qcom_cmd_db_find(db, kCmdDbSize, name, out);}
     void send(uint32_t address, uint32_t value) {
         QcomRpmhWrite writes[16];

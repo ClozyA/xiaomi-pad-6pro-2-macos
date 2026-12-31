@@ -97,8 +97,8 @@ if 'fangjiejiee/xiaomi-pad-6pro-2-macos' in profile or 'github: "ClozyA/xiaomi-p
 if 'mirror_manifest: "https://cnb.cool/ClozyAA/xiaomi-pad-6pro-2-macos/-/releases/latest/download/installer.json"' not in profile:
     raise SystemExit('FAIL: MiPadTools CNB mirror_manifest is missing')
 patches = sorted((ROOT / 'status').glob('*.patch'))
-if [p.name[:5] for p in patches] != [f'{i:04d}-' for i in range(1, 12)] or [p.name for p in patches[-2:]] != [
-        '0010-never-collapse.patch', '0011-keep-in-bar-switch.patch']:
+if [p.name[:5] for p in patches] != [f'{i:04d}-' for i in range(1, 13)] or [p.name for p in patches[-3:]] != [
+        '0010-never-collapse.patch', '0011-keep-in-bar-switch.patch', '0012-sleep-report.patch']:
     raise SystemExit('FAIL: unexpected MiPadTools patch sequence')
 refresh = (ROOT / 'status/0009-refresh.patch').read_text()
 assert 'if (!ErhaiBootRequest(_profile.bootSwitch, @"refresh-keep", NO, &keepError))' in refresh
@@ -117,7 +117,12 @@ if not directory or directory[1] != 'Application Support/xiaomi-pad-6pro-2-macos
 targets = re.search(r'boot_switch:\s*\{.*?targets:\s*\[(.*?)\]', profile, re.S)
 if not targets or re.findall(r"""\bid\s*:\s*["']([^"']+)["']""", targets[1]) != ['fastboot', 'update']:
     raise SystemExit('FAIL: MiPadTools must offer Fastboot and Update targets')
-checks += 4
+sleep = (ROOT / 'status/0012-sleep-report.patch').read_text()
+publisher = (ROOT / 'package/LiuqinStatus.cpp').read_text()
+for key in ("sleep-report", "wait-ms", "wake", "state", "ma"):
+    assert f'@"{key}"' in sleep and f'"{key}"' in publisher, key
+assert 'case 4:' in sleep and 'if (!_sleepItem.hidden)' in sleep
+checks += 10
 named = re.findall(r'\{ iokit: "(\w+)", key: "([^"]+)"', profile)
 named += [('LiuqinStatus', re.search(rf'\b{k}: "([^"]+)"', profile)[1]) for k in ('request', 'pending')]
 for name, key in named:

@@ -73,6 +73,13 @@ static PongGpuGmuDevice gmu;
 static IOLock *g_dcvs_lock = nullptr;
 static unsigned g_gpu_cur = PongAdrenoPowerLevelCount;
 static bool g_gpu_vote_dirty = false;
+// Cumulative sleep vote outcomes: acknowledged, timeout, other error, already at minimum.
+extern "C" {uint32_t liuqin_gpu_sleep_votes[4];}
+static void noteSleepVote(int result)
+{
+    const unsigned index = result == PongGpuSuccess ? 0 : result == PongGpuTimeout ? 1 : 2;
+    __atomic_fetch_add(&liuqin_gpu_sleep_votes[index], 1u, __ATOMIC_RELAXED);
+}
 static bool g_gpu_reset_baseline = false;
 static bool g_gmu_power_ready = false;
 static PongAdrenoSmmuSession context;
@@ -825,7 +832,9 @@ static void gpu_dcvs_loop(void *, wait_result_t)
         pacing = !screen_off && !sleeping && (!idle || t < touch_end);
         if (want != cur || vote_dirty) {
             const unsigned bus = PongAdrenoPowerLevels[PongAdrenoPowerLevelCount - want].bus;
-            if (PongAdrenoGmuVotePerfLevel(&gmu, want, bus) == PongGpuSuccess) {
+            const auto result = PongAdrenoGmuVotePerfLevel(&gmu, want, bus);
+            if (sleeping) noteSleepVote(result);
+            if (result == PongGpuSuccess) {
                 g_gpu_cur = cur = want;
                 vote_dirty = false;
                 native_gpu_dcvs[1] = cur;
@@ -875,7 +884,9 @@ extern "C" void sheng_gpu_sleep_quiesce(void)
     g_gpu_reset_baseline = true;
     if (g_gpu_cur != 1u || g_gpu_vote_dirty) {
         const unsigned bus = PongAdrenoPowerLevels[PongAdrenoPowerLevelCount - 1].bus;
-        if (PongAdrenoGmuVotePerfLevel(&gmu, 1u, bus) == PongGpuSuccess) {
+        const auto result = PongAdrenoGmuVotePerfLevel(&gmu, 1u, bus);
+        noteSleepVote(result);
+        if (result == PongGpuSuccess) {
             g_gpu_cur = 1u;
             g_gpu_vote_dirty = false;
             native_gpu_dcvs[1] = 1u;
@@ -884,6 +895,8 @@ extern "C" void sheng_gpu_sleep_quiesce(void)
             g_gpu_vote_dirty = true;
             native_gpu_dcvs[3] = native_gpu_dcvs[3] + 1;
         }
+    } else {
+        __atomic_fetch_add(&liuqin_gpu_sleep_votes[3], 1u, __ATOMIC_RELAXED);
     }
     if (g_dcvs_lock) IOLockUnlock(g_dcvs_lock);
 }

@@ -144,6 +144,8 @@ void sampleTemperatures() {
     for (unsigned g = 0; g < THERMAL_GROUPS; ++g) {
         if (now[g] != THERMAL_NONE && (native_thermal_peak[g] == THERMAL_NONE || now[g] > native_thermal_peak[g])) native_thermal_peak[g] = now[g];
     }
+    native_thermal_info[1] = native_thermal_info[1] + 1;
+    native_thermal_info[0] = 2;
 }
 
 // The busiest CPU of each domain over the time since the last sample, in per mille; false when there is no interval to measure over.
@@ -326,8 +328,6 @@ extern "C" void sheng_thermal_sample(void) {
     if (!gReady || __atomic_test_and_set(&gBusy, __ATOMIC_ACQUIRE)) return;
     sampleTemperatures();
     sampleDomains();
-    native_thermal_info[1] = native_thermal_info[1] + 1;
-    native_thermal_info[0] = 2;
     __atomic_clear(&gBusy, __ATOMIC_RELEASE);
 }
 

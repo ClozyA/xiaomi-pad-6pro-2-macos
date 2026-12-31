@@ -47,12 +47,13 @@ series = (PATCHES / "series").read_text(encoding="utf-8").splitlines()
 if series.index(EDGE) >= series.index(CCIDX):
     raise SystemExit("edge must precede ccidx")
 edge, ccidx = list(hunks(EDGE)), list(hunks(CCIDX))
-# Apply the overlapping hunk literally, including its context and removed lines.
+# Apply the overlapping hunks literally, including context and removed lines.
 prim = next(new for path, _, new in edge if "\nsched_pick_idle_cpu(" in new)
-path, before, after = ccidx[0]
-if not path.endswith("/sched_prim.c") or prim.count(before) != 1:
-    raise SystemExit("ccidx idle hunk does not match edge output")
-prim = prim.replace(before, after)
+for idx in (0, 1):
+    path, before, after = ccidx[idx]
+    if not path.endswith("/sched_prim.c") or prim.count(before) != 1:
+        raise SystemExit(f"ccidx hunk {idx} does not match edge output")
+    prim = prim.replace(before, after)
 clutch = "\n".join(new for path, _, new in edge if path.endswith("/sched_clutch.c"))
 rt = "\n".join(new for path, _, new in ccidx if path.endswith("/sched_rt.c"))
 
@@ -95,16 +96,23 @@ int main(void) {
     for (unsigned subset = 0; subset < 16; ++subset) {
         uint64_t map = subset << 4;
         uint64_t gold = map & 0x70;
+        sheng_sched_low_power = 0;
         int rt_expected = (map & 0x80) ? 7 : (gold ? lsb_first(gold) : -1);
         assert(sheng_rt_pick_p_cpu(map) == rt_expected);
+        /* In low-power mode, RT prefers idle Gold cores before waking Prime CPU 7. */
+        sheng_sched_low_power = 1;
+        int rt_lp_expected = gold ? lsb_first(gold) : (map ? 7 : -1);
+        assert(sheng_rt_pick_p_cpu(map) == rt_lp_expected);
+        sheng_sched_low_power = 0;
         /* Fallback for any non-0xF0 bit remains lsb_first(map), never -1. */
         assert(sheng_rt_pick_p_cpu(1ULL << 2) == 2);
-        for (int mode = 0; mode < 3; ++mode) {
+        for (int mode = 0; mode < 4; ++mode) {
             reserved = mode == 1;
-            sheng_sched_low_power = mode == 2;
-            t->role = mode == 2 ? 1 : 2;
-            t->sched_pri = mode == 2 ? BASEPRI_DEFAULT : 79;
-            int expected = (mode == 0) ? rt_expected : (gold ? lsb_first(gold) : (map ? 7 : -1));
+            sheng_sched_low_power = mode >= 2;
+            /* mode 0: normal WS, mode 1: render-reserved WS, mode 2: low-power WS/FG, mode 3: low-power GPU render */
+            t->role = mode == 3 ? 3 : 2;
+            t->sched_pri = mode == 3 ? 47 : 79;
+            int expected = (mode == 0 || mode == 3) ? rt_expected : (gold ? lsb_first(gold) : (map ? 7 : -1));
             assert(sched_pick_idle_cpu(p, map, -1, false, t) == expected);
             uint64_t reached = 0;
             for (int last = 3; last <= 7; ++last) {
@@ -112,9 +120,10 @@ int main(void) {
                 assert(cpu == -1 || (cpu >= 4 && cpu <= 7));
                 if (cpu >= 0) reached |= 1ULL << cpu;
             }
-            uint64_t expected_reached = (mode == 0) ? ((map & 0x80) ? 0x80 : gold) : (gold ? gold : map);
+            uint64_t expected_reached = (mode == 0 || mode == 3) ? ((map & 0x80) ? 0x80 : gold) : (gold ? gold : map);
             assert(reached == expected_reached);
         }
+        sheng_sched_low_power = 0;
         t->role = 0;
         p->recommended_bitmask = map;
         bool parked = map != 0 && !(map & 0x40);

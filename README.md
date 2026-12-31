@@ -6,7 +6,7 @@
 
 小米平板 6 Pro（`liuqin`，骁龙 8+ Gen 1）直接运行 macOS 27，支持触屏、弹出式屏幕键盘和键盘保护套。不是虚拟机、远程桌面或模拟器：macOS 的内核直接运行在平板上。
 
-![macOS](https://img.shields.io/badge/macOS-27.3_beta-lightgrey) ![设备](https://img.shields.io/badge/liuqin-12_GB_%2B_512_GB_TM-orange) [![父项目](https://img.shields.io/badge/upstream-fangjiejiee%2F0.2.6-brightgreen)](https://github.com/fangjiejiee/xiaomi-pad-6pro-2-macos) [![许可](https://img.shields.io/badge/license-BSD--2--Clause--Patent-blue)](LICENSE)
+![macOS](https://img.shields.io/badge/macOS-27.3_beta-lightgrey) ![设备](https://img.shields.io/badge/liuqin-12_GB_%2B_512_GB_TM-orange) [![父项目](https://img.shields.io/badge/upstream-fangjiejiee%2F0.4.10-brightgreen)](https://github.com/fangjiejiee/xiaomi-pad-6pro-2-macos) [![许可](https://img.shields.io/badge/license-BSD--2--Clause--Patent-blue)](LICENSE)
 
 [本仓库优化说明](#本仓库优化说明) · [支持状态](#支持状态) · [支持的机型](#支持的机型) · [安装](#安装) · [关于 Mac & Android 双系统](#关于-mac--android-双系统) · [关于更新](#关于更新) · [更新历史](#更新历史) · [鸣谢](#鸣谢)
 

@@ -1234,7 +1234,11 @@ bool publishService() {
     stage(56);
     gAudio.ampLock = IOLockAlloc();
     thread_t monitor;
-    if (!gAudio.ampLock || kernel_thread_start(monitorAmps, nullptr, &monitor) != KERN_SUCCESS) {fail(59); return;}
+    if (!gAudio.ampLock || kernel_thread_start(monitorAmps, nullptr, &monitor) != KERN_SUCCESS) {
+        if (gAudio.ampLock) {IOLockFree(gAudio.ampLock); gAudio.ampLock = nullptr;}
+        fail(59);
+        return;
+    }
     thread_deallocate(monitor);
     if (gAudio.toneMs) playTone();
     if (gAudio.mode & 4) micBringUp();

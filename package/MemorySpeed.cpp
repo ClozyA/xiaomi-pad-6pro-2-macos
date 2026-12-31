@@ -72,6 +72,8 @@ bool request(uint32_t rate) {
     if (!n) return false;
     for (unsigned i = 0; i < n; ++i) wr32(gRsc, kRscTcs + writes[i].offset, writes[i].value);
     bool idle = false;
+    // Most RPMh TCS transactions finish in well under 100 us; poll briefly before sleeping.
+    for (unsigned i = 0; i < 15 && !idle; ++i) {IODelay(20); idle = rd32(gRsc, tcs + gLayout.status) & 1u;}
     for (unsigned i = 0; i < 5 && !idle; ++i) {IOSleep(1); idle = rd32(gRsc, tcs + gLayout.status) & 1u;}
     if (!idle) liuqin_memory_stats[3] = liuqin_memory_stats[3] + 1;
     const unsigned m = qcom_rpmh_finish(&gLayout, kTcs, writes, 16);

@@ -38,6 +38,7 @@ extern "C" {
 extern volatile uint32_t native_thermal_info[9] __attribute__((weak_import));
 extern volatile int32_t native_thermal_now[THERMAL_GROUPS] __attribute__((weak_import));
 bool sheng_thermal_snapshot(int32_t out[THERMAL_GROUPS]) __attribute__((weak_import));
+bool sheng_thermal_status(int32_t out[THERMAL_GROUPS]) __attribute__((weak_import));
 void sheng_thermal_sample(void) __attribute__((weak_import));
 int proc_selfpid(void);
 // This file's classes: the build takes the initializer out of __mod_init_func, the probe runs it.
@@ -64,7 +65,12 @@ unsigned currentLevel() {
     for (unsigned g = 0; g < THERMAL_GROUPS; ++g) groups[g] = THERMAL_NONE;
     bool sampled = false;
     uint32_t samples = 0;
-    if (sheng_thermal_sample && &native_thermal_info[0] && &native_thermal_now[0]) {
+    if (sheng_thermal_status && &native_thermal_info[0]) {
+        const bool fresh = sheng_thermal_status(groups);
+        sampled = native_thermal_info[0] == 2;
+        samples = native_thermal_info[1];
+        if (!fresh && (!sampled || !sheng_thermal_snapshot || !sheng_thermal_snapshot(groups))) return gLevel.level;
+    } else if (sheng_thermal_sample && &native_thermal_info[0] && &native_thermal_now[0]) {
         sheng_thermal_sample();
         sampled = native_thermal_info[0] == 2;
         samples = native_thermal_info[1];

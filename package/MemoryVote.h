@@ -16,7 +16,7 @@ enum {
     kMemoryFast = 13085937,     /* kB/s at one of the four channels: the highest of the memory's rates */
     kMemoryRest = 8171875,      /* 2092 MHz: what the bootloader leaves, by the measured 27 GB/s; the panel and USB live on it too */
     kMemoryBusy = 2000,         /* two processors' worth of work, per mille of one */
-    kMemoryHoldMs = 1000,
+    kMemoryHoldMs = 400,
 };
 
 struct memory_bcm {uint32_t address, unit; uint16_t width; uint8_t domain;};

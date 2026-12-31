@@ -424,7 +424,7 @@ static inline uint32_t sheng_cpufreq_panel_off_rec_mask(
         return 0xffu;
     }
     if (park_mode == SHENG_CPUFREQ_PANEL_PARK_ECORES) {
-        return 0x07u;
+        return 0x0fu;
     }
     return 0x01u;
 }

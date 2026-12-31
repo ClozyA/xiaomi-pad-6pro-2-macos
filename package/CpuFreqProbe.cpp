@@ -137,6 +137,7 @@ struct Window {
     int voted;          // level written, -1 none
     uint32_t votedKHz;
     uint32_t preKHz;    // domain state the first time it read enabled, before the vote
+    bool perCore;       // cached kRegDcvsCtrl bit 0
 };
 Window gDomain[3], gL3;
 unsigned gMode;
@@ -260,6 +261,7 @@ void buildL3Levels() {
 void buildLevels(unsigned d) {
     Levels &l = gLevels[d];
     readLevels(l, gDomain[d].va, true);
+    gDomain[d].perCore = (rd32(gDomain[d].va, kRegDcvsCtrl) & 1u) != 0;
     // Drop the levels under the floor, keeping at least the highest.
     unsigned first = 0;
     while (first + 1 < l.count && l.khz[first] < gFloorKHz) ++first;
@@ -271,7 +273,7 @@ void setLevel(unsigned d, unsigned at) {
     Window &w = gDomain[d];
     const uint32_t level = gLevels[d].index[at];
     wr32(w.va, kRegPerfState, level);
-    if (rd32(w.va, kRegDcvsCtrl) & 1)
+    if (w.perCore)
         for (unsigned c = 1; c < kDomainCpus[d]; ++c) wr32(w.va, kRegPerfState + c * 4, level);
     w.voted = (int)level;
     w.votedKHz = gLevels[d].khz[at];
@@ -439,14 +441,13 @@ void governorThread(void *, wait_result_t) {
         const bool framing = !screenOff && !sleeping && (t < frameEnd);
         if (framing) native_cpufreq_frame[1] = native_cpufreq_frame[1] + 1;
         const bool boost = !screenOff && !sleeping && (t < boostEnd);
-        // Serialize DDR with sleep quiesce and the CPU/L3 decisions for this sample.
-        liuqin_memory_speed(busyAll, boost, screenOff || sleeping, ns);
         rec.flags = (boost ? 1 : 0) | (framing ? 2 : 0);
         auto &cur = gCur;
         for (unsigned d = 0; d <= 3; ++d) {
-            // Vote L3 last, even when the final CPU domain is disabled.
+            // Vote L3 and DDR after CPU domains so an RPMh wait never delays CPU upshifts.
             if (d == 3) {
                 updateL3(ready, screenOff, sleeping, l3Ready, l3Down);
+                liuqin_memory_speed(busyAll, boost, screenOff || sleeping, ns);
                 break;
             }
             Window &w = gDomain[d];

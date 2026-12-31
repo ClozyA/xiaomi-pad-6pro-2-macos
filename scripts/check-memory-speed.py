@@ -79,9 +79,9 @@ int main(void) {
     struct memory_want w = {0};
     assert(!memory_fast(&w, 1900, 0, 0, 16) && memory_fast(&w, 2000, 0, 0, 16));
     unsigned held = 0; while (memory_fast(&w, 100, 0, 0, 16)) ++held;
-    assert(held >= 61 && held <= 63);
+    assert(held >= (kMemoryHoldMs / 16) - 1 && held <= (kMemoryHoldMs / 16) + 1);
     assert(memory_fast(&w, 0, 1, 0, 16) && !memory_fast(&w, 8000, 1, 1, 64) && !memory_fast(&w, 0, 0, 0, 16));
-    puts("memory speed: damaged tables and the hold of a second are right");
+    puts("memory speed: damaged tables and the hold window are right");
 }
 """
 

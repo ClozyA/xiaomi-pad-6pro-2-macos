@@ -68,7 +68,7 @@ void liuqin_status_probe(void);
 }
 
 static uint64_t cpuSnapshot(uint64_t votes[3], uint64_t states[3]) {
-    for (;;) {
+    for (unsigned attempt = 0; attempt < 64; ++attempt) {
         const uint32_t seq = __atomic_load_n(&native_cpufreq_seq, __ATOMIC_ACQUIRE);
         if (seq & 1) continue;
         const uint64_t ns = __atomic_load_n(&native_cpufreq_sum_ns, __ATOMIC_RELAXED);
@@ -79,6 +79,7 @@ static uint64_t cpuSnapshot(uint64_t votes[3], uint64_t states[3]) {
         __atomic_thread_fence(__ATOMIC_ACQUIRE);
         if (seq == __atomic_load_n(&native_cpufreq_seq, __ATOMIC_RELAXED)) return ns;
     }
+    return 0;
 }
 
 class LiuqinStatus : public IOService {
@@ -120,22 +121,23 @@ class LiuqinStatus : public IOService {
         uint64_t votes[3], states[3];
         const uint64_t ns = cpuSnapshot(votes, states);
         for (unsigned d = 0; d < 3; ++d) {
+            char key[24];
+            const uint32_t heat = native_heat_limit_pm[d];
+            if (heat < limit) limit = heat;
+            snprintf(key, sizeof key, "heat-cpu%u", d);
+            number(key, heat);
+            if (native_cpufreq_max[d]) {snprintf(key, sizeof key, "cpu%u-max-mhz", d); number(key, native_cpufreq_max[d]);}
+            if (!ns) continue;
             const uint64_t sum = votes[d];
             const uint32_t mhz = lq_mean_mhz(sums[d], sum, sumNs, ns);
             const uint64_t state = states[d];
             const uint32_t actual = lq_mean_mhz(stateSums[d], state, sumNs, ns);
             sums[d] = sum;
             stateSums[d] = state;
-            char key[24];
-            const uint32_t heat = native_heat_limit_pm[d];
-            if (heat < limit) limit = heat;
-            snprintf(key, sizeof key, "heat-cpu%u", d);
-            number(key, heat);
             if (actual) {snprintf(key, sizeof key, "cpu%u-actual-mhz", d); number(key, actual);}
             if (mhz) {snprintf(key, sizeof key, "cpu%u-mhz", d); number(key, mhz);}
-            if (native_cpufreq_max[d]) {snprintf(key, sizeof key, "cpu%u-max-mhz", d); number(key, native_cpufreq_max[d]);}
         }
-        sumNs = ns;
+        if (ns) sumNs = ns;
         number("power-mode", sheng_power_read_mode());
         number("launch-cpu", liuqin_cpu_launch_count());
         number("launch-gpu", liuqin_gpu_launch_count());

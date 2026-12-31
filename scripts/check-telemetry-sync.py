@@ -76,6 +76,7 @@ void cumulative() {
         for (unsigned i = 0; i < reads / 2; ) {
             uint64_t votes[3], states[3];
             const auto ns = cpuSnapshot(votes, states);
+            if (!ns) continue;
             assert(ns >= prev);
             if (ns == prev) continue;
             ++i;

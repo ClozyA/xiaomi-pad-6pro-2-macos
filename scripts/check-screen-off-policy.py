@@ -458,6 +458,8 @@ def simulate(cpu):
     publish = function(PACKAGE / "AppleARMBacklight.cpp", "publishBrightness")
     wait = cpu[cpu.index("__atomic_exchange_n(&gPanelWake"):cpu.index("uint64_t busy[3]")]
     feedback = cpu[cpu.index("if (!screenOff && !sleeping && boostAbs"):cpu.index("rec.flags =")]
+    ddr_start = cpu.index("liuqin_memory_speed(", cpu.index("updateL3("))
+    feedback += "\n        " + cpu[ddr_start:cpu.index(";", ddr_start) + 1] + "\n"
     program = HOST.replace("// POLICY", policy).replace("// HELPERS", helpers).replace("// PUBLISH", publish)
     program = program.replace("// WAIT", wait).replace("// FEEDBACK", feedback)
     windows = os.name == "nt"

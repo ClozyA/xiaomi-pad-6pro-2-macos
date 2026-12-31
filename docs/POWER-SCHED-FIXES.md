@@ -107,11 +107,11 @@ Windows Python 3.13 + MinGW 下，`scripts/check-telemetry-sync.py` 读取温度
 ### 改动
 
 - `patches/xnu-12377/sheng-edge-prime-cpu.patch` 与 `sheng-cpu-sched-ccidx.patch`：恢复无活跃 GPU 渲染线程（`!prime_reserved && !low_power`）时允许 WindowServer（`role == 2`）使用 Prime X2（CPU7）的原设计；在 `prime_reserved` 或 `low_power` 时仍把选核分散到 SM8475 全部三颗 Gold（`cpu4–6`，`0x70`），避免坍缩到单核 `cpu4`。
-- `sheng_rt_pick_p_cpu` 保持 `Prime 7 -> Gold 0x70 -> lsb_first(map)` 顺序与兜底，仅修 SM8475 掩码不翻转原 RT 策略。
+- `sheng_rt_pick_p_cpu` 在常规模式下保持 `Prime 7 -> Gold 0x70 -> lsb_first(map)` 顺序与兜底；低电量模式（`sheng_sched_low_power != 0`）下改为 `Gold 0x70 -> Prime 7 -> lsb_first(map)`，与 FG/WindowServer 一起优先使用 Gold 核（活跃 GPU 渲染线程仍保留 Prime）。
 
 ### 主机验证
 
-`scripts/check-sched-topology.py`（37 hunk、补丁叠加及全部 16 种 SM8475 P 核子集 × 3 种模式 + RT 兜底）通过。尚未上机验证。
+`scripts/check-sched-topology.py`（40 hunk、补丁叠加及全部 16 种 SM8475 P 核子集 × 4 种模式 + 常规/低电量 RT 兜底）通过。尚未上机验证。
 
 ## 08 · 缩短 CPU 与 GPU 默认输入提频时长
 

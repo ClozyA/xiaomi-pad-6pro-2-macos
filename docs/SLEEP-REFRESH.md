@@ -114,6 +114,32 @@
 
 按相同环境跟踪 7%、5%、3%、1%/h 阶段目标，均为工程目标，未承诺节电比例。涉及电源域变化的版本需获准后先临时启动，逐项对照，验证至少 100 次睡眠唤醒、无线、音频、触控、GPU 恢复与长时待机。
 
+## 第二阶段暂停记录（基线 c90b6b7）
+
+[#19 亮屏调度优化](https://github.com/ClozyA/xiaomi-pad-6pro-2-macos/issues/19) 已完成源码走查与测试范围梳理。暂停时没有修改 CPU、GPU 调度代码或参数，没有执行第二阶段的两轮自查与改动后回放。上面的数值来自早期基线，恢复工作时先在当前提交重测。
+
+### 已核对的路径
+
+- [CPU 调频](../package/CpuFreqProbe.cpp) 把触控与键盘盖计数相加。输入默认保频 300 ms，两个性能域都会请求当前允许的最高档。TurnipMetal 非空提交和 m2v 计数汇入 `gpuSubmits()`，四个采样窗口里两次变化就续期 300 ms。活跃采样在 60/120 Hz 下约为 16/8 ms，四个窗口覆盖的时间不同。
+- [GPU 调频](../drivers/LiuqinAdreno/PongAdrenoPlatform.cpp) 读取 GMU 忙时与环形队列指针。现有活动判断和空闲唤醒升频共用信号，轻任务也可能启动 580 MHz、50 ms 的保频。日常输入下限为 710 MHz、300 ms。睡眠最低档、投票失败重试和恢复后计数基线必须保留。
+- [触控](../package/HidInputProbe.cpp) 的事件 6 与[键盘盖](../package/LiuqinKeyboard.cpp) 的活动报告分别计数。键盘盖包括按键和触控板。连续报告只能作为交互强度的线索，不能直接认定为滚动。[InputWake](../package/InputWake.h) 用一次有效输入授权一次 Metal 客户端启动延长，低电量模式下不启动该延长。
+- [GpuSchedStats](../package/GpuSchedStats.h) 的 pending 和 running 可辅助判断排队压力。两者分别读取，需考虑同步等待、任务重放和缺少 Turnip 统计的路径。不能仅凭 pending 非零就长期保频。
+
+### 恢复工作时的顺序
+
+1. 先保留 60/120 Hz 基线。回放 32/33/40/48 ms 提交间隔和 0.5 ms 短任务，改变初始相位并加入定时抖动。记录保频覆盖率、请求档位和高负载升档延迟。
+2. CPU 用时间跨度和负载、队列压力共同判定帧保频，区分普通输入、连续触控和启动。优先减少轻载 X2 保频。GPU 分开处理活动检测和唤醒保频，短任务完成且队列空时不追加完整升频。保留持续重载、温控、低电量上限、启动参数覆盖和 120 Hz 选择。
+3. 同步更新提取生产代码片段的主机测试。重点检查 `check-gpu-feedback.py`、`check-gpu-levels.py`、`check-input-boost.py`、`check-refresh.py`、`check-cpufreq-idle.py`、`check-screen-off-policy.py`、`check-l3-sleep-power.py` 和 `check-telemetry-sync.py`。覆盖丢帧、队列阻塞、长空闲、睡眠取消和唤醒首帧。
+4. 两轮自查后按相同条件比较结果，运行全量主机回归及移植记录检查，通过后再提交。第二阶段不发版，实机数据另行验收。
+
+## 0.4.2 构建失败记录
+
+[安装包运行 53008313148](https://github.com/ClozyA/xiaomi-pad-6pro-2-macos/actions/runs/53008313148/job/164131506109) 在 `c90b6b7` 的 macOS 打包任务中失败。两分支主机测试和源码同步通过。MiPadTools 的构建、测试和签名验证已完成。驱动编译中断后，安装器组装被跳过。
+
+首个阻断错误在 [DisplayTimingProbe.cpp 第 98、100 行](../package/DisplayTimingProbe.cpp#L98)。`liuqin_display_sleep_audit()` 的四次 `intf(...)` 调用与 XNU 导出头 `libkern/zconf.h:300` 的全局类型 `typedef int FAR intf` 重名。函数定义见 [TmDsi.h 第 15 行](../package/TmDsi.h#L15)。诊断默认关闭仍须编译。日志末尾 `kernel-bootstrap.log` 的预链接失败属于构建脚本获取编译记录的引导步骤。
+
+四处调用已限定为 `liuqin::tm::intf(...)`。`scripts/check-sleep-diagnostics.py` 在主机上用同名全局类型编译睡眠诊断代码，覆盖这次名称冲突。完整 XNU 构建和实机睡眠唤醒仍需单独验证。
+
 ## 主机验证范围
 
 `scripts/run-host-checks.py` 包含短按时序、双电量计判定、GPU 最低档投票、DDR 故障注入、Wi-Fi 退出和只读显示采样约束。Windows 主机不能验证 macOS 内核链接、显示寄存器、实际放电或 MiPadTools 原生交互。

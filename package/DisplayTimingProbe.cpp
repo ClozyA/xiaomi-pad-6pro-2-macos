@@ -95,9 +95,9 @@ void liuqin_display_sleep_audit(void) {
     Mmio bus{};
     if (bus.open()) {
         IOLog("liuqin sleep: display intf=%x/%x dsi_ctrl=%x/%x period=%x/%x\n",
-              bus.read(intf(0) + kEnable), bus.read(intf(1) + kEnable),
+              bus.read(liuqin::tm::intf(0) + kEnable), bus.read(liuqin::tm::intf(1) + kEnable),
               bus.read(dsi(0) + kCtrl), bus.read(dsi(1) + kCtrl),
-              bus.read(intf(0) + kPeriod), bus.read(intf(1) + kPeriod));
+              bus.read(liuqin::tm::intf(0) + kPeriod), bus.read(liuqin::tm::intf(1) + kPeriod));
     } else IOLog("liuqin sleep: display mapping unavailable\n");
     bus.close();
 }

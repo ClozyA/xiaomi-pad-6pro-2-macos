@@ -15,6 +15,24 @@ audit = (PACKAGE / "DisplayTimingProbe.cpp").read_text(encoding="utf8").split(
 assert "bus.write" not in audit and "run(" not in audit and "bus.close()" in audit
 assert audit.index("liuqin_tm_scan_hz() != 120") < audit.index("enabled != 1") < audit.index("bus.open()")
 assert audit.count("bus.read(") == 6
+# XNU's libkern/zconf.h exports a global intf typedef. Compile the actual
+# WillSleep body in that scope so unqualified calls fail here, before packaging.
+audit_check = r"""
+typedef int intf;
+#include "TmDsi.h"
+namespace {
+using namespace liuqin;
+using namespace liuqin::tm;
+struct Mmio {
+    bool open() { return true; }
+    uint32_t read(uint32_t) const { return 0; }
+    void close() {}
+};
+}
+bool PE_parse_boot_argn(const char *, void *, unsigned);
+void IOLog(const char *, ...);
+extern "C" void liuqin_display_sleep_audit(void) {
+""" + audit + "\n}\n"
 code = r"""
 #include <cassert>
 #include "MemoryVote.h"
@@ -194,6 +212,10 @@ int main(){
 }
 """
 with tempfile.TemporaryDirectory() as work:
+    probe = Path(work) / "audit.cpp"
+    probe.write_text(audit_check, encoding="utf8")
+    subprocess.run([os.environ.get("CXX", "c++"), "-std=c++17", "-Werror", "-fsyntax-only",
+                    "-I", PACKAGE, probe], check=True)
     src = Path(work) / "sleep.cpp"
     src.write_text(code, encoding="utf8")
     obj = Path(work) / "rpmh.o"

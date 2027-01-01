@@ -18,6 +18,7 @@ static unsigned until(struct touch_reload *r, const uint8_t *frame, enum touch_r
 }
 
 int main(void) {
+    assert(TouchReloadDoze == 5);  // Retain ClozyA's existing doze recovery reason.
     memset(reset, 0x77, sizeof reset);
 
     // Only the opening counts, once, and a tablet that starts beneath its cover has one too.
@@ -35,6 +36,34 @@ int main(void) {
     assert(until(&r, watchdog, TouchReloadWatchdog, 100) == TOUCH_WATCHDOG_REPORTS);
     for (unsigned i = 1; i < TOUCH_WATCHDOG_REPORTS; ++i) assert(touch_reload_frame(&r, watchdog, 0) == TouchKeep);
     assert(touch_reload_frame(&r, finger, 1) == TouchKeep && touch_reload_frame(&r, watchdog, 0) == TouchKeep);
+
+    // A watchdog that no load helps (144 Hz): rarer and rarer, to a limit, and not as frames without a finger; a finger ends it.
+    r = (struct touch_reload){0};
+    unsigned reports = TOUCH_WATCHDOG_REPORTS;
+    for (unsigned i = 0; i < 12; ++i) {
+        assert(until(&r, watchdog, TouchReloadWatchdog, 1u << 20) == reports);
+        if (i < TOUCH_WATCHDOG_DOUBLINGS) reports *= 2;
+    }
+    assert(touch_reload_frame(&r, finger, 1) == TouchKeep && until(&r, watchdog, TouchReloadWatchdog, 100) == TOUCH_WATCHDOG_REPORTS);
+
+    // A real controller reset still reloads immediately during watchdog backoff.
+    r = (struct touch_reload){0};
+    assert(until(&r, watchdog, TouchReloadWatchdog, 100) == TOUCH_WATCHDOG_REPORTS);
+    assert(until(&r, reset, TouchReloadReset, 1) == 1);
+    // The cover opening resets both counters, preserving immediate recovery.
+    assert(touch_reload_lid(&r, true) == TouchKeep);
+    assert(!until(&r, watchdog, TouchKeep, 1000));
+    assert(touch_reload_lid(&r, false) == TouchReloadLid);
+    assert(until(&r, watchdog, TouchReloadWatchdog, 100) == TOUCH_WATCHDOG_REPORTS);
+    // Watchdog reports do not count as ordinary empty frames. Occasional valid
+    // finger reports reset the backoff; a short subsequent watchdog burst reloads.
+    r = (struct touch_reload){0};
+    for (unsigned i = 0; i < TOUCH_EMPTY_FRAMES - 1; ++i)
+        assert(touch_reload_frame(&r, none, 0) == TouchKeep);
+    assert(touch_reload_frame(&r, watchdog, 0) == TouchKeep);
+    assert(touch_reload_frame(&r, none, 0) == TouchReloadEmpty);
+    assert(touch_reload_frame(&r, finger, 1) == TouchKeep);
+    assert(until(&r, watchdog, TouchReloadWatchdog, 100) == TOUCH_WATCHDOG_REPORTS);
 
     // What start 24 showed: frames without a finger and no end. Every try that does not help makes the next one rarer.
     r = (struct touch_reload){0};

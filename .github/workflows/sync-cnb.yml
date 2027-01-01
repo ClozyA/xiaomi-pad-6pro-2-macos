@@ -85,17 +85,17 @@ jobs:
           gh release download "$TAG" --repo "${{ github.repository }}" --dir "$WORK/assets"
           ls -lh "$WORK/assets"
 
-          EXTRA_ARGS=()
+          SYNC_ARGS=(
+            --repo "$CNB_REPO"
+            --tag "$TAG"
+            --name "$TITLE"
+            --body-file "$WORK/body.md"
+            --assets-dir "$WORK/assets"
+          )
           if [ "$IS_PRE" = "1" ]; then
-            EXTRA_ARGS+=(--prerelease)
+            SYNC_ARGS+=(--prerelease --not-latest)
           fi
-          python3 scripts/sync-cnb-release.py \
-            --repo "$CNB_REPO" \
-            --tag "$TAG" \
-            --name "$TITLE" \
-            --body-file "$WORK/body.md" \
-            --assets-dir "$WORK/assets" \
-            "${EXTRA_ARGS[@]}"
+          python3 scripts/sync-cnb-release.py "${SYNC_ARGS[@]}"
 
           echo "=== Probe anonymous download URLs on CNB ==="
           for probe in \

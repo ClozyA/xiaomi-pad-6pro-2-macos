@@ -69,18 +69,27 @@ void restartTest() {
         m.bytes[NS_CELL] = NS_TM120;
         m.bytes[NS_CELL+1] = (unsigned char)~NS_TM120;
     };
-    for (int fault = 1; fault <= 10; ++fault) {
+    for (int where = 2; where <= 3; ++where) for (int fault = 1; fault <= 10; ++fault) {
         reset();
         if (fault <= 4) m.failWrite = fault;
         else m.failRead = fault - 4;
-        assert(next_commit(&c, 2, text, sizeof text) == (fault >= 5 && fault <= 7 ? 61 : 62));
+        assert(next_commit(&c, where, text, sizeof text) == (fault >= 5 && fault <= 7 ? 61 : 62));
         if (fault >= 5 && fault <= 7) assert(!m.writes);
         assert(m.bytes[BR_REBOOT_CELL] == 5 && ns_get(&c) == NS_TM120);
     }
     reset();
+    assert(next_commit(&c, 4, text, sizeof text) == 61 && !m.writes);
+    m.bytes[NS_CELL] = 7;
+    m.bytes[NS_CELL+1] = 0xf8;
+    assert(next_commit(&c, 3, text, sizeof text) == 61 && !m.writes);
+    reset();
+    assert(!next_commit(&c, 3, text, sizeof text));
+    assert(m.bytes[BR_REBOOT_CELL] == 1 && ns_get(&c) == NS_SETUP_PRE);
+    assert(!next_commit(&c, 0, text, sizeof text) && ns_get(&c) == NS_NONE);
+    reset();
     m.failWrite = 3;
     m.permanent = true;
-    assert(next_commit(&c, 2, text, sizeof text) == 63);
+    assert(next_commit(&c, 3, text, sizeof text) == 63);
     reset();
     m.failWrite = 2;
     assert(ns_set(&c, NS_NONE) == -2 && ns_get(&c) == NS_TM120);

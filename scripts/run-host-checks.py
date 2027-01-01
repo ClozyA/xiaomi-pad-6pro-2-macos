@@ -36,6 +36,7 @@ EXTERNAL = {
     "liuqin": "prepared uefi-sheng overlay, generated DTB and fdtget",
     "securetoken": "UniXNU AppleKeyStoreState sources, C++20 and OpenSSL",
     "start-stage": "qemu-system-aarch64, clang, ld.lld, llvm-objcopy and dtc",
+    "update-flow": "macOS MiPadTools test binary, QEMU and start-stage tools",
     "wifi-awdl-host": "Ath12kWifi/include/nw_abi.h via WifiAwdlCore.h",
     "wifi-control": "Ath12kWifi sources and shim, patch and clang",
 }

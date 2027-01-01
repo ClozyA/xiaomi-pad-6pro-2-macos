@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: BSD-2-Clause-Patent
 """Test TM512 UI and the real partition code on a sparse in-memory disk."""
 
+import io
 import os
 import runpy
 import sys
@@ -65,6 +66,11 @@ def check(fn):
 
 
 test = TestCase()
+order = ["0", "0.2.6-clozya", "0.4.1", "0.4.2-pre.1", "0.4.2-pre.2", "0.4.2-pre.10", "0.4.2", "0.4.3", "0.4.10"]
+for a, before in enumerate(order):
+    for b, after in enumerate(order):
+        assert (m["number_of"](before) < m["number_of"](after)) == (a < b), (before, after)
+assert m["number_of"]("0.2.6-clozya") == m["number_of"]("0.2.6")
 assert m["MIRROR_LATEST"] == "https://cnb.cool/ClozyAA/xiaomi-pad-6pro-2-macos/-/releases/latest/download/"
 assert m["RELEASE"] == "https://api.github.com/repos/ClozyA/xiaomi-pad-6pro-2-macos/releases/latest"
 assert m["LATEST"] == "https://github.com/ClozyA/xiaomi-pad-6pro-2-macos/releases/latest/download/"
@@ -80,6 +86,22 @@ with patch.object(m["net"], "fetch") as fetch:
         with patch.dict(i.newer.__globals__, MIRROR_LATEST=mirror, RELEASE=release, LATEST=latest), test.assertRaises(m["Refused"]):
             i.newer()
     fetch.assert_not_called()
+
+with patch.dict(os.environ):
+    os.environ.pop("INSTALLER_WISH", None)
+    for line, expected in (("quiet liuqin.wish=update-pre", "update-pre"), ("liuqin.wish=update", "update"),
+                           ("liuqin.wish=update-pre.1", ""), ("liuqin.wish=update liuqin.wish=update-pre", ""),
+                           ("xliuqin.wish=update-pre", ""), ("quiet", "")):
+        with patch.object(Path, "read_text", return_value=line):
+            assert m["wished"]() == expected
+    os.environ["INSTALLER_WISH"] = ""
+    with patch.object(Path, "read_text", return_value="liuqin.wish=update-pre"):
+        assert not m["wished"]()
+for tag in ("0.4.2-pre.0", "0.4.2-pre.01", "0.4.2-rc.1", "0.4.2-pre.4294967296", "4294967296.0.1",
+            "0.4.2-pre.1/other", "0.4.2-pre.1\0", "0.4.2-test", "0.04.2", "v0.4.2", None, 5):
+    assert not m["release_tag"](tag), tag
+assert m["release_tag"]("0.4.2-pre.4294967295")
+print("PASS: one-shot update channels and strict online tags")
 
 check(i.home)
 with patch.object(i, "newer") as newer:
@@ -178,6 +200,51 @@ with tempfile.TemporaryDirectory() as folder:
     latest = "latest/download/"
     pinned = "download/0.3.2/installer.img"
 
+    # Exercise preview discovery on all portable hosts, including failure before a download.
+    preview = "0.4.2-pre.10"
+    old = dict(meta, version="0.4.1", models=dict(memory=[12], touch=[1]))
+    current = dict(old, version=preview)
+    assets = [dict(name="installer.json", size=100, state="uploaded"),
+              dict(name="installer.img", size=len(blob), state="uploaded", digest="sha256:" + digest)]
+    release = dict(tag_name=preview, draft=False, prerelease=True, assets=assets)
+    listing = [dict(release, tag_name="0.4.2-pre.2"), release, dict(release, tag_name="9.0.0-pre.1", draft=True),
+               dict(release, tag_name="9.0.1", prerelease=True), dict(release, tag_name="9.0.2-pre.1", prerelease=False),
+               dict(release, tag_name="9.0.3-pre.1", assets=assets[:1]),
+               dict(release, tag_name="9.0.4-pre.1", assets=[assets[0], dict(assets[1], state="open")]),
+               dict(release, tag_name="9.0.5-pre.1", assets=[assets[0], dict(assets[1], size=0)])]
+    api = m["RELEASE"].removesuffix("/latest") + "?per_page=100"
+    pinned_url = m["MIRROR_LATEST"].removesuffix("latest/download/") + "download/" + preview + "/"
+    responses = {api: listing, m["MIRROR_LATEST"] + "installer.json": old, pinned_url + "installer.json": current}
+
+    def reply(url, **headers):
+        if url not in responses:
+            raise OSError("offline")
+        response = io.BytesIO(json.dumps(responses[url]).encode())
+        response.status = 200
+        return response
+
+    with patch.object(m["net"], "fetch", side_effect=reply) as get:
+        beta = m["Installer"](None, tab, None, previews=True)
+        assert beta.check_release("0.4.2-pre.2") == current
+        assert beta.files["installer.img"] == pinned_url + "installer.img"
+        assert [c.args[0] for c in get.call_args_list] == [m["MIRROR_LATEST"] + "installer.json", api, pinned_url + "installer.json"]
+        for invalid in (dict(current, version="0.4.2-pre.9"), dict(current, size=len(blob) + 1),
+                        dict(current, sha256="0" * 64), dict(current, models=dict(memory=[8], touch=[0, 1])),
+                        dict(current, models=dict(memory=[12], touch=[0]))):
+            responses[pinned_url + "installer.json"] = invalid
+            assert beta.check_release("0.4.2-pre.2") == old and not beta.files and not beta.places
+        responses.clear()
+        with test.assertRaises(OSError):
+            beta.check_release("0.4.1")
+        assert not beta.files and not beta.places and not beta.version
+        responses[m["MIRROR_LATEST"] + "installer.json"] = old
+        assert beta.check_release("0.4.0") == old
+        get.reset_mock()
+        with test.assertRaises(m["apple"].Invalid):
+            i.manifest("cnb", preview)
+        get.assert_not_called()
+    print("PASS: preview discovery, asset, version, size, digest and model gates, stable fallback and offline failure")
+
     class MirrorAndGitHub(http.server.BaseHTTPRequestHandler):
         manifest = json.dumps(meta).encode()
         offline = False
@@ -239,6 +306,20 @@ with tempfile.TemporaryDirectory() as folder:
             path = Path(folder) / "cnb.img"
             work = NS(report=lambda *a, **k: None)
             server = MirrorAndGitHub
+            # An accidental pre-release on Latest must fall back to the stable channel.
+            server.manifest = json.dumps(dict(meta, version="0.4.2-pre.1")).encode()
+            assert inst.check_release("0.3.1") == meta and inst.files["installer.img"] == base + "assets/installer.img"
+            # Confirm the stable update is pinned both with a current and a stale mirror.
+            for offered in ("0.4.2", "0.4.3"):
+                meta["version"] = offered
+                server.manifest = json.dumps(dict(meta, version="0.4.1")).encode()
+                assert inst.check_release("0.4.2-pre.1") == meta and inst.version == offered
+                assert inst.files["installer.img"] == base + "assets/installer.img"
+                server.manifest = json.dumps(meta).encode()
+                assert inst.check_release("0.4.2-pre.1") == meta and inst.version == offered
+                assert inst.files["installer.img"] == base + "cnb/download/" + offered + "/installer.img"
+            meta["version"] = "0.3.2"
+            print("PASS: pre.N ordering, stable-only updates, same-base and later stable releases")
             for bad in (b"<html>", b"{", b"[]", b'{"version":"0.3.2"}',
                         json.dumps(dict(meta, sha256="bad")).encode(), json.dumps(dict(meta, size=-1)).encode()):
                 server.manifest = bad

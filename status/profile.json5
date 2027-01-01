@@ -50,6 +50,9 @@
       { id: "update", label: { en: "Update", "zh-Hans": "更新" }, button: false,
         update: { en: "The tablet restarts into the installer, which looks for the new version. Join a Wi-Fi network there, then tap “下载并更新”. Your files, apps and settings stay.",
                   "zh-Hans": "平板会重启，直接打开安装程序。在那里连上 Wi‑Fi，再点“下载并更新”。你的文件、软件和设置都保留。" } },
+      { id: "update-pre", label: { en: "Update including betas", "zh-Hans": "更新（含测试版）" }, button: false,
+        update: { en: "The installer will check stable and beta releases. Join Wi-Fi, confirm the version, then tap “下载并更新”. Beta releases may be unstable.",
+                  "zh-Hans": "重启后，安装程序会检查正式版和测试版。连上 Wi‑Fi，核对版本后点“下载并更新”。测试版可能不稳定，请先备份。" } },
     ],
   },
 }

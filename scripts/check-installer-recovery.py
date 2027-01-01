@@ -394,7 +394,7 @@ class OnlineInstaller(unittest.TestCase):
         self.assertEqual((self.root / 'one').read_bytes(), b'a')
         self.assertEqual((self.root / 'two').read_bytes(), b'xyz')
 
-    def switch(self, *, status=0, failure=None, busy=False):
+    def switch(self, *, status=0, failure=None, busy=False, wrong=None):
         self.events = []
         ui = Mock()
         program = ui.program
@@ -429,13 +429,27 @@ class OnlineInstaller(unittest.TestCase):
                 self.enterContext(patch.object(os, 'chdir'))
                 restore = self.enterContext(patch.object(os, 'fchdir', create=True))
                 self.enterContext(patch.object(os, 'execve', side_effect=OSError('exec')))
-            with self.assertRaises(Refused if status else OSError if failure else subprocess.TimeoutExpired):
-                setup.Installer(ui, None, None).run(self.image)
+            with self.assertRaises(Refused if status or wrong else OSError if failure else subprocess.TimeoutExpired):
+                tablet = SimpleNamespace(present=SimpleNamespace(about={'version': '0.4.1'}), model=Mock())
+                tablet.model.lacks.return_value = 'wrong memory' if wrong == 'device' else ''
+                installer = setup.Installer(ui, tablet, None, previews=True)
+                installer.version = '0.4.2-pre.1'
+                version = '0.4.2-pre.2' if wrong == 'version' else installer.version
+                with patch.object(bootimage, 'Pack', return_value=SimpleNamespace(version=version, models={})):
+                    installer.run(self.image)
             if failure == 'exec':
                 restore.assert_called_once_with(77)
                 self.assertEqual([c.args[0] for c in chroot.call_args_list], [self.root, '.'])
             create.assert_called_once_with(dir='/run', prefix='new-')
             self.assertEqual(self.root.exists(), busy)
+
+    def test_wrong_version_before_mount(self):
+        self.switch(wrong='version')
+        self.assertEqual(self.events, [])
+
+    def test_wrong_device_before_mount(self):
+        self.switch(wrong='device')
+        self.assertEqual(self.events, [])
 
     def test_zstd_failure_before_mount(self):
         self.switch(status=1)
@@ -481,6 +495,16 @@ class Recovery(unittest.TestCase):
             self.enterContext(patch.object(os, 'open', binary_open))
             self.enterContext(patch.object(os, 'pread', pread, create=True))
             self.enterContext(patch.object(os, 'pwrite', pwrite, create=True))
+        elif sys.platform == 'darwin':
+            # The test uses a regular file. Darwin has neither Linux's
+            # BLKFLSBUF nor posix_fadvise. Keep fsync and real readback.
+            import fcntl
+
+            def no_cache(fd, request):
+                self.assertEqual(request, system.BLKFLSBUF)
+                return fcntl.fcntl(fd, fcntl.F_NOCACHE, 1)
+
+            self.enterContext(patch.object(system, 'fcntl', SimpleNamespace(ioctl=no_cache)))
         self.enterContext(patch.object(system, 'RESERVE', system.MIB))
         self.path = folder / 'macos'
         with self.path.open('wb') as file:

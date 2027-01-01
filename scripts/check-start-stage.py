@@ -199,7 +199,11 @@ def main():
         images['damaged installer'] = (dict(image=start_image.make(pressed, mac, droid, broken, None)), sayings[0])
         # What macOS asked for: the installer at once, with the word for it; nothing else in the two cells counts, and the key is waited for.
         for case, cells, stuck, saying in (('asked', '3,0xfc', 0, sayings[2]), ('not a pair', '3,3', 0, sayings[0]), ('empty', '0,0', 0, sayings[0]),
-                                           ('cannot be taken', '3,0xfc', 1, sayings[0])):
+                                           ('cannot be taken', '3,0xfc', 1, sayings[0]),
+                                           ('asked pre', '0x53,0xac', 0, sayings[2]),
+                                           ('stuck pre', '0x53,0xac', 1, sayings[0]),
+                                           ('bad pre', '0x53,0xfc', 0, sayings[0]),
+                                           ('display only', '0x78,0x87', 0, sayings[0])):
             asked = built('asked' + str(len(images)), '-DSTART_TEST_CHOICE=0', f'-DSTART_TEST_CELLS={cells}', f'-DSTART_TEST_STUCK={stuck}')
             images[case] = (dict(image=start_image.make(asked, mac, droid, setup, None)), saying)
         with ThreadPoolExecutor(4) as pool:
@@ -213,8 +217,9 @@ def main():
                 if key in ('pressed 2', 'touched 2'):
                     good = good and "line 'console=tty0 quiet'" in said and 'memory 80000000+60000000' in said and ':INSTALLRD' in said \
                         and 'androidboot.a = "b"' in said and 'slot_suffix=_b' in said
-                elif key == 'asked':
-                    good = good and "line 'console=tty0 quiet liuqin.wish=update'" in said and ':INSTALLRD' in said
+                elif key in ('asked', 'asked pre'):
+                    wish = 'update-pre' if key == 'asked pre' else 'update'
+                    good = good and f"line 'console=tty0 quiet liuqin.wish={wish}'" in said and ':INSTALLRD' in said
                 elif key != 'plain' and said != 'still waiting':
                     good = good and ':ANDROIDRD' in said
                 failed += not good

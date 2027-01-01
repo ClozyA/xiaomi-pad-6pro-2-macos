@@ -15,12 +15,14 @@ MiPadTools 在菜单栏显示 CPU、内存、网速和功耗，点开是详细�
 - `0010-never-collapse.patch`：菜单栏放不下时，读数不再被收进“«”。macOS 27 把放不下的图标收到“«”后面，而读数是一整个很宽的图标，一收就全部看不见（[#30](https://github.com/fangjiejiee/xiaomi-pad-6pro-2-macos/issues/30) 很可能就是这样；各项读数的开关本来就默认打开）。现在给它加上 AppKit 自己的“不许收起”标记（`behavior` 的第 6 位，不公开；不认识它的系统照旧）。地方不够时，改由别的图标收进“«”。这是读 27.3 的 AppKit 和 MenuBarAgent 的代码得知的，还没有在平板上试过。
 - `0011-keep-in-bar-switch.patch`：面板里“保持唤醒”旁边加一个“菜单栏常驻”开关，默认打开。打开时就是 0010 的做法，读数一直留在菜单栏；关掉时去掉那个标记，由 macOS 决定，放不下就收进“«”。点了马上生效，选择存在偏好设置里，重启后还在；“恢复默认”会把它打开。还没有在平板上试过。
 - `0012-sleep-report.patch`：更多菜单按需读取 LiuqinStatus 的 `sleep-report`，同一份快照显示等待时长、唤醒来源及可用时的平均放电电流。没有数据时隐藏。唤醒后等待两轮电量计更新再打开菜单。详见[睡眠诊断](../docs/SLEEP-REFRESH.md)。
+- `0013-prerelease.patch` 支持本机版本号的 `-pre.N` 后缀，按数字比较序号，同号正式版高于预发布版。
+- `0014-update-channel.patch` 在“检查更新”旁加入默认勾选的“接收测试版”。选择保存在用户偏好中，切换后取消旧请求并重新检查。“恢复默认”会重新勾选。重启请求 `update-pre` 包含测试版，`update` 只查正式版。
 - `AppIcon.svg`、`AppIcon.icns`：图标。其中的苹果和 mi 标分别是 Apple 和小米的商标。
 - `org.unixnu.mipadtools.plist`：登录后打开它的启动项。
 
 平板侧的读数由 `package/LiuqinStatus.cpp`（各簇和显卡频率、温度、过热时的限频、重启到 Fastboot）和 `package/ShengBattery.cpp`（`PowerTelemetryData`：输入、电芯、整机功率）发布。没有人看面板时它们不产生任何工作。
 
-版本号保存在 `/Library/Application Support/xiaomi-pad-6pro-2-macos/VERSION`。MiPadTools 优先检查 [CNB 镜像仓库](https://cnb.cool/ClozyAA/xiaomi-pad-6pro-2-macos/-/releases)的最新 Release，失败时自动回退到 [GitHub 仓库](https://github.com/ClozyA/xiaomi-pad-6pro-2-macos/releases)，有新版本时支持一键重启进入平板安装器在线更新，也保留 Fastboot 重启入口。详情见[更新说明](../docs/INSTALL.md#更新)。
+版本号保存在 `/Library/Application Support/xiaomi-pad-6pro-2-macos/VERSION`。MiPadTools 优先检查 [CNB 镜像仓库](https://cnb.cool/ClozyAA/xiaomi-pad-6pro-2-macos/-/releases)的最新 Release，开启测试版时还会查询 GitHub 发布列表。镜像不可用时自动回退到 [GitHub 仓库](https://github.com/ClozyA/xiaomi-pad-6pro-2-macos/releases)，有新版本时支持一键重启进入平板安装器在线更新，也保留 Fastboot 重启入口。详情见[更新说明](../docs/INSTALL.md#更新)。
 
 在 Mac 上构建（取固定提交，打补丁，跑它自己的测试）：
 

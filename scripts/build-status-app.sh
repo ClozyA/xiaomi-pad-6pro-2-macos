@@ -23,5 +23,11 @@ printf '#!/bin/bash\nexec codesign --force --sign - "${@: -1}"\n' > "$OUT/sign";
 export SIGNER="'$OUT/sign'"
 python3 build.py "$OUT/build"
 OUT="$OUT/tests" tests/run
+"$CC" -isysroot "$SDK" -mmacosx-version-min=14.0 -Wall -Wextra -Werror -fobjc-arc -Isrc \
+  "$ROOT/status/tests/update_test.m" src/{Registry,Prefs,Profile,SystemMetrics,Controls,BootSwitch,UpdateChecker,MenuBarRenderer,StatusPopoverView}.m \
+  -framework AppKit -framework Foundation -framework CoreGraphics -framework QuartzCore -framework CoreServices \
+  -framework ApplicationServices -framework IOKit -framework ServiceManagement -framework SystemConfiguration -o "$OUT/tests/mipad_update_test"
+"$OUT/tests/mipad_update_test" menu
+"$OUT/tests/mipad_update_test" saved
 codesign --verify --strict "$OUT/build/MiPadTools.app"
 echo "STATUS APP DONE: $OUT/build/MiPadTools.app"

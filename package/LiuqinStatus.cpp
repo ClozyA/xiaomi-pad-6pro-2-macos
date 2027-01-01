@@ -15,13 +15,14 @@
 //   launch-cpu, launch-gpu           input floor extensions accepted since boot (not an app or frame count)
 //   refresh-hz                       software refresh target (60 Hz fallback)
 //   boot-scan-hz, tm-dsi-state       nominal boot DPU scan from both counters (0 unknown), TmDsi.h state
-//   pending-next                     "fastboot" or "update" while the next restart goes there
+//   pending-next                     "fastboot", "update" or "update-pre" until cancelled or restarted
 // Settable by root and by the user at the screen:
 //   request-next = "fastboot"        the next restart goes to fastboot: the reboot reason in the power chip (BootReset.c), the same cell
 //                                    the USB log's command writes. Nothing restarts by it.
 //   request-next = "update"          the next restart goes to the installer behind the start page, which looks for a new version: a mark in
 //                                    the same memory (NextStart.h), which the start page takes away when it follows it
-//   request-next = "none"            takes both back
+//   request-next = "update-pre"      the same installer, with previews included in this check
+//   request-next = "none"            cancels a pending request
 #include <IOKit/IOLib.h>
 #include <IOKit/IOLocks.h>
 #include <IOKit/IOPlatformExpert.h>

@@ -51,7 +51,8 @@ UNUSED = ('usr/share/doc usr/share/man usr/share/lintian usr/share/bug usr/share
 
 
 PROGRAMS = 'opt/installer'   # where the installer's own files are
-COMPILED = ('installer/ui', 'installer/inputs.toml', 'firmware/StartStage', 'firmware/novatek', 'scripts/build-start-stage.sh')
+COMPILED = ('installer/ui', 'installer/inputs.toml', 'firmware/StartStage', 'firmware/novatek', 'scripts/build-start-stage.sh',
+            'package/BootResetCore.h', 'package/NextStart.h')
 
 
 def sha(data):

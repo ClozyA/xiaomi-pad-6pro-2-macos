@@ -806,6 +806,11 @@ def crowded():
         return 'FAIL'
 
     theirs, ours = datagram_pair()
+    if sys.platform == 'darwin':
+        # A full BSS reply exceeds Darwin's 2 KiB datagram limit. The receive
+        # queue also needs room for the datagram's address and control data.
+        theirs.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 4096)
+        ours.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 8192)
     asked = []
 
     def serve():

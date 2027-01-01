@@ -53,19 +53,32 @@ Linux、触屏界面和选择页取自以前的镜像，安装程序自己的 Py
 
 在 Linux 上从头做时，它下载 `installer/inputs.toml` 里固定的文件并核对 SHA-256：Linux 内核、设备树和固件来自 [小米平板 6 Pro 的 Ubuntu 项目](https://github.com/yzddmr6/xiaomipad-6pro-mainline)的 `installer.img`，Python、OpenSSL 和 Wi‑Fi 工具来自 Ubuntu，界面用 LVGL。得到 `installer.img` 和 `installer.json`，两个文件放在同一个 Release，供用户在电脑上下载和核验。Release 的标签就是版本号，正文写更新了什么：MiPadTools 按标签判断有没有新版本，把正文当更新说明显示。`--changes "一两句话"` 写进 `installer.json`，显示在更新页上。
 
+### 本机验证更新链路
+
+选择页同时依赖 `package/NextStart.h` 和 `package/BootResetCore.h`。首次包含 `update-pre` 的完整安装包需要重新构建选择页并生成新的 Linux 环境记录。旧镜像的 `--linux-of` 不能提供这个功能。
+
+在 Mac 上用空的输出目录和本地 ErhaiStatus 仓库构建。以下测试需要 Python 3.13、Xcode、ld.lld、llvm-objcopy、dtc、zstd 和 qemu-system-aarch64。
+
+```sh
+out=$(mktemp -d)
+scripts/build-status-app.sh "$out" ../status-app/source
+python3.13 -B scripts/check-status.py
+python3.13 -B scripts/check-refresh.py
+python3.13 -B scripts/check-tm512.py
+python3.13 -B scripts/check-installer-recovery.py
+python3.13 -B scripts/check-start-stage.py
+python3.13 -B scripts/check-update-flow.py "$out"
+```
+
+最后一项用真实的更新控制器和驱动请求代码，在 QEMU 中读取选择页交给模拟内核的启动参数，再由宿主机运行安装器。发布服务仅监听本机，安装包和数据卷使用临时测试文件。测试会核对下载、解包、更新入口和用户卷内容。挂载、切换根目录、写入启动分区和重启均由测试替身处理。
+
 ### 版本号
 
-三个数字，`大版本.推送版本.刷写测试版本`：
+从 `0.3.0` 起，正式版使用纯三段数字 `主版本.次版本.修订号`。日常修复递增修订号，功能里程碑或合入上游时递增次版本，主版本由项目负责人指定。CNB 上已有 `0.4.2` 标签，正式发布跳过这个编号。
 
-| 数字 | 什么时候变 |
-| --- | --- |
-| 第一个，大版本 | 只在项目作者说的时候 |
-| 第二个，推送版本 | 推送并发布以后，下一轮开发加一，第三个数字回到 0 |
-| 第三个，刷写测试版本 | 每做一个刷到平板上试的镜像加一 |
+本地预发布版在目标版本后加 `-pre.N`，每个目标从 1 开始，按发布次数递增。MiPadTools 和平板安装器按数字比较，例如 `0.4.2-pre.2 < 0.4.2-pre.10 < 0.4.2 < 0.4.3`。MiPadTools 默认接收已发布的测试版，取消勾选“接收测试版”后只查正式版。测试版不占用 Latest。日常测试包留在本机。
 
-决定发布时，不另外编号：Release 的标签就是通过测试的那个镜像的版本号。比如 0.1.x 这一轮发布以后，开发从 0.2.0 开始，试 0.2.1、0.2.2……，其中哪个决定发布，就发布哪个。测试版不上传。
-
-本仓库从 **`0.3.0`** 开始采用纯三段数字版本号（如 `0.3.0`、`0.3.1`），不再添加 `-clozya` 后缀；MiPadTools 与平板安装器均按数字大小比较版本，并优先通过 CNB 国内镜像检查与下载更新（失败自动回退 GitHub）。发版说明写在根目录 `CHANGELOG.md` 中，构建工作流会自动提取并同步到 GitHub Release、CNB Release 和 `installer.json`。
+Release 标签、镜像内的 `pack.json`、外部 `installer.json`、MiPadTools 读取的 `VERSION` 和 `CHANGELOG.md` 的二级标题必须使用同一完整版本号。复用编译产物时也要核对安装后的版本文件。发布说明按完整版本号提取，见 [TM512 工作流](#tm512-工作流)。
 
 各部分在哪里：
 
@@ -110,11 +123,24 @@ aarch64-linux-gnu-strip --strip-debug linux-apfs-rw/apfs.ko
 
 ## TM512 工作流
 
-手动运行 `build-tm512-installer.yml` 时，TurnipMetal 缓存按架构、Xcode、macOS SDK 和生产源码区分，排除 `userland/metal/tests/`。命中后仍检查文件和签名。
+默认在本机构建和验证。收到版本号、完成构建或通过验证都不代表获准发布。发布渠道不明确时先与项目负责人确认。
+
+### 本地构建的预发布版
+
+1. 用 `scripts/verify-installer-image.py` 核对镜像、清单和版本，在产物目录执行 `shasum -a 256 -c installer.img.sha256`。核对构建提交与标签，避免覆盖已有版本。
+2. 记录两端的 Latest，向项目负责人列出标签、构建与标签提交、更新说明、每个附件的大小和 SHA-256，**每次发布前单独请求确认，收到明确同意后才能创建标签或草稿、上传附件和发布**。更换构建、标签或附件后重新确认。
+3. 仅推送获批标签，核对目标提交。在 GitHub 发布页或本机用 `gh release create` 手动创建 Pre-release，勾选预发布并关闭 Latest（命令行参数为 `--verify-tag --prerelease --latest=false`）。发布前附上已验证的 `installer.img`、`installer.json` 和 `installer.img.sha256`。此流程不推送分支、不合并到 `main`，也不运行安装包构建工作流。
+4. GitHub 发布事件触发 [sync-cnb.yml](../.github/workflows/sync-cnb.yml)，自动同步标签、说明和附件到 CNB。按标签核对两端的预发布标记、附件与清单，并确认两端的 Latest 仍指向原正式版。
+
+### 正式版
+
+项目负责人明确要求发布正式版后，完成主机回归并更新 `CHANGELOG.md` 等文档，将 `dev` 快进合并到 `main`，推送两个分支。在 `main` 上运行 [build-tm512-installer.yml](../.github/workflows/build-tm512-installer.yml)，指定正式版本号、`publish_release=true` 和 `prerelease=false`，由 GitHub Actions 构建、验证并发布到 GitHub 与 CNB。
+
+TurnipMetal 缓存按架构、Xcode、macOS SDK 和生产源码区分，排除 `userland/metal/tests/`。命中后仍检查文件和签名。
 
 `pack_run_id` 只能复用同版本且附有 `pack-source.json` 的产物。工作流会核对 `pack.json`、`unixnu.lock` 和 Git 构建输入摘要。只改 `CHANGELOG.md` 可以复用。缺少记录或摘要不符时，清空该参数重新构建。
 
-`publish_release=true` 要求配置 `CNB_TOKEN`。发布后，工作流按标签回读 GitHub 和 CNB 的 `installer.json`，把版本、大小和 SHA-256 写入运行摘要。任一端与本地清单不符都会报错。只构建时请关闭发布。
+两个工作流都需要配置 `CNB_TOKEN` 才能同步到 CNB。正式版发布后，构建工作流按标签回读 GitHub 和 CNB 的 `installer.json`，把版本、大小和 SHA-256 写入运行摘要。任一端与构建清单不符都会报错。
 
 # 开发时从 Mac 启动
 

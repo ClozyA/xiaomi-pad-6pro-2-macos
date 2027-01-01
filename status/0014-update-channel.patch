@@ -1,0 +1,398 @@
+liuqin: persist the beta channel and forward it to the built-in installer
+
+diff --git a/resources/en.lproj/Localizable.strings b/resources/en.lproj/Localizable.strings
+index c6e267e..3ef9e1d 100644
+--- a/resources/en.lproj/Localizable.strings
++++ b/resources/en.lproj/Localizable.strings
+@@ -90,6 +90,7 @@
+ "cust.reset" = "Reset Defaults";
+ "cust.done" = "Done";
+
++"update.receivePrereleases" = "Receive Beta Releases";
+ "update.check" = "Check for Updates";
+ "update.checking" = "Checking for Updates…";
+ "update.upToDate" = "Up to Date";
+diff --git a/resources/zh-Hans.lproj/Localizable.strings b/resources/zh-Hans.lproj/Localizable.strings
+index 27a9956..e50373f 100644
+--- a/resources/zh-Hans.lproj/Localizable.strings
++++ b/resources/zh-Hans.lproj/Localizable.strings
+@@ -90,6 +90,7 @@
+ "cust.reset" = "恢复默认";
+ "cust.done" = "完成";
+
++"update.receivePrereleases" = "接收测试版";
+ "update.check" = "检查更新";
+ "update.checking" = "正在检查更新…";
+ "update.upToDate" = "已是最新";
+diff --git a/resources/zh-Hant.lproj/Localizable.strings b/resources/zh-Hant.lproj/Localizable.strings
+index 33febed..029bc4c 100644
+--- a/resources/zh-Hant.lproj/Localizable.strings
++++ b/resources/zh-Hant.lproj/Localizable.strings
+@@ -90,6 +90,7 @@
+ "cust.reset" = "恢復預設值";
+ "cust.done" = "完成";
+
++"update.receivePrereleases" = "接收測試版";
+ "update.check" = "檢查更新";
+ "update.checking" = "正在檢查更新…";
+ "update.upToDate" = "已是最新";
+diff --git a/src/BootSwitch.m b/src/BootSwitch.m
+index 2dd8a49..0b54d68 100644
+--- a/src/BootSwitch.m
++++ b/src/BootSwitch.m
+@@ -48,6 +48,9 @@ BOOL ErhaiBootRequest(ErhaiBootSwitchSpec *spec, NSString *value, BOOL restart,
+     }
+     OSStatus err = restart ? sendLoginWindowRestart() : noErr;
+     if (err != noErr) {
++        if (([value isEqual:@"update"] || [value isEqual:@"update-pre"]) && [ErhaiBootPending(spec) isEqual:value]) {
++            if (!ErhaiBootRequest(spec, spec.cancelValue, NO, error)) return NO;
++        }
+         if (error) *error = [NSString stringWithFormat:L(@"switch.error.restart"), (int)err];
+         return NO;
+     }
+diff --git a/src/Prefs.h b/src/Prefs.h
+index 62bcfba..bd65e87 100644
+--- a/src/Prefs.h
++++ b/src/Prefs.h
+@@ -18,6 +18,7 @@ typedef NS_ENUM(NSUInteger, ErhaiFlag) {
+     ErhaiFlagPanelPower,
+     ErhaiFlagPanelBootSwitch,
+     ErhaiFlagExpandByDefault,
++    ErhaiFlagReceivePrereleases,
+     ErhaiFlagCount,
+ };
+
+diff --git a/src/Prefs.m b/src/Prefs.m
+index 2f2baac..1ccff5d 100644
+--- a/src/Prefs.m
++++ b/src/Prefs.m
+@@ -13,6 +13,7 @@
+     [ErhaiFlagBarPower] = { @"ShowPower", YES },
+     [ErhaiFlagBarPowerOnBattery] = { @"ShowPowerOnBattery", YES },
+     [ErhaiFlagBarNetDualStacked] = { @"BarNetDualStacked", NO },
++    [ErhaiFlagReceivePrereleases] = { @"ReceivePrereleases", YES },
+     [ErhaiFlagBarKeep] = { @"KeepInMenuBar", YES },
+     [ErhaiFlagPanelCompute] = { @"ShowPanelCompute", YES },
+     [ErhaiFlagPanelNetwork] = { @"ShowPanelNetwork", YES },
+diff --git a/src/UpdateChecker.h b/src/UpdateChecker.h
+index df27839..20e3e82 100644
+--- a/src/UpdateChecker.h
++++ b/src/UpdateChecker.h
+@@ -28,6 +28,9 @@ typedef NS_ENUM(NSInteger, ErhaiUpdateState) {
+                              title:(NSString *)title
+                               hint:(NSString *)hint
+                         upgradeURL:(nullable NSURL *)upgradeURL;
++// Configure the platform only. Changing the channel invalidates outstanding results and checks again.
++- (void)useInstallerChannelIncludingPrereleases:(BOOL)enabled;
++@property (nonatomic, readonly, nullable) NSString *installerTarget;
+ // Checks unless this run has an answer of the last 24 hours: what an earlier run found is not kept.
+ - (void)checkIfDue;
+ - (void)checkNow;
+diff --git a/src/UpdateChecker.m b/src/UpdateChecker.m
+index c12ba74..173f490 100644
+--- a/src/UpdateChecker.m
++++ b/src/UpdateChecker.m
+@@ -117,6 +117,51 @@ @interface ErhaiReleaseEntry : NSObject
+     return doc;
+ }
+
++// The installer accepts exact numeric tags only. Keep the general app updater's existing rules.
++static BOOL installerTag(NSString *tag, BOOL preview) {
++    const char *raw = tag.UTF8String;
++    uint32_t parts[4];
++    if (!erhai_version_parse(raw, parts) || (parts[3] != UINT32_MAX) != preview) return NO;
++    // Require the exact spelling used in the installer manifest and pinned asset URLs.
++    NSString *base = [NSString stringWithFormat:@"%u.%u.%u", parts[0], parts[1], parts[2]];
++    return [tag isEqual:preview ? [base stringByAppendingFormat:@"-pre.%u", parts[3] + 1] : base];
++}
++
++static BOOL positiveSize(id value) {
++    return [value isKindOfClass:NSNumber.class] && CFGetTypeID((__bridge CFTypeRef)value) != CFBooleanGetTypeID() &&
++           !CFNumberIsFloatType((__bridge CFNumberRef)value) && [value longLongValue] > 0;
++}
++
++static BOOL mirrorManifest(NSDictionary *info, NSString *tag) {
++    NSString *sha = info[@"sha256"];
++    NSCharacterSet *hex = [NSCharacterSet characterSetWithCharactersInString:@"0123456789abcdefABCDEF"];
++    NSDictionary *models = info[@"models"];
++    if (info[@"changes"] && ![info[@"changes"] isKindOfClass:NSString.class]) return NO;
++    if (models) {
++        if (![models isKindOfClass:NSDictionary.class]) return NO;
++        for (NSString *key in @[@"memory", @"touch"]) {
++            NSArray *values = models[key];
++            if (![values isKindOfClass:NSArray.class] || !values.count) return NO;
++            for (id n in values) if (![n isKindOfClass:NSNumber.class] ||
++                CFGetTypeID((__bridge CFTypeRef)n) == CFBooleanGetTypeID() || CFNumberIsFloatType((__bridge CFNumberRef)n)) return NO;
++        }
++    }
++    return installerTag(tag, NO) && positiveSize(info[@"size"]) && [sha isKindOfClass:NSString.class] &&
++           sha.length == 64 && [sha rangeOfCharacterFromSet:hex.invertedSet].location == NSNotFound;
++}
++
++static BOOL hasInstaller(NSDictionary *release) {
++    if (![release[@"assets"] isKindOfClass:NSArray.class]) return NO;
++    BOOL image = NO, manifest = NO;
++    for (id asset in release[@"assets"]) {
++        if (![asset isKindOfClass:NSDictionary.class] || ![asset[@"state"] isEqual:@"uploaded"] ||
++            !positiveSize(asset[@"size"])) continue;
++        if ([asset[@"name"] isEqual:@"installer.img"]) image = YES;
++        if ([asset[@"name"] isEqual:@"installer.json"]) manifest = YES;
++    }
++    return image && manifest;
++}
++
+ @implementation ErhaiReleaseEntry
+ @end
+
+@@ -133,7 +178,8 @@ @implementation ErhaiUpdateController {
+     NSArray<ErhaiReleaseEntry *> *_newerReleases;
+     ErhaiReleaseEntry *_currentRelease;
+     NSString *_latestReleaseURL;
+-    BOOL _hasFetched;
++    BOOL _hasFetched, _installerUpdates, _includePrereleases;
++    NSUInteger _generation;
+
+     NSPanel *_panel;
+     NSTextView *_textView;
+@@ -152,7 +198,7 @@ - (instancetype)initWithRepository:(NSString *)repository
+     _hint = [hint copy];
+     _upgradeURL = [upgradeURL copy];
+     _releasesURL = [NSString stringWithFormat:@"https://github.com/%@/releases", repository];
+-    _endpoint = [NSString stringWithFormat:@"https://api.github.com/repos/%@/releases?per_page=10", repository];
++    _endpoint = [NSString stringWithFormat:@"https://api.github.com/repos/%@/releases?per_page=100", repository];
+     _lastCheckKey = [@"LastUpdateCheck." stringByAppendingString:repository];
+     _state = ErhaiUpdateStateIdle;
+
+@@ -194,8 +240,32 @@ - (void)checkIfDue {
+     [self checkNow];
+ }
+
++- (void)useInstallerChannelIncludingPrereleases:(BOOL)enabled {
++    if (_installerUpdates && _includePrereleases == enabled) return;
++    BOOL initial = !_installerUpdates;
++    _installerUpdates = YES;
++    _includePrereleases = enabled;
++    if (initial && _state == ErhaiUpdateStateIdle) return;
++    // Cancellation can race a completion already queued on the main thread.
++    ++_generation;
++    [_task cancel];
++    _task = nil;
++    _state = ErhaiUpdateStateIdle;
++    [self checkNow];
++}
++
++- (NSString *)installerTarget {
++    if (!_installerUpdates || _state != ErhaiUpdateStateAvailable) return nil;
++    return _includePrereleases ? @"update-pre" : @"update";
++}
++
+ - (void)checkNow {
+     if (_state == ErhaiUpdateStateChecking) return;
++    NSUInteger generation = ++_generation;
++    _newerReleases = nil;
++    _currentRelease = nil;
++    _latestReleaseURL = nil;
++    _hasFetched = NO;
+     [self setState:ErhaiUpdateStateChecking];
+
+     if (_mirrorManifestURL.length > 0) {
+@@ -219,7 +289,7 @@ - (void)checkNow {
+                     if ([obj isKindOfClass:[NSDictionary class]]) {
+                         NSDictionary *dict = (NSDictionary *)obj;
+                         NSString *ver = [dict[@"version"] isKindOfClass:[NSString class]] ? dict[@"version"] : nil;
+-                        if (erhai_version_is_stable(ver.UTF8String)) {
++                        if (mirrorManifest(dict, ver)) {
+                             NSString *notes = [dict[@"notes"] isKindOfClass:[NSString class]] ? dict[@"notes"] : nil;
+                             NSString *changes = [dict[@"changes"] isKindOfClass:[NSString class]] ? dict[@"changes"] : @"";
+                             NSString *body = notes.length > 0 ? notes : changes;
+@@ -234,12 +304,12 @@ - (void)checkNow {
+                 }
+                 dispatch_async(dispatch_get_main_queue(), ^{
+                     __strong typeof(weakSelf) strongSelf = weakSelf;
+-                    if (!strongSelf) return;
++                    if (!strongSelf || generation != strongSelf->_generation) return;
+                     bool valid = false;
+                     NSString *tag = synthetic.firstObject[@"tag_name"];
+                     int cmp = tag ? erhai_version_compare_strings(tag.UTF8String, strongSelf->_currentVersion.UTF8String, &valid) : 0;
+-                    if (valid && cmp > 0) {
+-                        [strongSelf handleReleasesJSON:synthetic];
++                    if (valid && cmp > 0 && !strongSelf->_includePrereleases) {
++                        [strongSelf handleReleasesJSON:nil mirror:synthetic.firstObject];
+                     } else {
+                         [strongSelf fetchGitHubReleasesWithFallback:valid ? synthetic : nil];
+                     }
+@@ -253,10 +323,11 @@ - (void)checkNow {
+ }
+
+ - (void)fetchGitHubReleasesWithFallback:(NSArray *)fallback {
++    NSUInteger generation = _generation;
+     NSURL *url = [NSURL URLWithString:_endpoint];
+     NSMutableURLRequest *req = [NSMutableURLRequest requestWithURL:url];
+     req.HTTPMethod = @"GET";
+-    if (fallback) req.timeoutInterval = 5.0;
++    req.timeoutInterval = fallback ? 8.0 : 15.0;
+     req.cachePolicy = NSURLRequestReloadIgnoringLocalCacheData;
+     req.HTTPShouldHandleCookies = NO;
+
+@@ -271,15 +342,17 @@ - (void)fetchGitHubReleasesWithFallback:(NSArray *)fallback {
+         }
+         if (!json && !fallback) NSLog(@"Release check failed: %@ (HTTP %ld)", error ?: @"unexpected response", (long)http.statusCode);
+         dispatch_async(dispatch_get_main_queue(), ^{
+-            [weakSelf handleReleasesJSON:json ?: fallback];
++            __strong typeof(weakSelf) strongSelf = weakSelf;
++            if (!strongSelf || generation != strongSelf->_generation) return;
++            [strongSelf handleReleasesJSON:json mirror:fallback.firstObject];
+         });
+     }];
+     [_task resume];
+ }
+
+-- (void)handleReleasesJSON:(NSArray *)json {
++- (void)handleReleasesJSON:(NSArray *)json mirror:(NSDictionary *)mirror {
+     _task = nil;
+-    if (!json) {
++    if (!json && !mirror) {
+         [self setState:ErhaiUpdateStateFailed];
+         return;
+     }
+@@ -288,13 +361,21 @@ - (void)handleReleasesJSON:(NSArray *)json {
+     NSMutableArray<ErhaiReleaseEntry *> *newer = [NSMutableArray array];
+     ErhaiReleaseEntry *currentMatch = nil;
+
++    NSMutableSet<NSString *> *seen = [NSMutableSet set];
++    if (mirror) json = [(json ?: @[]) arrayByAddingObject:mirror];
+     for (id item in json) {
+         if (![item isKindOfClass:[NSDictionary class]]) continue;
+         NSDictionary *dict = (NSDictionary *)item;
+-        if ([dict[@"draft"] isKindOfClass:[NSNumber class]] && [dict[@"draft"] boolValue]) continue;
++        if (dict[@"draft"] && dict[@"draft"] != (__bridge id)kCFBooleanFalse) continue;
+         NSString *tag = [dict[@"tag_name"] isKindOfClass:[NSString class]] ? dict[@"tag_name"] : nil;
+-        if ([dict[@"prerelease"] isKindOfClass:[NSNumber class]] && [dict[@"prerelease"] boolValue]) continue;
+-        if (!erhai_version_is_stable(tag.UTF8String)) continue;
++        BOOL preview = dict[@"prerelease"] == (__bridge id)kCFBooleanTrue;
++        if (dict[@"prerelease"] && !preview && dict[@"prerelease"] != (__bridge id)kCFBooleanFalse) continue;
++        if (preview && !_includePrereleases) continue;
++        if (_installerUpdates) {
++            if (!installerTag(tag, preview) || (dict != mirror && !hasInstaller(dict))) continue;
++        } else if (!erhai_version_is_stable(tag.UTF8String)) continue;
++        if ([seen containsObject:tag]) continue;
++        [seen addObject:tag];
+
+         ErhaiReleaseEntry *entry = [[ErhaiReleaseEntry alloc] init];
+         entry.tagName = tag;
+@@ -467,7 +548,7 @@ - (void)openUpgradeGuide:(id)sender {
+
+ - (void)restartToUpdate:(id)sender {
+     (void)sender;
+-    self.onRestartToUpdate();
++    if (_state == ErhaiUpdateStateAvailable && self.onRestartToUpdate) self.onRestartToUpdate();
+ }
+
+ - (void)openReleasesPage:(id)sender {
+diff --git a/src/main.m b/src/main.m
+index 36973c8..c08600d 100644
+--- a/src/main.m
++++ b/src/main.m
+@@ -86,7 +86,7 @@ @implementation ErhaiStatusApp {
+     CFRunLoopSourceRef _limitedPowerSource;
+
+     NSMenuItem *_sleepItem, *_refreshItem, *_hz60, *_hz120;
+-    NSMenuItem *_updateMenuItem;
++    NSMenuItem *_updateMenuItem, *_prereleaseItem;
+     NSMenuItem *_toolUpdateMenuItem;
+ }
+
+@@ -146,11 +146,10 @@ - (void)applicationDidFinishLaunching:(NSNotification *)notification {
+         _platformUpdater.onStateChange = ^{
+             [weakSelf refreshUpdateState];
+         };
+-        for (ErhaiBootTarget *target in _profile.bootSwitch.targets) {
+-            if (target.updateHint) _platformUpdater.onRestartToUpdate = ^{
+-                [weakSelf restartToUpdate:target];
+-            };
+-        }
++        [_platformUpdater useInstallerChannelIncludingPrereleases:_store.prefs.flags[ErhaiFlagReceivePrereleases]];
++        if (_profile.bootSwitch) _platformUpdater.onRestartToUpdate = ^{
++            [weakSelf restartToUpdate];
++        };
+     }
+
+     [self buildStatusBarAndPopover];
+@@ -322,6 +321,8 @@ - (void)buildMoreMenu {
+     [self.moreMenu addItem:[NSMenuItem separatorItem]];
+     if (_platformUpdater) {
+         _updateMenuItem = add(L(@"update.check"), @selector(handleUpdateAction:), @"");
++        _prereleaseItem = add(L(@"update.receivePrereleases"), @selector(togglePrereleases:), @"");
++        _prereleaseItem.state = _store.prefs.flags[ErhaiFlagReceivePrereleases] ? NSControlStateValueOn : NSControlStateValueOff;
+         add(L(@"menu.changelog"), @selector(showChangelog:), @"");
+     }
+     if (_toolUpdater) {
+@@ -439,7 +440,7 @@ - (void)updateStatusBarImage {
+     if (!btn || !_barContentLayer) return;
+
+     ErhaiPrefs prefs = _store.prefs;
+-    // Stays through a check and one that failed.
++    // A channel change invalidates the old badge immediately.
+     BOOL newer = _platformUpdater.latestAvailableVersion.length > 0 || _toolUpdater.latestAvailableVersion.length > 0;
+     NSString *sig = [_barRenderer signatureForPrefs:prefs cpu:_cpu memory:_mem network:_net power:_power
+                                     updateAvailable:newer];
+@@ -838,6 +839,9 @@ - (void)popoverDidClose:(NSNotification *)notification {
+
+ // After the store changed: the menu bar, its control items, the timers and the panel follow it.
+ - (void)prefsChanged {
++    BOOL enabled = _store.prefs.flags[ErhaiFlagReceivePrereleases];
++    _prereleaseItem.state = enabled ? NSControlStateValueOn : NSControlStateValueOff;
++    [_platformUpdater useInstallerChannelIncludingPrereleases:enabled];
+     [self sampleForBar];
+     [self refreshPopoverBootSwitch];
+     [self rebuildControlItems];
+@@ -945,10 +949,14 @@ - (void)popoverRequestBoot:(ErhaiBootTarget *)target {
+     [self restartTo:target title:[NSString stringWithFormat:L(@"switch.confirmTitle"), target.label] text:L(@"switch.confirmBody")];
+ }
+
+-- (void)restartToUpdate:(ErhaiBootTarget *)target {
+-    [self restartTo:target
+-              title:[NSString stringWithFormat:L(@"switch.updateTitle"), _platformUpdater.latestAvailableVersion]
+-               text:[NSString stringWithFormat:@"%@\n\n%@", target.updateHint, L(@"switch.confirmBody")]];
++- (void)restartToUpdate {
++    for (ErhaiBootTarget *target in _profile.bootSwitch.targets) {
++        if (!target.updateHint || ![target.identifier isEqualToString:_platformUpdater.installerTarget]) continue;
++        [self restartTo:target
++                  title:[NSString stringWithFormat:L(@"switch.updateTitle"), _platformUpdater.latestAvailableVersion]
++                   text:[NSString stringWithFormat:@"%@\n\n%@", target.updateHint, L(@"switch.confirmBody")]];
++        return;
++    }
+ }
+
+ - (void)restartTo:(ErhaiBootTarget *)target title:(NSString *)title text:(NSString *)text {
+@@ -961,6 +969,7 @@ - (void)restartTo:(ErhaiBootTarget *)target title:(NSString *)title text:(NSStri
+     [NSApp activateIgnoringOtherApps:YES];
+     if ([alert runModal] != NSAlertFirstButtonReturn) return;
+     NSString *err = nil;
++    if (target.updateHint && ![target.identifier isEqualToString:_platformUpdater.installerTarget]) return;
+     if (!ErhaiBootRequest(_profile.bootSwitch, target.identifier, YES, &err)) [self showAlert:L(@"switch.errorTitle") text:err];
+ }
+
+@@ -984,6 +993,22 @@ - (void)openCustomizeFromMenu:(id)sender {
+     }
+ }
+
++- (void)togglePrereleases:(id)sender {
++    (void)sender;
++    ErhaiPrefs prefs = _store.prefs;
++    BOOL enabled = !prefs.flags[ErhaiFlagReceivePrereleases];
++    // A macOS restart can be cancelled after the request has reached the driver.
++    if (!enabled && [ErhaiBootPending(_profile.bootSwitch) isEqualToString:@"update-pre"]) {
++        NSString *error = nil;
++        if (!ErhaiBootRequest(_profile.bootSwitch, _profile.bootSwitch.cancelValue, NO, &error)) {
++            [self showAlert:L(@"switch.errorTitle") text:error];
++            return;
++        }
++    }
++    prefs.flags[ErhaiFlagReceivePrereleases] = enabled;
++    [self popoverDidChangePrefs:prefs];
++}
++
+ - (void)handleUpdateAction:(id)sender {
+     (void)sender;
+     if (_platformUpdater.state == ErhaiUpdateStateAvailable) {

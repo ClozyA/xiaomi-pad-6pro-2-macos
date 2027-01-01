@@ -141,7 +141,7 @@ int boot_reset_mark(int bootloader, char *text, unsigned cap) {
   unmap_all(&m);
   return rc ? 10 + rc : 0;
 }
-// Where the next restart goes: 0 as usual, 1 fastboot, 2 the installer behind the start page (NextStart.h). Each takes the others back.
+// lq_restart_target: cancel, fastboot, stable updates or updates including previews.
 static int next_read(void *context, unsigned char cell, unsigned char *value) {
   const struct reset_maps *m = context;
   return br_read8(m->obs, &m->a, m->f.apid, cell, value);
@@ -180,10 +180,15 @@ static int next_mark(const struct ns_cells *c, unsigned char mark) {
 }
 
 static int next_commit(const struct ns_cells *c, int where, char *text, unsigned cap) {
+  if (where < 0 || where > 3) {
+    snprintf(text, cap, "unknown restart target");
+    return 61;
+  }
+  const int request = where == 3 ? NS_SETUP_PRE : where == 2 ? NS_SETUP : NS_NONE;
   struct ns_pair before;
   unsigned char mark;
   const int old = ns_snapshot(c, &before);
-  if (old == -2 || (old == -1 && where == 2) || c->read(c->context, BR_REBOOT_CELL, &mark)) {
+  if (old == -2 || (old == -1 && request != NS_NONE) || c->read(c->context, BR_REBOOT_CELL, &mark)) {
     snprintf(text, cap, "snapshot refused next=%d", old);
     return 61;
   }
@@ -191,7 +196,7 @@ static int next_commit(const struct ns_cells *c, int where, char *text, unsigned
   const unsigned char wanted = (mark & ~BR_REBOOT_MASK) | (reason << BR_REBOOT_SHIFT);
   int rc = next_mark(c, wanted);
   // Foreign cells do not select a destination and must never be overwritten.
-  if (!rc && old >= 0) rc = ns_replace(c, before, where == 2 ? NS_SETUP : NS_NONE);
+  if (!rc && old >= 0) rc = ns_replace(c, before, request);
   const int rollback = rc && next_mark(c, mark);
   snprintf(text, cap, "mark=%02x->%02x next=%d rc=%d rollback=%s", mark, wanted, old, rc,
            !rc ? "none" : rollback || rc == -3 ? "unverified" : "verified");

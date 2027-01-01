@@ -25,18 +25,24 @@ static void next_start(void) {
     CHECK(ns_get(&c) == NS_NONE && ns_take(&c) == NS_NONE);
     CHECK(!ns_set(&c, NS_SETUP) && cells[0] == 3 && cells[1] == 0xfc && ns_get(&c) == NS_SETUP);
     CHECK(!ns_set(&c, NS_SETUP) && ns_take(&c) == NS_SETUP && !cells[0] && !cells[1] && ns_take(&c) == NS_NONE);
+    CHECK(!ns_set(&c, NS_SETUP_PRE) && cells[0] == 0x53 && cells[1] == 0xac);
+    CHECK(ns_take(&c) == NS_SETUP_PRE && ns_take(&c) == NS_NONE && !cells[0] && !cells[1]);
+    CHECK(!ns_set(&c, NS_TM120) && ns_take(&c) == NS_NONE && ns_get(&c) == NS_TM120);
+    CHECK(!ns_set(&c, NS_NONE));
     CHECK(ns_set(&c, 4) == -1 && ns_set(&c, 0xff) == -1 && !cells[0] && !cells[1]);
     /* somebody else's bytes are no request and stay as they are */
-    static const unsigned char other[][2] = {{3, 3}, {0xff, 0xff}, {7, 0xf8}, {0, 1}, {1, 0}, {0xff, 0}};
+    static const unsigned char other[][2] = {{3, 3}, {0x53, 0xfc}, {3, 0xac}, {0xff, 0xff}, {7, 0xf8}, {0, 1}, {1, 0}, {0xff, 0}};
     for (unsigned i = 0; i < sizeof other / 2; ++i) {
         cells[0] = other[i][0]; cells[1] = other[i][1];
-        CHECK(ns_get(&c) == -1 && ns_set(&c, NS_SETUP) == -1 && ns_set(&c, NS_NONE) == -1 && ns_take(&c) == NS_NONE);
+        CHECK(ns_get(&c) == -1 && ns_set(&c, NS_SETUP_PRE) == -1 && ns_set(&c, NS_SETUP) == -1 && ns_set(&c, NS_NONE) == -1 && ns_take(&c) == NS_NONE);
         CHECK(cells[0] == other[i][0] && cells[1] == other[i][1]);
     }
     /* cut short anywhere: the old request, the new one or none, and the next try works */
-    for (int from = NS_NONE; from <= NS_MOST; ++from)
-        for (int to = NS_NONE; to <= NS_MOST; ++to)
+    const int choices[] = {NS_NONE, 1, 2, NS_SETUP, NS_SETUP_PRE, NS_TM120};
+    for (unsigned i = 0; i < sizeof choices / sizeof *choices; ++i)
+        for (unsigned j = 0; j < sizeof choices / sizeof *choices; ++j)
             for (last = 1; last < 4; ++last) {
+                const int from = choices[i], to = choices[j];
                 cells[0] = (unsigned char)from; cells[1] = from ? (unsigned char)~from : 0; writes = 0;
                 ns_set(&c, to);
                 const int got = ns_get(&c), keep = last;
@@ -68,6 +74,7 @@ int main(void) {
     CHECK(lq_mean_mhz(10, 5, 20, 30) == 0);
 
     CHECK(lq_restart_target("fastboot") == 1 && lq_restart_target("none") == 0 && lq_restart_target("update") == 2);
+    CHECK(lq_restart_target("update-pre") == 3 && lq_restart_target("update-pre.1") == -1);
     CHECK(lq_restart_target("android") == -1 && lq_restart_target("") == -1 && lq_restart_target(0) == -1);
     CHECK(lq_restart_target("fastboot2") == -1 && lq_restart_target("fast") == -1);
     if (!failed) printf("%d", checks);
@@ -97,9 +104,18 @@ if 'fangjiejiee/xiaomi-pad-6pro-2-macos' in profile or 'github: "ClozyA/xiaomi-p
 if 'mirror_manifest: "https://cnb.cool/ClozyAA/xiaomi-pad-6pro-2-macos/-/releases/latest/download/installer.json"' not in profile:
     raise SystemExit('FAIL: MiPadTools CNB mirror_manifest is missing')
 patches = sorted((ROOT / 'status').glob('*.patch'))
-if [p.name[:5] for p in patches] != [f'{i:04d}-' for i in range(1, 13)] or [p.name for p in patches[-3:]] != [
-        '0010-never-collapse.patch', '0011-keep-in-bar-switch.patch', '0012-sleep-report.patch']:
+if [p.name[:5] for p in patches] != [f'{i:04d}-' for i in range(1, 15)] or [p.name for p in patches[-5:]] != [
+        '0010-never-collapse.patch', '0011-keep-in-bar-switch.patch', '0012-sleep-report.patch', '0013-prerelease.patch',
+        '0014-update-channel.patch']:
     raise SystemExit('FAIL: unexpected MiPadTools patch sequence')
+preview = (ROOT / 'status/0013-prerelease.patch').read_text()
+for step in ('erhai_version_is_stable(ver.UTF8String)', 'erhai_version_is_stable(tag.UTF8String)',
+             'dict[@"prerelease"]', '"0.4.2-pre.10"'):
+    assert step in preview, step
+channel = patches[-1].read_text()
+for step in ('@"ReceivePrereleases", YES', '接收测试版', 'useInstallerChannelIncludingPrereleases:',
+             'generation != strongSelf->_generation', 'hasInstaller(dict)', '@"update-pre"', 'installerTarget'):
+    assert step in channel, step
 refresh = (ROOT / 'status/0009-refresh.patch').read_text()
 assert 'if (!ErhaiBootRequest(_profile.bootSwitch, @"refresh-keep", NO, &keepError))' in refresh
 assert 'NSLog(@"MiPadTools: refresh-keep failed: %@", keepError)' in refresh
@@ -115,8 +131,8 @@ directory = re.search(r'directory: "/Library/(Application Support/[\w-]+)"', pro
 if not directory or directory[1] != 'Application Support/xiaomi-pad-6pro-2-macos':
     raise SystemExit('FAIL: build-wifi-userspace.py needs the original VERSION directory')
 targets = re.search(r'boot_switch:\s*\{.*?targets:\s*\[(.*?)\]', profile, re.S)
-if not targets or re.findall(r"""\bid\s*:\s*["']([^"']+)["']""", targets[1]) != ['fastboot', 'update']:
-    raise SystemExit('FAIL: MiPadTools must offer Fastboot and Update targets')
+if not targets or re.findall(r"""\bid\s*:\s*["']([^"']+)["']""", targets[1]) != ['fastboot', 'update', 'update-pre']:
+    raise SystemExit('FAIL: MiPadTools must offer Fastboot and both Update targets')
 sleep = (ROOT / 'status/0012-sleep-report.patch').read_text()
 publisher = (ROOT / 'package/LiuqinStatus.cpp').read_text()
 for key in ("sleep-report", "wait-ms", "wake", "state", "ma"):
@@ -135,7 +151,7 @@ for name, key in named:
         checks += 1
 # What the app may ask for, and the names the driver knows.
 known = re.search(r'names\[\d\] = \{(.+?)\}', (ROOT / 'package/LiuqinStatus.h').read_text())[1]
-for name in re.findall(r'\{ id: "(\w+)"|cancel_value: "(\w+)"', profile):
+for name in re.findall(r'\{ id: "([\w-]+)"|cancel_value: "(\w+)"', profile):
     if f'"{"".join(name)}"' not in known:
         raise SystemExit(f'FAIL: LiuqinStatus does not know the restart to {name}')
     checks += 1

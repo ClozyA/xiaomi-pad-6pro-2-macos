@@ -46,7 +46,9 @@ from disk import GIB, Refused, need  # noqa: E402
 MIRROR_LATEST = 'https://cnb.cool/ClozyAA/xiaomi-pad-6pro-2-macos/-/releases/latest/download/'
 RELEASE = 'https://api.github.com/repos/ClozyA/xiaomi-pad-6pro-2-macos/releases/latest'
 LATEST = 'https://github.com/ClozyA/xiaomi-pad-6pro-2-macos/releases/latest/download/'
-UPDATE_ERRORS = (OSError, http.client.HTTPException, ValueError, KeyError, TypeError)
+UPDATE_ERRORS = (OSError, http.client.HTTPException, ValueError, KeyError, TypeError, RecursionError)
+DOWNLOAD_DIR = Path('/run')
+UPDATE_WISHES = ('update', 'update-pre')
 LOCAL_UPDATE_ONLY = '未配置在线更新地址，请用本仓库的 installer.img 在本地更新。'
 LEAST_MACOS = 24          # GiB for the user's data
 WIPE = 16 << 20
@@ -146,15 +148,59 @@ def words(text):
 
 
 def wished():
-    """'update' when that was chosen already: in macOS, which the start page passes on, or in the older installer that fetched this one."""
+    """Only an explicit one-shot request from macOS enables preview discovery."""
     if 'INSTALLER_WISH' in os.environ:
-        return os.environ['INSTALLER_WISH']
-    return 'update' if 'liuqin.wish=update' in Path('/proc/cmdline').read_text().split() else ''
+        wish = os.environ['INSTALLER_WISH']
+    else:
+        prefix = 'liuqin.wish='
+        requests = [word.removeprefix(prefix) for word in Path('/proc/cmdline').read_text().split() if word.startswith(prefix)]
+        wish = requests[0] if len(requests) == 1 else ''
+    return wish if wish in UPDATE_WISHES else ''
+
+
+def release_tag(tag):
+    """Online tags must also fit MiPadTools' four uint32_t components."""
+    if not isinstance(tag, str) or not re.fullmatch(r'[0-9]{1,10}(?:\.[0-9]{1,10}){2}(?:-pre\.[1-9][0-9]{0,9})?', tag):
+        return False
+    return all(str(int(n)) == n and int(n) <= 0xffffffff for n in re.findall('[0-9]+', tag))
+
+
+def github(url):
+    with net.fetch(url, Accept='application/vnd.github+json') as reply:
+        data = reply.read((4 << 20) + 1)
+        if reply.status != 200 or len(data) > 4 << 20:
+            raise apple.Invalid('invalid GitHub release response')
+        return json.loads(data)
+
+
+def release_assets(release, previews, *, listed=False):
+    """Only published releases with a matching channel and both installer assets."""
+    if not isinstance(release, dict) or release.get('draft', False) is not False:
+        raise apple.Invalid('unpublished GitHub release')
+    tag = release.get('tag_name')
+    if not release_tag(tag):
+        raise apple.Invalid('unexpected GitHub tag')
+    preview = '-' in tag
+    if release.get('prerelease', False) is not preview or (preview and not previews):
+        raise apple.Invalid('unexpected GitHub release channel')
+    assets = {asset['name']: asset for asset in release['assets'] if isinstance(asset, dict)}
+    for name in ('installer.json', 'installer.img'):
+        asset = assets[name]
+        if listed and ('state' not in asset or 'size' not in asset):
+            raise apple.Invalid('missing release asset metadata')
+        size = asset.get('size', 1)
+        if asset.get('state', 'uploaded') != 'uploaded' or type(size) is not int or size <= 0:
+            raise apple.Invalid('incomplete installer release')
+    return assets
 
 
 def number_of(version):
-    """0.1.10 is newer than 0.1.9."""
-    return tuple(int(part) for part in version.split('-', 1)[0].split('.'))
+    """Compare numeric releases first, then pre.N in order before the stable build."""
+    base, _, suffix = version.partition('-')
+    parts = tuple(int(part) for part in base.split('.'))
+    pre = re.fullmatch(r'pre\.([1-9][0-9]*)', suffix)
+    # Older releases such as 0.2.6-clozya were stable.
+    return parts, pre is None, int(pre[1]) if pre else 0
 
 
 class Tablet:
@@ -321,12 +367,14 @@ def unpack(stream, root):
 
 
 class Installer:
-    def __init__(self, ui, tablet, pack):
+    def __init__(self, ui, tablet, pack, *, previews=False):
         self.ui, self.tablet, self.pack, self.wifi = ui, tablet, pack, None
         self.online = False
         self.told = False      # that this tablet's build is the work of contributors
         self.files, self.places = {}, {}      # pinned release assets and their temporary redirects
         self.sources = []
+        self.previews = previews
+        self.version = None
 
     # ---- pages
 
@@ -952,8 +1000,8 @@ class Installer:
         self.ui.choose(f'有新版本 {version}', info.get('changes', ''), [dict(id='go', kind='main', title='下载并更新', text=f'下载 {size / 1e6:.0f} MB，接着更新。你的文件、软件和设置都保留。')], back=True)
         work = Work(self.ui, '正在下载新版本', ['下载安装程序'], [1], 0, self.stop, '断网会自动重试。')
         work.next()
-        path = Path(f'/run/installer-{digest[:16]}.img')
-        for stale in Path('/run').glob('installer*.img'):
+        path = DOWNLOAD_DIR / f'installer-{version}-{digest}.img'
+        for stale in DOWNLOAD_DIR.glob('installer-*.img'):
             if stale != path:
                 stale.unlink(missing_ok=True)
         self.image(path, size, digest, work)
@@ -961,14 +1009,20 @@ class Installer:
 
     def manifest(self, source, version=None):
         """Resolve latest once. A fallback after confirmation must use the same tag."""
+        if version is not None and (not release_tag(version) or ('-' in version and not self.previews)):
+            raise apple.Invalid('unexpected download tag')
         base = MIRROR_LATEST if source == 'cnb' else LATEST
         tagged = base.removesuffix('latest/download/') + 'download/'
         files = {}
         if source == 'api':
             url = RELEASE if not version else RELEASE.removesuffix('latest') + 'tags/' + version
-            with net.fetch(url) as reply:
-                release = json.load(reply)
-            files = {asset['name']: asset['url'] for asset in release['assets']}
+            release = github(url)
+            assets = release_assets(release, self.previews and version is not None)
+            if version and release['tag_name'] != version:
+                raise apple.Invalid('wrong GitHub tag')
+            files = {name: assets[name]['url'] for name in ('installer.json', 'installer.img')}
+            if any(not isinstance(place, str) or not place for place in files.values()):
+                raise apple.Invalid('missing GitHub asset URL')
             url = files['installer.json']
         else:
             url = (tagged + version + '/' if version else base) + 'installer.json'
@@ -981,8 +1035,10 @@ class Installer:
             except RecursionError as error:
                 raise apple.Invalid('invalid installer manifest') from error
         tag, size, digest = info['version'], info['size'], info['sha256']
+        if not version and (not isinstance(tag, str) or '-' in tag):
+            raise apple.Invalid('expected a stable installer from latest')
         models = info.get('models', model.BEFORE)
-        if (not re.fullmatch(r'[0-9]+\.[0-9]+\.[0-9]+(?:-[A-Za-z0-9.-]+)?', tag)
+        if (not release_tag(tag)
                 or type(size) is not int or size <= 0 or not re.fullmatch('[0-9a-fA-F]{64}', digest)
                 or not isinstance(info.get('changes', ''), str)
                 or not isinstance(models, dict) or any(not isinstance(models.get(k), list) or not models[k]
@@ -991,37 +1047,99 @@ class Installer:
             raise apple.Invalid('invalid installer metadata')
         info['sha256'] = digest.lower()
         if source == 'api':
-            if release['tag_name'] != tag or not isinstance(files['installer.img'], str) or not files['installer.img']:
+            if release['tag_name'] != tag:
                 raise apple.Invalid('inconsistent GitHub release')
+            self.check_asset(info, assets['installer.img'])
         else:
             files['installer.img'] = tagged + tag + '/installer.img'
         return info, files
+
+    @staticmethod
+    def check_asset(info, asset):
+        if (asset.get('size', info['size']) != info['size']
+                or (asset.get('digest') is not None and asset['digest'] != 'sha256:' + info['sha256'])):
+            raise apple.Invalid('installer does not match the release asset')
+
+    def listed_release(self, have, mirror):
+        """Compare the stable mirror with the release list, then pin every source to the winning tag."""
+        releases = github(RELEASE.removesuffix('/latest') + '?per_page=100')
+        if not isinstance(releases, list):
+            raise apple.Invalid('expected GitHub release list')
+        floor = number_of(have)
+        if mirror and self.fits(mirror[0]):
+            floor = max(floor, number_of(mirror[0]['version']))
+        candidates = {}
+        for release in releases:
+            try:
+                assets = release_assets(release, True, listed=True)
+                tag = release['tag_name']
+                if number_of(tag) > floor:
+                    candidates[tag] = assets['installer.img']
+            except (ValueError, KeyError, TypeError):
+                continue
+        for tag in sorted(candidates, key=number_of, reverse=True):
+            sources = (['cnb'] if MIRROR_LATEST else []) + ['api', 'site']
+            while sources:
+                source = sources.pop(0)
+                try:
+                    info, files = self.manifest(source, tag)
+                    self.check_asset(info, candidates[tag])
+                except UPDATE_ERRORS as error:
+                    print('release:', tag, source, type(error).__name__, flush=True)
+                    continue
+                if self.fits(info):
+                    self.sources = sources
+                    return info, files
+                if source != 'cnb':
+                    break
+        return None
+
+    def fits(self, info):
+        return self.tablet is None or not self.tablet.model.lacks(info.get('models', model.BEFORE))
 
     def check_release(self, have):
         self.files.clear()
         self.places.clear()
         self.version = None
-        self.sources = (['cnb'] if MIRROR_LATEST else []) + (['api', 'site'] if RELEASE and LATEST else [])
-        need(self.sources, LOCAL_UPDATE_ONLY)
+        self.sources = ['api', 'site'] if RELEASE and LATEST else []
+        need(MIRROR_LATEST or self.sources, LOCAL_UPDATE_ONLY)
         mirror = None
+        if MIRROR_LATEST:
+            try:
+                mirror = self.manifest('cnb')
+            except UPDATE_ERRORS as error:
+                if not self.sources:
+                    raise
+                print('cnb:', type(error).__name__, flush=True)
+        if self.previews and self.sources:
+            try:
+                listed = self.listed_release(have, mirror)
+            except UPDATE_ERRORS as error:
+                print('release list:', type(error).__name__, flush=True)
+            else:
+                if listed:
+                    info, self.files = listed
+                    self.version = info['version']
+                    return info
+        if mirror and number_of(mirror[0]['version']) > number_of(have):
+            info, self.files = mirror
+            self.version = info['version']
+            return info
+        # The stable mirror can lag behind GitHub, or be the only reachable source.
         while self.sources:
             source = self.sources.pop(0)
             try:
                 info, files = self.manifest(source)
-                newer = number_of(info['version']) > number_of(have)
             except UPDATE_ERRORS as error:
-                print(source, error, flush=True)
-                if not self.sources and mirror is None:
+                if not self.sources and not mirror:
                     raise
+                print(source, type(error).__name__, flush=True)
                 continue
-            if source == 'cnb' and not newer:
-                mirror = info
-                continue
-            if not newer and mirror:
-                return mirror
+            if number_of(info['version']) <= number_of(have) and mirror:
+                return mirror[0]
             self.files, self.version = files, info['version']
             return info
-        return mirror
+        return mirror[0]
 
     def image(self, path, size, digest, work):
         """Only resume within this release. Never carry a failed source's bytes to another."""
@@ -1041,7 +1159,7 @@ class Installer:
                 while self.sources:
                     try:
                         info, files = self.manifest(self.sources.pop(0), self.version)
-                        if (info['size'], info['sha256']) == (size, digest):
+                        if (info['size'], info['sha256']) == (size, digest) and self.fits(info):
                             self.files = files
                             break
                     except UPDATE_ERRORS as error:
@@ -1098,6 +1216,10 @@ class Installer:
             with subprocess.Popen(['zstd', '-dcq', root / 'initrd'], stdout=subprocess.PIPE) as plain:
                 unpack(plain.stdout, root)
                 need(plain.wait() == 0, 'zstd could not unpack the new installer')
+            pack = bootimage.Pack(root / 'pack')
+            need(pack.version == self.version and number_of(pack.version) > number_of(self.tablet.present.about.get('version') or '0'),
+                 'the downloaded installer has the wrong version')
+            need(not self.tablet.model.lacks(pack.models), 'the downloaded installer does not fit this tablet')
             mounting = True
             for name in ('proc', 'sys', 'dev', 'run'):
                 point = root / name
@@ -1182,6 +1304,7 @@ def main():
     ui = Ui(args.ui.split())
     ui.show('list', title='正在准备…', text='', items=[])
     changed, wish = set(), wished()
+    previews = wish == 'update-pre'
     os.environ['INSTALLER_WISH'] = ''      # once: stop() begins with the first page
     while True:
         try:
@@ -1192,7 +1315,7 @@ def main():
                 changed.add('unknown')
             pack = bootimage.Pack(args.pack) if (args.pack / 'pack.json').exists() else None
             tablet.changed = changed      # also what an attempt before this one wrote
-            installer = Installer(ui, tablet, pack)
+            installer = Installer(ui, tablet, pack, previews=previews)
             while True:
                 try:
                     if wish:

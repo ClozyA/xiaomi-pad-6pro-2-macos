@@ -160,12 +160,15 @@ static int cell_write(void *context, unsigned char cell, unsigned char value) {
   return memory < 0 ? 1 : br_write8((volatile uint32_t *)SPMI_CHNLS, memory, cell, value);
 }
 #endif
-static int asked_for(unsigned have) {   // a system of the menu, or -1
+static int asked_for(unsigned have, const char **wish) {   // a system of the menu, or -1
 #ifdef SPMI_DEVICE
   if (memory >= 0) map(SPMI_CHNLS + (uint64_t)memory * BR_CHNL_APID_STRIDE, BR_CHNL_APID_STRIDE, DEVICE);
 #endif
   const struct ns_cells at = {cell_read, cell_write, 0};
-  const int system = ns_take(&at) - 1;
+  const int request = ns_take(&at);
+  const int system = request == NS_SETUP_PRE ? SM_SETUP : request - 1;
+  if (system == SM_SETUP && (have & (1u << SM_SETUP)))
+    *wish = request == NS_SETUP_PRE ? " liuqin.wish=update-pre" : " liuqin.wish=update";
   return system >= 0 && have >> system & 1 ? system : -1;
 }
 
@@ -336,7 +339,8 @@ struct entry start_main(uint64_t fdt, uint64_t base) {
   step_ticks = hertz / 1000 * SM_STEP_MS;
   find_keys();
   sm_begin(&state, &panel, have);
-  const int asked = asked_for(have);
+  const char *wish = "";
+  const int asked = asked_for(have, &wish);
   if (asked >= 0) sm_choose(&state, &panel, asked);
   else {
     map(TLMM_BASE + TOUCH_MISO * 0x1000, TP_PINS * 0x1000, DEVICE);
@@ -356,7 +360,7 @@ struct entry start_main(uint64_t fdt, uint64_t base) {
   }
   static const struct sm_picture *const said[SM_SYSTEMS] = {&smNoteMacos, &smNoteAndroid, &smNoteSetup};
   sm_draw(&panel, said[state.chosen]);
-  if ((state.chosen == SM_ANDROID && !android(&entry)) || (state.chosen == SM_SETUP && !setup(&entry, given, asked < 0 ? "" : " liuqin.wish=update"))) {
+  if ((state.chosen == SM_ANDROID && !android(&entry)) || (state.chosen == SM_SETUP && !setup(&entry, given, wish))) {
     sm_draw(&panel, &smNoteFailed);
     for (next = ticks() + 3 * hertz; ticks() < next;) {}
     entry.at = base + start_table.macos.at; entry.fdt = fdt;

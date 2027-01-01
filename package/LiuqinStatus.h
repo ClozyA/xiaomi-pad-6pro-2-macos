@@ -21,11 +21,10 @@ static inline uint32_t lq_mean_mhz(uint64_t sum_before, uint64_t sum_now, uint64
     return ns_now > ns_before && sum_now >= sum_before ? (uint32_t)((sum_now - sum_before) / (ns_now - ns_before)) : 0;
 }
 
-// Where the next restart goes, as asked for by name: 0 as usual, 1 the bootloader (fastboot), 2 the installer, which looks for a new
-// version; -1 not a name this board knows.
+// BootReset.c accepts 0 (cancel), 1 (fastboot), 2 (stable updates), 3 (include previews).
 static inline int lq_restart_target(const char *name) {
-    static const char *const names[3] = {"none", "fastboot", "update"};
-    for (int i = 0; name && i < 3; ++i) {
+    static const char *const names[4] = {"none", "fastboot", "update", "update-pre"};
+    for (int i = 0; name && i < 4; ++i) {
         const char *a = name, *b = names[i];
         while (*a && *a == *b) {++a; ++b;}
         if (*a == *b) return i;

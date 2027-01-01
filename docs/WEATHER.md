@@ -57,6 +57,25 @@ RenderPass::describe 检查附件能力、颜色 aspect 和管线格式一致性
    - 进入退避后，所有定位客户端（`Weather`、`WeatherWidget`、`routined`、`analyticsagent`、`Maps`）在调用 `startUpdatingLocation` 后 **4–9 ms 内即收到本机快速失败**（`locationManager:didFailWithError:` / `location unavailable`，`Maps` 最终报 `MKLocationErrorDomain Code=5`）。
    - 该现象与上文 0.1.8-clozya 记录的苹果定位接口返回 **HTTP 400** 吻合：当前环境下（macOS 27.3 beta `26C5035r`、`Mac17,11`、无 SEP/BAA 硬件证明），驱动侧的 Wi-Fi 扫描链路已通，但服务端请求未能返回有效定位结果。当前「天气」需手动添加固定城市使用。
 
+## 系统级定位兜底（待实机验证）
+
+默认启用。启动、有效配置变化或收到 SIGHUP 时，守护进程先停止并清空模拟，再探测真实定位。成功后保留真实定位，每 30 分钟复查。报错或 8 秒内没有有效坐标时，立即请求 `locationd` 模拟北京（北纬 39.9042°、东经 116.4074°，水平精度 100 米，海拔 43.5 米，垂直精度 10 米）。每 60 秒刷新时间戳并检查模拟状态，期间不主动停用模拟探测。网络恢复后可手动重载以重试。
+
+模拟位置可能影响天气、地图、自动时区等所有获准定位的客户端。配置文件不存在或未指定 `Enabled` 时默认启用。文件读取或解析失败、开关类型错误时禁用。系统缺少所需的模拟接口时不发送模拟请求。
+
+以下命令仅适用于已安装该守护进程的平板 macOS。拉取源码不会安装或启用服务。
+
+```sh
+# 关闭并清空模拟
+sudo defaults write /Library/Preferences/org.unixnu.location-fallback Enabled -bool false
+# 重新开启并探测
+sudo defaults write /Library/Preferences/org.unixnu.location-fallback Enabled -bool true
+# 立即重读配置并按当前开关执行
+sudo launchctl kill SIGHUP system/org.unixnu.location-fallback
+```
+
+系统配置文件为 `/Library/Preferences/org.unixnu.location-fallback.plist`。数值键用 `defaults write` 的 `-float` 写入。支持 `Latitude`（−90 到 90）、`Longitude`（−180 到 180）、`HorizontalAccuracy`（正数，米）、`ProbeTimeoutSeconds`（0.1 到 3600）和 `RefreshIntervalSeconds`（1 到 86400）。缺失或无效的数值分别回退到上述默认值。禁用时进程仍监听配置，SIGTERM 或 SIGINT 退出前清理模拟。
+
 ## 下一次获准的实机验证
 
 1. 同步更新内核和 TurnipMetal.bundle（包括编译器与内置着色器）。先验证构建产物，再按仓库规定单独授权临时启动并登记。运行 surface.drawing-an-extended-range，检查四种 XR 的清屏、加载、混合和表面回读。

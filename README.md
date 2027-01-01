@@ -29,7 +29,7 @@
 - **外设与排查工具**：
   - [USB-C 扩展坞测试](docs/OPTIMIZATION.md#usb-dock)：覆盖 USB 2.0 数据角色、PD 供电变化和重插恢复（当前仅主机模拟，实机外设枚举待测）。
   - [本地复测](docs/OPTIMIZATION.md#本地复测)：包含音量与功放寄存器检查、XNU 补丁序列检查（扬声器振幅与温度保护尚未实机验证）。
-  - [帧间隔测量](docs/FRAME-TIMES.md)、[App Store 登录排查记录](docs/APPSTORE.md)与 [定位与天气动画排查记录](docs/WEATHER.md)（含 2026-12-30 实机定位与 `locationd` 反汇编复测结论）。
+  - [帧间隔测量](docs/FRAME-TIMES.md)、[App Store 登录排查记录](docs/APPSTORE.md)与 [定位与天气动画排查记录](docs/WEATHER.md)（含 2026-12-30 实机排查及系统级定位兜底开关。真实定位失败时默认模拟北京，待实机验证）。
 
 ## 支持状态
 

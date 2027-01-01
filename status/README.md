@@ -15,6 +15,7 @@ MiPadTools 在菜单栏显示 CPU、内存、网速和功耗，点开是详细�
 - `0010-never-collapse.patch`：菜单栏放不下时，读数不再被收进“«”。macOS 27 把放不下的图标收到“«”后面，而读数是一整个很宽的图标，一收就全部看不见（[#30](https://github.com/fangjiejiee/xiaomi-pad-6pro-2-macos/issues/30) 很可能就是这样；各项读数的开关本来就默认打开）。现在给它加上 AppKit 自己的“不许收起”标记（`behavior` 的第 6 位，不公开；不认识它的系统照旧）。地方不够时，改由别的图标收进“«”。这是读 27.3 的 AppKit 和 MenuBarAgent 的代码得知的，还没有在平板上试过。
 - `0011-keep-in-bar-switch.patch`：面板里“保持唤醒”旁边加一个“菜单栏常驻”开关，默认打开。打开时就是 0010 的做法，读数一直留在菜单栏；关掉时去掉那个标记，由 macOS 决定，放不下就收进“«”。点了马上生效，选择存在偏好设置里，重启后还在；“恢复默认”会把它打开。还没有在平板上试过。
 - `0012-sleep-report.patch`：更多菜单按需读取 LiuqinStatus 的 `sleep-report`，同一份快照显示等待时长、唤醒来源及可用时的平均放电电流。没有数据时隐藏。唤醒后等待两轮电量计更新再打开菜单。详见[睡眠诊断](../docs/SLEEP-REFRESH.md)。
+- `0013-prerelease.patch` 支持本机版本号的 `-pre.N` 后缀，按数字比较序号，同号正式版高于预发布版。CNB 与 GitHub 的在线更新只提示正式版。
 - `AppIcon.svg`、`AppIcon.icns`：图标。其中的苹果和 mi 标分别是 Apple 和小米的商标。
 - `org.unixnu.mipadtools.plist`：登录后打开它的启动项。
 

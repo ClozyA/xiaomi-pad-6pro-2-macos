@@ -65,6 +65,11 @@ def check(fn):
 
 
 test = TestCase()
+order = ["0", "0.2.6-clozya", "0.4.1", "0.4.2-pre.1", "0.4.2-pre.2", "0.4.2-pre.10", "0.4.2", "0.4.3", "0.4.10"]
+for a, before in enumerate(order):
+    for b, after in enumerate(order):
+        assert (m["number_of"](before) < m["number_of"](after)) == (a < b), (before, after)
+assert m["number_of"]("0.2.6-clozya") == m["number_of"]("0.2.6")
 assert m["MIRROR_LATEST"] == "https://cnb.cool/ClozyAA/xiaomi-pad-6pro-2-macos/-/releases/latest/download/"
 assert m["RELEASE"] == "https://api.github.com/repos/ClozyA/xiaomi-pad-6pro-2-macos/releases/latest"
 assert m["LATEST"] == "https://github.com/ClozyA/xiaomi-pad-6pro-2-macos/releases/latest/download/"
@@ -239,6 +244,20 @@ with tempfile.TemporaryDirectory() as folder:
             path = Path(folder) / "cnb.img"
             work = NS(report=lambda *a, **k: None)
             server = MirrorAndGitHub
+            # An accidental pre-release on Latest must fall back to the stable channel.
+            server.manifest = json.dumps(dict(meta, version="0.4.2-pre.1")).encode()
+            assert inst.check_release("0.3.1") == meta and inst.files["installer.img"] == base + "assets/installer.img"
+            # Confirm the stable update is pinned both with a current and a stale mirror.
+            for offered in ("0.4.2", "0.4.3"):
+                meta["version"] = offered
+                server.manifest = json.dumps(dict(meta, version="0.4.1")).encode()
+                assert inst.check_release("0.4.2-pre.1") == meta and inst.version == offered
+                assert inst.files["installer.img"] == base + "assets/installer.img"
+                server.manifest = json.dumps(meta).encode()
+                assert inst.check_release("0.4.2-pre.1") == meta and inst.version == offered
+                assert inst.files["installer.img"] == base + "cnb/download/" + offered + "/installer.img"
+            meta["version"] = "0.3.2"
+            print("PASS: pre.N ordering, stable-only updates, same-base and later stable releases")
             for bad in (b"<html>", b"{", b"[]", b'{"version":"0.3.2"}',
                         json.dumps(dict(meta, sha256="bad")).encode(), json.dumps(dict(meta, size=-1)).encode()):
                 server.manifest = bad

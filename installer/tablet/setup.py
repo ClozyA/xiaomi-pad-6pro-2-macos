@@ -153,8 +153,12 @@ def wished():
 
 
 def number_of(version):
-    """0.1.10 is newer than 0.1.9."""
-    return tuple(int(part) for part in version.split('-', 1)[0].split('.'))
+    """Compare numeric releases first, then pre.N in order before the stable build."""
+    base, _, suffix = version.partition('-')
+    parts = tuple(int(part) for part in base.split('.'))
+    pre = re.fullmatch(r'pre\.([1-9][0-9]*)', suffix)
+    # Older releases such as 0.2.6-clozya were stable.
+    return parts, pre is None, int(pre[1]) if pre else 0
 
 
 class Tablet:
@@ -968,6 +972,8 @@ class Installer:
             url = RELEASE if not version else RELEASE.removesuffix('latest') + 'tags/' + version
             with net.fetch(url) as reply:
                 release = json.load(reply)
+            if not isinstance(release, dict) or (not version and (release.get('draft') or release.get('prerelease'))):
+                raise apple.Invalid('expected a stable GitHub release')
             files = {asset['name']: asset['url'] for asset in release['assets']}
             url = files['installer.json']
         else:
@@ -981,6 +987,8 @@ class Installer:
             except RecursionError as error:
                 raise apple.Invalid('invalid installer manifest') from error
         tag, size, digest = info['version'], info['size'], info['sha256']
+        if not version and '-' in tag:
+            raise apple.Invalid('expected a stable installer from latest')
         models = info.get('models', model.BEFORE)
         if (not re.fullmatch(r'[0-9]+\.[0-9]+\.[0-9]+(?:-[A-Za-z0-9.-]+)?', tag)
                 or type(size) is not int or size <= 0 or not re.fullmatch('[0-9a-fA-F]{64}', digest)

@@ -164,6 +164,8 @@ fastboot boot installer.img
 
 ## 更新
 
+在线检查只提供正式版。预发布版需按完整标签（例如 `0.4.2-pre.1`）手动下载，核对同一标签下的校验值。安装预发布版后，MiPadTools 和内置安装器可以识别同号或更高版本的正式版更新。
+
 MiPadTools 和平板内置安装器均**优先连接国内 CNB 镜像（`cnb.cool/ClozyAA/xiaomi-pad-6pro-2-macos`）检查与下载更新，清单异常或未发现新版本时再查询 GitHub（`ClozyA/xiaomi-pad-6pro-2-macos`）**。GitHub 不可达时保留有效的 CNB 结果。安装器按已确认的版本下载，续传时核对区间，完成后校验长度和 SHA-256。
 
 **在平板上更新**：有新版本时，点菜单栏的 MiPadTools 提示，可直接重启进入更新页，连上 Wi‑Fi 后点“下载并更新”（也可在开机选择页点“安装与更新”→“检查更新”）。你的文件、软件和设置都会保留。

@@ -97,9 +97,13 @@ if 'fangjiejiee/xiaomi-pad-6pro-2-macos' in profile or 'github: "ClozyA/xiaomi-p
 if 'mirror_manifest: "https://cnb.cool/ClozyAA/xiaomi-pad-6pro-2-macos/-/releases/latest/download/installer.json"' not in profile:
     raise SystemExit('FAIL: MiPadTools CNB mirror_manifest is missing')
 patches = sorted((ROOT / 'status').glob('*.patch'))
-if [p.name[:5] for p in patches] != [f'{i:04d}-' for i in range(1, 13)] or [p.name for p in patches[-3:]] != [
-        '0010-never-collapse.patch', '0011-keep-in-bar-switch.patch', '0012-sleep-report.patch']:
+if [p.name[:5] for p in patches] != [f'{i:04d}-' for i in range(1, 14)] or [p.name for p in patches[-4:]] != [
+        '0010-never-collapse.patch', '0011-keep-in-bar-switch.patch', '0012-sleep-report.patch', '0013-prerelease.patch']:
     raise SystemExit('FAIL: unexpected MiPadTools patch sequence')
+preview = (ROOT / 'status/0013-prerelease.patch').read_text()
+for step in ('erhai_version_is_stable(ver.UTF8String)', 'erhai_version_is_stable(tag.UTF8String)',
+             'dict[@"prerelease"]', '"0.4.2-pre.10"'):
+    assert step in preview, step
 refresh = (ROOT / 'status/0009-refresh.patch').read_text()
 assert 'if (!ErhaiBootRequest(_profile.bootSwitch, @"refresh-keep", NO, &keepError))' in refresh
 assert 'NSLog(@"MiPadTools: refresh-keep failed: %@", keepError)' in refresh

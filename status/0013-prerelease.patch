@@ -1,0 +1,115 @@
+liuqin: order installed -pre.N builds before stable and offer only stable updates
+
+diff --git a/src/ErhaiVersion.h b/src/ErhaiVersion.h
+index 781c70c..3840eea 100644
+--- a/src/ErhaiVersion.h
++++ b/src/ErhaiVersion.h
+@@ -1,4 +1,4 @@
+ /* SPDX-License-Identifier: BSD-2-Clause-Patent */
+-/* Minimal MAJOR.MINOR.PATCH version parser and comparator for GitHub release tags. */
++/* MAJOR.MINOR.PATCH, optionally followed by -pre.N on a local test build. */
+ #ifndef ERHAI_MENUBAR_VERSION_H
+ #define ERHAI_MENUBAR_VERSION_H
+@@ -6,23 +6,44 @@
+ #include <stdbool.h>
+ #include <stdint.h>
++#include <string.h>
+
+-static inline bool erhai_version_parse(const char *s, uint32_t out[3]) {
++static inline bool erhai_version_part(const char **cursor, uint32_t *out) {
++    const char *s = *cursor;
++    if (*s < '0' || *s > '9') return false;
++    uint64_t v = 0;
++    while (*s >= '0' && *s <= '9') {
++        v = v * 10u + (uint64_t)(*s++ - '0');
++        if (v > UINT32_MAX) return false;
++    }
++    *out = (uint32_t)v;
++    *cursor = s;
++    return true;
++}
++
++static inline bool erhai_version_parse(const char *s, uint32_t out[4]) {
+     if (!s || !out) return false;
+     if (*s == 'v' || *s == 'V') ++s;
+     for (int i = 0; i < 3; ++i) {
+-        if (*s < '0' || *s > '9') return false;
+-        uint64_t v = 0;
+-        while (*s >= '0' && *s <= '9') {
+-            v = v * 10u + (uint64_t)(*s++ - '0');
+-            if (v > UINT32_MAX) return false;
+-        }
+-        out[i] = (uint32_t)v;
++        if (!erhai_version_part(&s, &out[i])) return false;
+         if (i < 2 && *s++ != '.') return false;
+     }
+-    return *s == '\0';
++    // Rank pre.N as N-1 so even the largest valid N precedes the stable release.
++    out[3] = UINT32_MAX;
++    if (!*s) return true;
++    if (strncmp(s, "-pre.", 5) != 0) return false;
++    s += 5;
++    uint32_t n;
++    if (*s == '0' || !erhai_version_part(&s, &n) || *s) return false;
++    out[3] = n - 1;
++    return true;
++}
++
++static inline bool erhai_version_is_stable(const char *tag) {
++    uint32_t parts[4];
++    return erhai_version_parse(tag, parts) && parts[3] == UINT32_MAX;
+ }
+
+ static inline int erhai_version_compare_strings(const char *a, const char *b, bool *ok) {
+-    uint32_t va[3], vb[3];
++    uint32_t va[4], vb[4];
+     if (!erhai_version_parse(a, va) || !erhai_version_parse(b, vb)) {
+         if (ok) *ok = false;
+@@ -30,5 +51,5 @@ static inline int erhai_version_compare_strings(const char *a, const char *b, bo
+     }
+     if (ok) *ok = true;
+-    for (int i = 0; i < 3; ++i) {
++    for (int i = 0; i < 4; ++i) {
+         if (va[i] != vb[i]) return va[i] < vb[i] ? -1 : 1;
+     }
+diff --git a/src/UpdateChecker.m b/src/UpdateChecker.m
+index 06870df..c12ba74 100644
+--- a/src/UpdateChecker.m
++++ b/src/UpdateChecker.m
+@@ -220,5 +220,5 @@ - (void)checkNow {
+                         NSDictionary *dict = (NSDictionary *)obj;
+                         NSString *ver = [dict[@"version"] isKindOfClass:[NSString class]] ? dict[@"version"] : nil;
+-                        if (ver.length > 0) {
++                        if (erhai_version_is_stable(ver.UTF8String)) {
+                             NSString *notes = [dict[@"notes"] isKindOfClass:[NSString class]] ? dict[@"notes"] : nil;
+                             NSString *changes = [dict[@"changes"] isKindOfClass:[NSString class]] ? dict[@"changes"] : @"";
+@@ -294,5 +294,6 @@ - (void)handleReleasesJSON:(NSArray *)json {
+         if ([dict[@"draft"] isKindOfClass:[NSNumber class]] && [dict[@"draft"] boolValue]) continue;
+         NSString *tag = [dict[@"tag_name"] isKindOfClass:[NSString class]] ? dict[@"tag_name"] : nil;
+-        if (tag.length == 0) continue;
++        if ([dict[@"prerelease"] isKindOfClass:[NSNumber class]] && [dict[@"prerelease"] boolValue]) continue;
++        if (!erhai_version_is_stable(tag.UTF8String)) continue;
+
+         ErhaiReleaseEntry *entry = [[ErhaiReleaseEntry alloc] init];
+diff --git a/tests/version_test.c b/tests/version_test.c
+index 60430ff..72172b6 100644
+--- a/tests/version_test.c
++++ b/tests/version_test.c
+@@ -13,5 +13,16 @@ int main(void) {
+     assert(erhai_version_compare_strings("1.0.0", "v0.9.9", &ok) > 0 && ok);
+
+-    const char *bad[] = { NULL, "", "v0.6", "0.6.0-rc.1", "0.6.0.1", " 0.6.0", "999999999999.0.0" };
++    const char *ordered[] = {"0.4.1", "0.4.2-pre.1", "0.4.2-pre.2", "0.4.2-pre.10",
++                             "0.4.2-pre.4294967295", "0.4.2", "0.4.3", "0.4.10"};
++    for (size_t i = 0; i < sizeof(ordered) / sizeof(*ordered); ++i) {
++        for (size_t j = 0; j < sizeof(ordered) / sizeof(*ordered); ++j) {
++            int cmp = erhai_version_compare_strings(ordered[i], ordered[j], &ok);
++            assert(ok && cmp == ((i > j) - (i < j)));
++        }
++    }
++    assert(!erhai_version_is_stable("0.4.2-pre.1"));
++    assert(erhai_version_is_stable("0.4.2"));
++    const char *bad[] = { NULL, "", "v0.6", "0.6.0-rc.1", "0.6.0.1", " 0.6.0", "999999999999.0.0",
++                          "0.4.2-pre.", "0.4.2-pre.0", "0.4.2-pre.01", "0.4.2-pre.1.2", "0.4.2-pre.4294967296" };
+     for (size_t i = 0; i < sizeof(bad) / sizeof(bad[0]); ++i) {
+         assert(erhai_version_compare_strings(bad[i], "0.6.0", &ok) == 0 && !ok);

@@ -48,6 +48,46 @@ static NSDictionary *release(NSString *tag) {
                          @{@"name":@"installer.img", @"state":@"uploaded", @"size":@456}]};
 }
 
+static void sleepReport(ErhaiStatusApp *app) {
+    NSMenuItem *item = [app valueForKey:@"sleepItem"];
+    NSMenuItem *reserve = [app valueForKey:@"sleepReserveItem"];
+    assert(item && reserve && !item.enabled && !reserve.enabled);
+    NSMutableDictionary *r = [@{@"wait-ms":@3600000, @"wake":@"lid", @"state":@4, @"ma":@500,
+                                @"sample-ms":@3672000, @"used-uah":@510800, @"low-reserve":@1} mutableCopy];
+    [app refreshSleepReport:r];
+    assert(!item.hidden && !reserve.hidden && [item.title containsString:@"01:00:00 · 开盖 · 平均 500 mA"]);
+    assert([item.title containsString:@"510.8 mAh"] && [reserve.title containsString:@"8 小时"]);
+    r[@"low-reserve"] = @0;
+    [app refreshSleepReport:r];
+    assert(reserve.hidden);
+    [r removeObjectForKey:@"used-uah"];
+    [app refreshSleepReport:r];
+    assert([item.title containsString:@"510.0 mAh"] && reserve.hidden);
+    for (id ms in @[@0, @(-1), NSNull.null]) {
+        r[@"sample-ms"] = ms;
+        [app refreshSleepReport:r];
+        assert([item.title containsString:@"500 mA"] && ![item.title containsString:@"mAh"]);
+    }
+    [r removeObjectForKey:@"sample-ms"];
+    [app refreshSleepReport:r];
+    assert([item.title containsString:@"500 mA"] && ![item.title containsString:@"mAh"]);
+    r[@"sample-ms"] = @3600000;
+    r[@"used-uah"] = @500000;
+    r[@"low-reserve"] = @1;
+    for (NSNumber *state in @[@0, @1, @2, @3, @99]) {
+        r[@"state"] = state;
+        [app refreshSleepReport:r];
+        assert(![item.title containsString:@"mA"] && reserve.hidden);
+    }
+    r[@"state"] = @4;
+    [r removeObjectForKey:@"ma"];
+    [app refreshSleepReport:r];
+    assert([item.title containsString:@"数据不足"] && reserve.hidden);
+    [app refreshSleepReport:nil];
+    assert(item.hidden && reserve.hidden);
+    puts("PASS: sleep menu, direct gauge delta, legacy samples, missing values, reserve and state transitions");
+}
+
 static void menu(ErhaiPrefStore *store) {
     assert(store.prefs.flags[ErhaiFlagReceivePrereleases]);
     ErhaiUpdateController *c = checker(@"0.4.1", YES);
@@ -58,6 +98,7 @@ static void menu(ErhaiPrefStore *store) {
     [app setValue:store forKey:@"store"];
     [app setValue:c forKey:@"platformUpdater"];
     [app buildMoreMenu];
+    sleepReport(app);
     __weak ErhaiStatusApp *weakApp = app;
     c.onStateChange = ^{ [weakApp refreshUpdateState]; };
     NSMenuItem *item = [app valueForKey:@"prereleaseItem"];

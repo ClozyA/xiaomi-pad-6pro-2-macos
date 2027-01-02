@@ -76,10 +76,27 @@ int main(void) {
         check((open & 0xff) == 0x7e, "open: both edges, to this processor, not yet enabled");
         check((shut & ~0xffu) == (cfg & ~0xffu) && (open & ~0xffu) == (cfg & ~0xffu), "the other bits stay");
     }
-    struct lq_sleep_report report = {3600000, 0, "power", 0, LqPending};
+    struct lq_sleep_report report = {3600000, 0, "power", 0, LqPending, 0, false};
     lq_sleep_sample(&report, 5000000, 4450000, 3600000, false);
     check(report.ma == 550 && report.state == LqValid, "dual gauge average");
+    check(report.used_uah == 550000 && !lq_sleep_low_reserve(&report, 4400000, false, 60000), "exact eight hours");
+    check(lq_sleep_low_reserve(&report, 4399999, false, 60000), "below eight hours");
+    check(!lq_sleep_low_reserve(&report, 100, false, 60001) && !lq_sleep_low_reserve(&report, 100, true, 0), "stale or charging");
+    lq_sleep_sample(&report, 5000000, 4999100, 3600000, false);
+    check(!report.ma && report.used_uah == 900, "sub-mA loss survives mean current truncation");
+    lq_sleep_sample(&report, 5000000, 4450000, 3599999, false);
+    check(report.state == LqMissing && !report.used_uah, "sample shorter than wait");
+    lq_sleep_sample(&report, 5000000, 4450000, 3810001, false);
+    check(report.state == LqMissing && !report.used_uah, "late second reading");
+    report.wait_ms = 1799999;
+    lq_sleep_sample(&report, 5000000, 4450000, 1800000, false);
+    check(!lq_sleep_low_reserve(&report, 100, false, 1), "no projection from short waits");
+    report.wait_ms = 1800000;
+    lq_sleep_sample(&report, 5000000, 4450000, 2000000, false);
+    check(!lq_sleep_low_reserve(&report, 7920000, false, 1), "projection uses sample time, not wait");
+    report.wait_ms = 3600000;
     lq_sleep_sample(&report, 5000000, 4450000, 3600000, true);
+    check(!report.used_uah && !lq_sleep_low_reserve(&report, 1, false, 0), "invalid sample resets drain and warning");
     check(!report.ma && report.state == LqExternal, "external supply");
     lq_sleep_sample(&report, -1, 0, 3600000, false);
     check(report.state == LqMissing, "missing gauge");

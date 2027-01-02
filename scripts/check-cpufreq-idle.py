@@ -96,6 +96,27 @@ int main() {
             }
         }
     }
+    for (bool bright : {false, true}) {
+        CpuFreqIdle dark{bright};
+        for (unsigned i = 0; i < 10; ++i) {
+            assert(dark.pollMs(fast, true, false) == 128);
+            dark.sampleDark(second, true, true);
+        }
+        assert(dark.pollMs(fast, true, false) == 256);
+        dark.sampleDark(1, true, false);
+        assert(dark.pollMs(fast, true, false) == 128);
+        unsigned polls = 0;
+        for (unsigned ms = 0; ms < 3600000;) {
+            unsigned interval = dark.pollMs(fast, true, false);
+            dark.sampleDark(interval * 1000000ull, true, true);
+            ms += interval;
+            ++polls;
+        }
+        assert(polls == 14102);
+        assert(dark.pollMs(fast, false, false) == 16 && dark.pollMs(fast, true, false) == 128);
+        for (int i = 0; i < 10; ++i) dark.sampleDark(second, true, true);
+        assert(dark.pollMs(fast, true, true) == 250 && dark.pollMs(fast, true, false) == 128);
+    }
     burst();
     assert(!wakes && !gInputWake.takeActivity());
     for (unsigned i = 0; i < 1000; ++i) {

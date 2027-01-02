@@ -118,7 +118,15 @@ extern "C" void liuqin_memory_speed(uint32_t busyPm, int touched, int screenOff,
     }
     retryNs = ns < retryNs ? retryNs - ns : 0;
     if (fast != now && !retryNs) {
-        if (request(fast ? kMemoryFast : kMemoryRest)) {
+        bool done = request(fast ? kMemoryFast : kMemoryRest);
+        // The governor may be suspended before its next retry. Give the
+        // explicit sleep vote one more chance, outside the shared TCS lock.
+        // request() reacquires ownership and never writes a busy channel.
+        if (!done && !ns && screenOff && !fast) {
+            IOSleep(2);
+            done = request(kMemoryRest);
+        }
+        if (done) {
             now = fast;
             failures = 0;
             liuqin_memory_stats[2] = liuqin_memory_stats[2] + 1;

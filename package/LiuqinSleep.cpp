@@ -168,6 +168,7 @@ extern "C" bool liuqin_last_sleep(lq_sleep_report *out) {
     if (!lock) return false;
     IOLockLock(lock);
     *out = gReport;
+    out->low_reserve = lq_sleep_low_reserve(out, gLatest.uah, gLatest.external, counterMs(ticksNow() - gLatest.at));
     IOLockUnlock(lock);
     return out->source != nullptr;
 }
@@ -176,7 +177,8 @@ extern "C" void liuqin_sleep_battery_updated(int external) {
     auto *lock = __atomic_load_n(&gReportLock, __ATOMIC_ACQUIRE);
     if (!lock) return;
     const int32_t one = native_battery_raw[1], two = native_battery_raw[3];
-    const int64_t uah = external >= 0 && one >= 0 && two >= 0 && (one || two) ? (int64_t)one + two : -1;
+    // A zero or missing cell must not turn into a sudden half-pack loss.
+    const int64_t uah = external >= 0 && one > 0 && two > 0 ? (int64_t)one + two : -1;
     IOLockLock(lock);
     const Charge now = {uah, native_battery_stats[2], ticksNow(), external > 0};
     gLatest = now;
@@ -195,8 +197,8 @@ extern "C" void liuqin_sleep_battery_updated(int external) {
         IOLog("liuqin sleep: battery %lld mAh, %d mV before, %lld mAh, %d mV after %llu s: %d mA out of it on average%s\n",
               before.uah / 1000, before.mv, now.uah / 1000, now.mv, ms / 1000,
               lq_sleep_mean_ma(before.uah, now.uah, ms), before.external ? "; a supply is there" : "");
-    IOLog("liuqin sleep: summary wait_ms=%llu wake=%s sample_ms=%llu state=%u ma=%d\n",
-          report.wait_ms, report.source, report.sample_ms, (unsigned)report.state, report.ma);
+    IOLog("liuqin sleep: summary wait_ms=%llu wake=%s sample_ms=%llu state=%u ma=%d used_uah=%llu\n",
+          report.wait_ms, report.source, report.sample_ms, (unsigned)report.state, report.ma, report.used_uah);
 }
 
 void logPreparation() {
@@ -251,20 +253,24 @@ IOReturn sleepWake(void *, void *, UInt32 message, IOService *, void *, vm_size_
         break;
     case kIOMessageSystemHasPoweredOn: {
         logSleepWait();
+        const volatile struct armcpu_sleep_stats &st = armcpu_sleep_stats;
+        // Arm the measurement before re-enabling battery work so a cable
+        // transition during resume cannot slip between the two phases.
+        if (st.entries != gEntries && gReportLock) {
+            IOLockLock(gReportLock);
+            gReport = {counterMs(st.asleep_ticks), 0, sheng_sleep_woke_by(st.last_reason, gSource), 0, LqPending, 0, false};
+            // Only the final wait duration is available for a multi-wait cycle.
+            if (st.entries - gEntries != 1) gBefore.uah = -1;
+            gReadAfter = 2;
+            IOLockUnlock(gReportLock);
+        }
         __atomic_store_n(&sheng_system_sleeping, 0u, __ATOMIC_RELEASE);
         if (liuqin_touch_wake) liuqin_touch_wake();
         sheng_wifi_sleep_radio(0);
         sheng_battery_sleep(0);
         if (sheng_dp_sleep_wake) sheng_dp_sleep_wake();
         count(7);
-        const volatile struct armcpu_sleep_stats &st = armcpu_sleep_stats;
         if (st.entries == gEntries) {IOLog("liuqin sleep: ended before the processor slept\n"); break;}
-        if (gReportLock) {
-            IOLockLock(gReportLock);
-            gReport = {counterMs(st.asleep_ticks), 0, sheng_sleep_woke_by(st.last_reason, gSource), 0, LqPending};
-            gReadAfter = 2;
-            IOLockUnlock(gReportLock);
-        }
         IOLog("liuqin sleep: awake, by %s after %u waits\n", sheng_sleep_woke_by(st.last_reason, gSource), st.entries - gEntries);
         if (root && gSource != ShengWakeNone) root->requestUserActive(root, source);
         break;

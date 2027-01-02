@@ -1,8 +1,12 @@
 diff --git a/src/main.m b/src/main.m
-index 90d4d21..36973c8 100644
+index 90d4d21..6633244 100644
 --- a/src/main.m
 +++ b/src/main.m
-@@ -85,7 +85,7 @@ static void *kAppearanceKVOContext = &kAppearanceKVOContext;
+@@ -82,10 +82,11 @@ @implementation ErhaiStatusApp {
+     NSTimer *_idleTimer;
+     double _idleTimerInterval;
+     NSTimer *_updateTimer;
++    NSMenuItem *_sleepReserveItem;
      NSTimer *_popoverTimer;
      CFRunLoopSourceRef _limitedPowerSource;
 
@@ -11,35 +15,58 @@ index 90d4d21..36973c8 100644
      NSMenuItem *_updateMenuItem;
      NSMenuItem *_toolUpdateMenuItem;
  }
-@@ -329,6 +329,8 @@ static void *kAppearanceKVOContext = &kAppearanceKVOContext;
+@@ -329,6 +330,11 @@ - (void)buildMoreMenu {
          _toolUpdateMenuItem.hidden = YES;
      }
      if (_platformUpdater) [self.moreMenu addItem:[NSMenuItem separatorItem]];
 +    _sleepItem = add(@"上次睡眠", NULL, @"");
 +    _sleepItem.enabled = NO;
++    _sleepReserveItem = add(@"按上次耗电估算，余量不足待机 8 小时，建议充电", NULL, @"");
++    _sleepReserveItem.enabled = NO;
++    _sleepReserveItem.hidden = YES;
      _refreshItem = add(@"刷新率", NULL, @"");
      _refreshItem.submenu = [[NSMenu alloc] initWithTitle:@"刷新率"];
      _refreshItem.submenu.autoenablesItems = NO;
-@@ -887,6 +889,22 @@ static void *kAppearanceKVOContext = &kAppearanceKVOContext;
- - (void)popoverRequestShowMoreMenuFromView:(NSView *)anchorView {
-     [self refreshUpdateState];
-     io_service_t svc = _profile.bootSwitch.service.service;
-+    NSDictionary *sleep = svc ? ErhaiRegProperty(svc, @"sleep-report") : nil;
+@@ -884,9 +890,42 @@ - (void)popoverRequestShowChangelog {
+     [_platformUpdater showChangelogPanel];
+ }
+
++- (void)refreshSleepReport:(NSDictionary *)sleep {
++    _sleepReserveItem.hidden = YES;
 +    _sleepItem.hidden = ![sleep isKindOfClass:NSDictionary.class];
 +    if (!_sleepItem.hidden) {
 +        unsigned long long seconds = [sleep[@"wait-ms"] unsignedLongLongValue] / 1000;
 +        NSString *wake = @{@"power": @"电源键", @"lid": @"开盖", @"timer": @"定时器",
 +                           @"storm": @"中断风暴"}[sleep[@"wake"] ?: @""] ?: @"未知";
 +        NSString *current = @"电量数据不足";
-+        switch ([sleep[@"state"] intValue]) {
++        NSNumber *state = sleep[@"state"];
++        switch ([state isKindOfClass:NSNumber.class] ? state.intValue : -1) {
 +            case 0: current = @"等待电量计"; break;
 +            case 2: current = @"外接供电"; break;
 +            case 3: current = @"时间过短"; break;
-+            case 4: current = [NSString stringWithFormat:@"平均 %@ mA", sleep[@"ma"]]; break;
++            case 4: {
++                NSNumber *ma = sleep[@"ma"], *ms = sleep[@"sample-ms"], *used = sleep[@"used-uah"];
++                if (![ma isKindOfClass:NSNumber.class] || ma.doubleValue < 0) break;
++                current = [NSString stringWithFormat:@"平均 %@ mA", ma];
++                if ([ms isKindOfClass:NSNumber.class] && ms.doubleValue > 0) {
++                    BOOL measured = [used isKindOfClass:NSNumber.class] && used.doubleValue >= 0;
++                    double usedMah = measured ? used.doubleValue / 1000.0 : ma.doubleValue * ms.doubleValue / 3600000.0;
++                    _sleepReserveItem.hidden = !(measured && [sleep[@"low-reserve"] isEqual:@1]);
++                    current = [current stringByAppendingFormat:@" · 采样约 %.1f mAh", usedMah];
++                }
++                break;
++            }
 +        }
 +        _sleepItem.title = [NSString stringWithFormat:@"上次睡眠 · %02llu:%02llu:%02llu · %@ · %@",
 +                            seconds / 3600, seconds / 60 % 60, seconds % 60, wake, current];
 +    }
++}
++
+ - (void)popoverRequestShowMoreMenuFromView:(NSView *)anchorView {
+     [self refreshUpdateState];
+     io_service_t svc = _profile.bootSwitch.service.service;
++    NSDictionary *sleep = svc ? ErhaiRegProperty(svc, @"sleep-report") : nil;
++    [self refreshSleepReport:sleep];
      NSNumber *next = svc ? ErhaiRegProperty(svc, @"next-refresh-hz") : nil;
      _refreshItem.hidden = !next;
      if (next) {

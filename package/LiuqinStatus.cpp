@@ -98,8 +98,9 @@ class LiuqinStatus : public IOService {
         lq_sleep_report r{};
         if (!liuqin_last_sleep || !liuqin_last_sleep(&r)) return;
         if (r.source == publishedSleep.source && r.wait_ms == publishedSleep.wait_ms &&
-            r.state == publishedSleep.state && r.ma == publishedSleep.ma && r.sample_ms == publishedSleep.sample_ms) return;
-        OSDictionary *row = OSDictionary::withCapacity(5);
+            r.state == publishedSleep.state && r.ma == publishedSleep.ma && r.sample_ms == publishedSleep.sample_ms &&
+            r.used_uah == publishedSleep.used_uah && r.low_reserve == publishedSleep.low_reserve) return;
+        OSDictionary *row = OSDictionary::withCapacity(7);
         if (!row) return;
         auto put = [&](const char *key, uint64_t value) {
             OSNumber *n = OSNumber::withNumber((unsigned long long)value, 64);
@@ -111,7 +112,9 @@ class LiuqinStatus : public IOService {
         put("sample-ms", r.sample_ms);
         put("state", r.state);
         put("ma", r.ma);
-        if (row->getCount() == 5 && setProperty("sleep-report", row)) publishedSleep = r;
+        put("used-uah", r.used_uah);
+        put("low-reserve", r.low_reserve);
+        if (row->getCount() == 7 && setProperty("sleep-report", row)) publishedSleep = r;
         row->release();
     }
     void update() {

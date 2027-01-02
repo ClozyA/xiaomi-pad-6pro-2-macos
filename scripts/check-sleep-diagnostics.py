@@ -37,7 +37,9 @@ code = r"""
 #include <cassert>
 #include "MemoryVote.h"
 #include "QcomRpmh.h"
-void IOSleep(unsigned) {}
+void IOSleep(unsigned ms);
+unsigned retries;
+bool recover;
 void IODelay(unsigned) {}
 void IOLog(...) {}
 void PE_parse_boot_argn(const char *, uint32_t *value, unsigned) {*value = 1;}
@@ -68,6 +70,13 @@ void wr32(unsigned, unsigned off, uint32_t value) {
     }
 }
 """ + memory[memory.index("bool request(uint32_t rate)"):]+ r"""
+void IOSleep(unsigned ms) {
+    if (ms == 2) {
+        assert(!held);
+        ++retries;
+        if (recover) busy = timeout = false;
+    }
+}
 bool gPower=true, gSleepRadioOff, gUserJoin, gLinkSuppressed, gJoinPending, pending;
 int gAssocResult, kAssocFailed, powerOn, m3Calls;
 constexpr int NW_M3_BUSY=2, NW_M3_SUSPENDED=1, NW_M3_AWAKE=0;
@@ -146,7 +155,25 @@ void reportTest(){
     assert(liuqin_last_sleep(&r) && r.state==LqPending);
     native_battery_raw[1]-=550000;
     liuqin_sleep_battery_updated(0);
-    assert(liuqin_last_sleep(&r) && r.state==LqValid && r.ma==550);
+    assert(liuqin_last_sleep(&r) && r.state==LqValid && r.ma==550 && r.used_uah==550000);
+    assert(!r.low_reserve);
+    native_battery_raw[1]-=100000;
+    liuqin_sleep_battery_updated(0);
+    assert(liuqin_last_sleep(&r) && r.low_reserve);
+    liuqin_sleep_battery_updated(1);
+    assert(liuqin_last_sleep(&r) && !r.low_reserve);
+    for (int failure=0;failure<4;++failure) {
+        liuqin_sleep_battery_updated(0);
+        event(kIOMessageSystemWillSleep);
+        if (failure==0) ++armcpu_sleep_stats.entries;
+        wake();
+        liuqin_sleep_battery_updated(failure==1 ? -1 : 0);
+        if (failure==2) native_battery_raw[3]=0;
+        if (failure==3) clockMs+=210001;
+        liuqin_sleep_battery_updated(0);
+        assert(liuqin_last_sleep(&r) && r.state==LqMissing && !r.ma && !r.used_uah && !r.low_reserve);
+        native_battery_raw[3]=2500000;
+    }
     event(kIOMessageSystemWillSleep);
     liuqin_sleep_battery_updated(1);
     wake();
@@ -195,6 +222,17 @@ int main(){
     tick(false,16);
     assert(starts==7 && liuqin_memory_stats[1]==1);
 
+    assert(retries==1);  // permanently busy after the first sleep timeout
+    recover=true;
+    busy=true;
+    tick(true,0);
+    assert(retries==2 && starts==8 && liuqin_memory_stats[1]==0 && !held);
+    tick(true,0);
+    assert(retries==2 && starts==8);  // already low
+    tick(false,16);
+    timeout=true;
+    tick(true,0);
+    assert(retries==3 && starts==11 && liuqin_memory_stats[1]==0 && !held);
     sheng_wifi_sleep_off_enabled=2;
     pending=true;
     sheng_wifi_sleep_radio(1);
@@ -224,4 +262,4 @@ with tempfile.TemporaryDirectory() as work:
     subprocess.run([os.environ.get("CXX", "c++"), "-std=c++17", "-Wall", "-Wextra", "-Werror",
                     "-I", PACKAGE, src, obj, "-o", exe], check=True)
     subprocess.run([exe], timeout=10, check=True)
-print("PASS: shared TCS busy, timeout, retry, reversal, Wi-Fi teardown and unsupported M3, read-only display audit")
+print("PASS: bounded WillSleep retry, busy TCS, timeout, reversal, Wi-Fi teardown, M3, display audit, sleep samples and reserve")

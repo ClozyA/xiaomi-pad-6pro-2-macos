@@ -60,15 +60,30 @@ struct lq_sleep_report {
     const char *source;
     int32_t ma;
     enum lq_sample_state state;
+    uint64_t used_uah;
+    bool low_reserve;
 };
+// Compare fresh remaining capacity against eight hours at the measured
+// discharge rate. No prediction from short waits or stale/cabled readings.
+static inline bool lq_sleep_low_reserve(const struct lq_sleep_report *r, int64_t left, bool external, uint64_t age_ms)
+{
+    return r->state == LqValid && r->wait_ms >= 1800000 && !external && age_ms <= 60000 &&
+           left > 0 && r->sample_ms && r->used_uah &&
+           (uint64_t)left <= (r->used_uah * 28800000ull - 1) / r->sample_ms;
+}
 static inline void lq_sleep_sample(struct lq_sleep_report *r, int64_t before, int64_t after, uint64_t ms, bool external)
 {
     r->sample_ms = ms;
     r->ma = 0;
+    r->used_uah = 0;
+    r->low_reserve = false;
     if (external) r->state = LqExternal;
     else if (before < 0 || after < 0 || after > before || ms < r->wait_ms) r->state = LqMissing;
+    // Allow one pre-sleep and two post-wake 60 s rounds plus PM overhead.
+    else if (ms - r->wait_ms > 210000) r->state = LqMissing;
     else if (r->wait_ms < 60000) r->state = LqShort;
     else {
+        r->used_uah = (uint64_t)(before - after);
         r->ma = lq_sleep_mean_ma(before, after, ms);
         r->state = LqValid;
     }

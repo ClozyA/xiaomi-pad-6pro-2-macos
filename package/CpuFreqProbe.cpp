@@ -15,7 +15,7 @@
 // A cluster whose cores are all off reads enable 0 and state 0 (int-143 read at 7 s, before the secondary cores ran), so the
 // probe maps the windows once and sheng_cpufreq_poll(), called every log round, votes each domain the first time it reads
 // enabled and refreshes the row. Nothing here is validated on the device until a boot has shown it.
-// Mode 4 normally waits up to 16 ms (128 ms screen-off). cpufreq-idle-backoff=1
+// Mode 4 normally waits up to 16 ms (128 ms screen-off, 256 ms after 10 s of quiet darkness). cpufreq-idle-backoff=1
 // permits 32/64 ms quiet waits with activity wake independent of input boost.
 // CPU busy share is 1 - idle time over the window (sheng_cpu_idle_mach, a kernel helper
 // over recount), a domain's the share of its busiest CPU. The domain gets the lowest LUT level at or above 1.25 x busy x its current
@@ -448,6 +448,9 @@ void governorThread(void *, wait_result_t) {
             if (d == 3) {
                 updateL3(ready, screenOff, sleeping, l3Ready, l3Down);
                 liuqin_memory_speed(busyAll, boost, screenOff || sleeping, ns);
+                idlePolicy.sampleDark(ns, offBeforeWait && screenOff && !sleepPending && !sleeping,
+                                      busyAll < 100 && !settling && !l3Down && !gL3Cur &&
+                                      !gCur[0] && !gCur[1] && !gCur[2]);
                 break;
             }
             Window &w = gDomain[d];
@@ -522,7 +525,7 @@ void governorThread(void *, wait_result_t) {
             rec.vote_mhz[d] = (uint16_t)(l.khz[prevCur] / 1000);
             rec.state_mhz[d] = (uint16_t)(prevStateKHz / 1000);
             rec.busy_pm[d] = (uint16_t)busy[d];
-            if (idlePolicy.enabled && (cur[d] != prevCur || down[d] || (d && quiet[d] < 12)))
+            if ((idlePolicy.enabled || screenOff) && (cur[d] != prevCur || down[d] || (d && quiet[d] < 12)))
                 settling = true;
         }
         IOLockUnlock(gLock);

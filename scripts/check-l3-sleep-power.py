@@ -162,9 +162,9 @@ void cpuSleep() {
     uint64_t t = 0, boostEnd = 0, frameEnd = 0;
     const uint64_t boostAbs = 10, frameAbs = 10, ns = 16000000;
     uint32_t touches = 0, recent = 0, submits = 0;
-    const bool screenOff = false;
+    bool screenOff = false, offBeforeWait = false;
     liuqin::CpuFreqIdle idlePolicy{true};
-    const bool activity = false, offBeforeWait = false, sleepPending = false;
+    const bool activity = false, sleepPending = false;
     for (unsigned va = 1; va <= 4; ++va) {
         unsigned rows[] = {30, 20, 40, 40};
         for (unsigned i = 0; i < 4; ++i) regs[va][kRegFreqLut / 4 + i] = (1u << 30) | rows[i];
@@ -209,6 +209,16 @@ void cpuSleep() {
     assert(idlePolicy.pollMs(refresh, false, false) == 32);
     for (int i = 0; i < 450; ++i) tick(true);
     assert(idlePolicy.pollMs(refresh, false, false) == 64);
+    idlePolicy.enabled = false;
+    offBeforeWait = screenOff = true;
+    for (int i = 0; i < 625; ++i) tick(true);
+    assert(idlePolicy.pollMs(refresh, true, false) == 256);
+    sleepFlag = 1;
+    tick(true);
+    sleepFlag = 0;
+    assert(idlePolicy.pollMs(refresh, true, false) == 128);
+    offBeforeWait = screenOff = false;
+    idlePolicy.enabled = true;
     tick();
     assert(idlePolicy.pollMs(refresh, false, false) == 16);
 }

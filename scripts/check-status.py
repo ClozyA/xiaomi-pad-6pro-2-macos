@@ -135,10 +135,10 @@ if not targets or re.findall(r"""\bid\s*:\s*["']([^"']+)["']""", targets[1]) != 
     raise SystemExit('FAIL: MiPadTools must offer Fastboot and both Update targets')
 sleep = (ROOT / 'status/0012-sleep-report.patch').read_text()
 publisher = (ROOT / 'package/LiuqinStatus.cpp').read_text()
-for key in ("sleep-report", "wait-ms", "wake", "state", "ma"):
+for key in ("sleep-report", "wait-ms", "sample-ms", "wake", "state", "ma", "used-uah", "low-reserve"):
     assert f'@"{key}"' in sleep and f'"{key}"' in publisher, key
 assert 'case 4:' in sleep and 'if (!_sleepItem.hidden)' in sleep
-checks += 10
+checks += 13
 named = re.findall(r'\{ iokit: "(\w+)", key: "([^"]+)"', profile)
 named += [('LiuqinStatus', re.search(rf'\b{k}: "([^"]+)"', profile)[1]) for k in ('request', 'pending')]
 for name, key in named:

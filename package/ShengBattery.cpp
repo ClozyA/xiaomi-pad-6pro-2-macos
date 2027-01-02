@@ -493,7 +493,10 @@ class ShengBattery : public IOPMPowerSource {
         native_battery_stats[10] = (bm.valid >> BmUsbType) & 1 ? bm.value[BmUsbType] : -1;
         native_battery_stats[11] = s.full_mah; native_battery_stats[12] = s.design_mah; native_battery_stats[13] = s.cycles;
         recordRaw();
-        if (liuqin_sleep_battery_updated) liuqin_sleep_battery_updated(s.external_known ? (int)s.external : -1);
+        // Power management retains the last known cable state across errors.
+        // Never use that cached state to certify a discharge measurement.
+        if (liuqin_sleep_battery_updated)
+            liuqin_sleep_battery_updated((bm.valid & (1u << BmUsbOnline)) ? (int)s.external : -1);
         if (!published && !s.charge_known) return;  // no charge reading yet: 0 % would read as an empty battery
         if (!published) {
             // The properties are in place before anyone finds the service.

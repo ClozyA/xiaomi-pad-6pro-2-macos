@@ -345,6 +345,7 @@ inputs = ["Adreno 730 firmware fetched into the local cache by fetch-liuqin-adre
 configuration = ["gpu_backend = m2v because official NativeMetal supports Adreno 740/750, not liuqin's Adreno 730.", "kernel_args enable gpu-power=9, gpu-metal=1, gpu-dcvs=1, fb-gpu=1 and gpu-addon=1."]
 procedure = ["Build the Adreno kits and accelerator archives through the kernel step.", "Start with usb=4: the kernel log then has the driver's own lines (LIUQIN ADRENO), the coherence result, and every step and failure text the Metal plugin reports (LIUQIN METAL, LiuqinMetalLog.cpp)."]
 findings = [
+  "TurnipMetal keeps positive subnormal half constants in additions and maxima at the smallest normal half and widens half division to float even with fast math. The compiler lab checks scalar and vector guards, transparent alpha and unaffected values. The A730 alias.tex workaround and m2v fallback remain. Weather rendering awaits tablet testing.",
   "Count minimum sleep votes by ACK, timeout, other failure and already-minimum. No change to GX, OOB or frequencies.",
   "build-liuqin-gop-display-27.py declares the interrupt event sources for the generated AppleUSBXHCI header and hashes PortRole.h (the USB-C port's host role); nothing of this area changes.",
 

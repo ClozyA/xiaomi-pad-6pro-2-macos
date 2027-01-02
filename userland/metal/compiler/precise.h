@@ -18,6 +18,10 @@ struct Exact : Math {
 
 namespace precise {
 
+// A730 flushes half subnormals to zero. Keep positive constant guards in sums and
+// maxima (e.g. max(alpha, 0x1p-16h)) at least as large as the smallest normal half.
+nir_def *keptFromZero(nir_builder *, nir_def *);
+
 nir_def *divide(nir_builder *, nir_def *x, nir_def *y);              // also of halves
 nir_def *squareRoot(nir_builder *, nir_def *);
 nir_def *remainder(nir_builder *, nir_def *x, nir_def *y);            // with the sign of x

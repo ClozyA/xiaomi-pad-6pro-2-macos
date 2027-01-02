@@ -15,6 +15,16 @@ CLPlatformInfo 查询 IsVirtualDevice。原名单没有 locationd，现将它加
 - 结果按 BSS 遍历，超过 60000 ms 的跳过。WifiScanResult.h 用连续时钟纳秒减去 age_ms 换算的纳秒，时间戳位于 0x8d0。缓存计数本身不保证新鲜，不能把旧结果重打当前时间。6 个历史 BSS 不能推导出特定三信道应返回 6 个。
 - LiuqinWifi 的常规 ath11k 参数由 scripts/build-liuqin-ath11k.py 修改，主动/被动驻留 30/105 ms，保守自适应。AWDL 使用独立参数。111 ms 和 442 ms 没有表明这两次扫描超时。未找到能解释本次单结果的确定性丢弃，保留无线策略。主机测试仅覆盖请求解析、信道、普通限流和年龄，不模拟固件、全局省电判断或定位服务。
 
+## 半精度除法与透明云层（#30）
+
+天气着色器用 `max(alpha, 0x1p-16h)` 避免除零。A730 会将半精度非正规数当作零，完全透明处仍可能除零，颜色与透明度相乘后得到 NaN。TurnipMetal 现在把加法和取最大值中的正半精度非正规常量逐分量提高到最小正规值 2⁻¹⁴。零、负值、普通精度和动态输入保持原样。即使允许快速倒数，半精度除法也先转为 float 计算再舍入到 half。保留本地 A730 禁用 `alias.tex` 的 0030 补丁和 m2v 回退。
+
+2027 年 1 月 2 日在 macOS 主机上验证了以下路径。
+
+- `scripts/check-metal-driver.py` 的 20 项检查通过。编译器测试环境加载修改后的 TurnipMetal 编译器，在 Mesa Lavapipe 上执行 NIR，`tests/compiler/test_builtins.py` 的 19 个用例全部通过，包含标量、向量、透明像素、零、负值及普通精度。
+- 用 Metal 工具链从 `Gpu.mm` 前导代码和 `Arithmetic.mm` 的 `arithmetic.halves-beside-zero` 三条表达式生成 AIR。用相同的 `operands()` 和三个缓冲区，经上述编译器和 Lavapipe 路径执行，512 组结果均为 `(0, 1, 1)`，透明像素颜色为零。另用项目的 LLVM 21.1.8 重建 arm64e 编译器，临时驱动包签名校验通过，编译器缓存标识已变化。
+- 直接在 Mac 系统默认 Metal 设备上运行同名用例失败，透明像素返回 `0x7e00`（NaN），上界比较返回 0。该路径使用系统编译器。保留用例预期，平板上的 A730 渲染效果仍待验证。
+
 ## XR 渲染
 
 RenderPass::describe 检查附件能力、颜色 aspect 和管线格式一致性。日志没有给出失败的是哪一个条件，也没有给出创建描述符。已找到两条能触发最后一项的路径。
@@ -79,6 +89,7 @@ sudo launchctl kill SIGHUP system/org.unixnu.location-fallback
 ## 下一次获准的实机验证
 
 1. 同步更新内核和 TurnipMetal.bundle（包括编译器与内置着色器）。先验证构建产物，再按仓库规定单独授权临时启动并登记。运行 surface.drawing-an-extended-range，检查四种 XR 的清屏、加载、混合和表面回读。
-2. 同一网络上分别测试 Weather 和自动时区，记录实际坐标回调、错误码、请求时间、扫描信道及新鲜 BSSID 数。可对照仅去掉 locationd 的版本。若仍失败，核对 IsVirtualDevice 的真实返回和定位服务响应。
-3. 记录空闲、前台动画、后台暂停、重开各阶段的作业、故障增量、555 拒绝和 VFX 重启。只在必要时对照保留 XR 修复、撤去 0030 的构建，分离两项影响。
-4. 若故障持续，采集 LIUQIN ADRENO 的 IAS/FSR/FAR/FSYNR0 及同一故障的 peak client end。后者为共享地址空间所有普通 reserve 的历史最大排他末端。FAR 大于等于该值时，可排除曾经分配给普通客户端的区间本身，仍可能是越界偏移。低于它不能证明曾分配。下一步按读写方向与出错队列关联提交记录、描述符和资源生命周期。
+2. 手选同一城市，检查云层透明区、桌面模糊和小组件，单独运行 `arithmetic.halves-beside-zero`。定位另行验收。
+3. 同一网络上分别测试 Weather 和自动时区，记录实际坐标回调、错误码、请求时间、扫描信道及新鲜 BSSID 数。可对照仅去掉 locationd 的版本。若仍失败，核对 IsVirtualDevice 的真实返回和定位服务响应。
+4. 记录空闲、前台动画、后台暂停、重开各阶段的作业、故障增量、555 拒绝和 VFX 重启。只在必要时对照保留 XR 修复、撤去 0030 的构建，分离两项影响。
+5. 若故障持续，采集 LIUQIN ADRENO 的 IAS/FSR/FAR/FSYNR0 及同一故障的 peak client end。后者为共享地址空间所有普通 reserve 的历史最大排他末端。FAR 大于等于该值时，可排除曾经分配给普通客户端的区间本身，仍可能是越界偏移。低于它不能证明曾分配。下一步按读写方向与出错队列关联提交记录、描述符和资源生命周期。

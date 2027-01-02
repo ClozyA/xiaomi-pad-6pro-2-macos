@@ -53,6 +53,23 @@ Wave waveInQuadrant(nir_builder *b, nir_def *r, nir_def *quadrant) {
 
 }  // namespace
 
+nir_def *keptFromZero(nir_builder *b, nir_def *x) {
+    if (x->bit_size != 16 || !nir_def_is_const(x)) return x;
+    constexpr uint16_t leastNormal = 0x0400;
+    const auto *values = nir_def_as_load_const(x)->value;
+    nir_const_value lanes[NIR_MAX_VEC_COMPONENTS];
+    bool changed = false;
+    for (unsigned i = 0; i < x->num_components; ++i) {
+        lanes[i] = values[i];
+        // Unsigned encoding excludes both signed zeros and all negative values.
+        if (lanes[i].u16 > 0 && lanes[i].u16 < leastNormal) {
+            lanes[i].u16 = leastNormal;
+            changed = true;
+        }
+    }
+    return changed ? nir_build_imm(b, x->num_components, 16, lanes) : x;
+}
+
 nir_def *divide(nir_builder *b, nir_def *x, nir_def *y) {
     Exact exact(b);
     if (x->bit_size == 16) return nir_f2f16_rtne(b, nir_fdiv(b, nir_f2f32(b, x), nir_f2f32(b, y)));

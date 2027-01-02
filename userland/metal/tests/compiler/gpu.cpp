@@ -97,7 +97,7 @@ bool useSets(nir_builder *b, nir_instr *instruction, void *data) {
     auto *op = nir_instr_as_intrinsic(instruction);
     if (op->intrinsic == nir_intrinsic_load_constant) {
         nir_def *address = nir_iadd(b, nir_imm_int64(b, uint64_t(b->shader->constant_data)), nir_u2u64(b, nir_iadd_imm(b, op->src[0].ssa, nir_intrinsic_base(op))));
-        nir_def_replace(&op->def, nir_load_global(b, op->def.num_components, op->def.bit_size, address, .align_mul = op->def.bit_size / 8));
+        nir_def_replace(&op->def, nir_load_global(b, op->def.num_components, op->def.bit_size, address, .align_mul = op->def.bit_size / 8u));
         return true;
     }
     static const std::map<nir_intrinsic_op, nir_intrinsic_op> images = {{nir_intrinsic_image_heap_load, nir_intrinsic_image_deref_load},

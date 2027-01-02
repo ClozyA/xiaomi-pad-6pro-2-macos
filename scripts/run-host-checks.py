@@ -29,6 +29,7 @@ PORTABLE = {
 }
 LINUX = {"POSIX shell and sanitizers": ("frame-times",)}
 EXTERNAL = {
+    "audio-latency": "macOS xcrun, CoreFoundation, IOKit and CoreAudio",
     "audio-storage": "macOS xcrun, CoreFoundation, IOKit and CoreAudio",
     "gpu-core": "POSIX mmap, UniXNU GPU core (--unixnu), C and C++23",
     "installer": "UniXNU RamBlock, clang++, libssl-dev, mtools and dosfstools",

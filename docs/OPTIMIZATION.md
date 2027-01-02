@@ -168,6 +168,8 @@ TurnipMetal 此前在第一次使用任意一种内置转换时，一次性创�
 
 ## 本地复测
 
+开发分支的音频 HAL 已把预写量从设备延迟中移除（#28）。时间戳对应播放位置，输入和输出均报告 0 帧额外设备延迟。安全偏移保留预写量加两个周期，控制页未就绪时共四个周期。macOS 主机检查 `check-audio-latency.py` 在 48 kHz 下用 14400 帧预写量复现了重复计入的 300 ms，修正后安全偏移仍为 15360 帧。实际播放器和浏览器的音画差待平板验证。
+
 `check-audio-safety.py` 在主机上检查音量、启动参数和功放寄存器序列。`check-xnu-series.py` 核对 XNU 补丁清单、XNU 与 GOP 的差异块行数，并按顺序对照 XNU 补丁中可见的重叠源码。未出现在补丁中的上游源码仍需在完整构建时验证。
 
 在仓库根目录使用 PowerShell 7、uv 和 Python 3.13。Windows MinGW GCC/G++ 与 zstd 可运行跨平台检查，含 Wi-Fi 扫描和 Metal 主机测试。Metal 在 Windows 上跳过 POSIX 子进程测试和 sanitizer。入口也会跳过需要 Linux 工具链或外部依赖的用例。`--list` 仅校验清单并显示当前平台的选择及跳过原因。

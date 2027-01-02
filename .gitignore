@@ -9,6 +9,7 @@
 /Mu_Basecore/
 
 # Local development files
+/HANDOFF.md
 *.log
 *.terminal
 *.swp

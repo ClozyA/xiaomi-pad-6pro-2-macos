@@ -8,7 +8,7 @@
 
 ![macOS](https://img.shields.io/badge/macOS-27.3_beta-lightgrey) ![设备](https://img.shields.io/badge/liuqin-12_GB_%2B_512_GB_TM-orange) [![父项目](https://img.shields.io/badge/upstream-fangjiejiee%2F0.4.10-brightgreen)](https://github.com/fangjiejiee/xiaomi-pad-6pro-2-macos) [![许可](https://img.shields.io/badge/license-BSD--2--Clause--Patent-blue)](LICENSE)
 
-[本仓库优化说明](#本仓库优化说明) · [支持状态](#支持状态) · [支持的机型](#支持的机型) · [安装](#安装) · [关于 Mac & Android 双系统](#关于-mac--android-双系统) · [关于更新](#关于更新) · [更新历史](#更新历史) · [鸣谢](#鸣谢)
+[本仓库优化说明](#本仓库优化说明) · [支持状态](#支持状态) · [支持的机型](#支持的机型) · [安装](#安装) · [关于 Mac & Android 双系统](#关于-mac--android-双系统) · [关于更新](#关于更新) · [并行开发与交接](#并行开发与交接) · [更新历史](#上游更新历史) · [鸣谢](#鸣谢)
 
 </div>
 
@@ -207,6 +207,21 @@ macOS 和安卓装在同一台平板里，各用各的空间，每次开机选�
 中断后用同一安装包选择“继续安装”。即使系统已写完，启动分区和启动槽还未确认时也可继续。恢复程序会核对启动镜像和数据卷，无法确认时停止。不要用重新安装代替更新，重新安装会清空数据。详见[更新说明](docs/INSTALL.md#更新)。
 
 macOS 自己的“软件更新”装不上，请在系统设置里关掉自动更新。
+
+## 并行开发与交接
+
+开发新功能前，先用 `git status -sb` 和 `git worktree list` 核对当前改动和已有任务。同一任务回到原 worktree 继续。新任务需要并行开发、隔离改动或跨会话交接时，从最新的 `origin/dev` 创建独立分支和 worktree。在主仓库 `source/` 下执行，每个任务换一个名字。
+
+```sh
+task=display-sleep
+git fetch origin dev &&
+  git worktree add --no-track -b "task/$task" "../worktrees/$task/source" origin/dev &&
+  cd "../worktrees/$task/source"
+```
+
+每个任务独占一个父目录，因为[构建脚本](scripts/build-mac.sh)还会在仓库旁写入依赖和构建产物。交接时将 `HANDOFF.md` 留在该任务的 worktree 根目录，接手时先读这份文件。各线程都不覆盖工作区顶层的旧交接。
+
+主代理可按需自行启用 **GPT 6.3 Astra** 子代理（`xhigh` 或 `max`），每个任务累计最多 **4 个**。主代理和每个子代理分别计算用量，输入达到 **250K 的 70%（175K）**，或先触发其他预警时，各自保存进度并停止。分工、预警和交接要求见 [AGENTS.md](AGENTS.md#parallel-development-and-handoffs)。
 
 ## 上游与赞助
 

@@ -417,10 +417,11 @@ inputs = ["QCA6490 Bluetooth firmware manifest pinned to linux-firmware commit 8
 configuration = [
   "With usb=4 the USB-C port has the host role while a dock or another peripheral is on it (QcomDwc3, qcom_dwc3_publish_beside) and is the log port otherwise; usb-host-role=0 leaves that out. patches/armdtplatform holds UniXNU/ArmDTPlatform 3f19fa8 (huanmeng), one commit after the core's pin; platform-pm-tree=0 turns it off.",
 
-  "QcaBluetooth and QcomGeniSpi follow official main. UCSI adds local liuqin dock handling; the rest of QcomDwc3 is jcs66/UniXNU-liuqin-ipados27 b831d6a, written for this model. Bluetooth userspace tools emit bluetooth-bin/bluetooth-lib addon paths expected by the sheng runtime patch.",
-"QcaBluetooth, QcomGeniSpi and the UCSI part of QcomDwc3 are official main; the rest of QcomDwc3 is jcs66/UniXNU-liuqin-ipados27 b831d6a, written for this model. Bluetooth userspace tools emit bluetooth-bin/bluetooth-lib addon paths expected by the sheng runtime patch.", "liuqin BluetoothFirmware.c accepts the pinned hpbtfw/hpnv names; WifiFirmware.c uses the upstream full diagnostic implementation."]
+  "QcaBluetooth carries local LE readiness handling on top of the official driver. QcomGeniSpi follows official main. UCSI adds local liuqin dock handling; the rest of QcomDwc3 is jcs66/UniXNU-liuqin-ipados27 b831d6a, written for this model. Bluetooth userspace tools emit bluetooth-bin/bluetooth-lib addon paths expected by the sheng runtime patch.",
+  "liuqin BluetoothFirmware.c accepts the pinned hpbtfw/hpnv names; WifiFirmware.c uses the upstream full diagnostic implementation."]
 procedure = ["Stage Bluetooth firmware with scripts/stage-bluetooth-firmware.py during packaging; read kern.unixnu_wifi_log and the Bluetooth lines of the kernel log."]
 findings = [
+  "QCA6490 / WCN6855 forwards LE remote features first, then supplies missing Data Length Change and PHY Update Complete events for capable peers. The host runtime checks handle reuse, partial FIFO writes and reset. Physical mouse and keyboard reconnects remain untested.",
   "The macOS Wi-Fi addon builder also stages the location fallback. Wi-Fi scanning and driver behaviour are unchanged.",
   "Only count drained Wi-Fi teardown. On timeout skip M3 and preserve wake handling. Record negative M3 request results. USB rail setup checks shared TCS2 idle.",
 

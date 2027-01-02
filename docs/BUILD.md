@@ -212,7 +212,7 @@ LIUQIN_RAM_GB=8 scripts/build-mac.sh pack 0.1.5
 | `board.toml`、`feeds.toml`、`unixnu.lock` | 板级配置、SoC 源、依赖的固定版本 |
 | `configs/` | `liuqin_macos_defconfig`（默认）、`liuqin_macos_4k_defconfig`、Wi-Fi 的配置 |
 | `dts/`、`soc/sm8475/` | 设备树；SM8475 的公共配置和 XNU 补丁 |
-| `drivers/` | 驱动源码：`ShengUfs`、`ShengNovatekTouch`、`ShengHidInput`、`QcomDwc3`、`QcaBluetooth`、`SoftwareAES` 来自官方；`LiuqinAdreno` 启动显卡，`LiuqinGpu` 是 TurnipMetal 的内核部分，`LiuqinWifi` 是 QCA6490 和 ath11k 的接口，`QcomXnuUsbDebug` 是 USB 日志串口，`IONetworkingFamily` 是 Apple 公开的头文件 |
+| `drivers/` | 驱动源码：`ShengUfs`、`ShengNovatekTouch`、`ShengHidInput`、`QcomDwc3`、`QcaBluetooth`、`SoftwareAES` 来自官方，其中 [QcaBluetooth](../drivers/QcaBluetooth/README.md#liuqin) 含本地 BLE 连接修正。`LiuqinAdreno` 启动显卡，`LiuqinGpu` 是 TurnipMetal 的内核部分，`LiuqinWifi` 是 QCA6490 和 ath11k 的接口，`QcomXnuUsbDebug` 是 USB 日志串口，`IONetworkingFamily` 是 Apple 公开的头文件 |
 | `package/` | 编进内核的板级代码：启动日志、存储、电池、温度、睡眠、键盘保护套、音频、Wi-Fi 接口、开机画面等 |
 | `userland/` | 平板上运行的程序：TurnipMetal 显卡驱动（`metal/`）、屏幕键盘（`osk/`） |
 | `status/` | 菜单栏软件 MiPadTools：对 ErhaiStatus 的补丁、图标、设备配置和登录启动项 |

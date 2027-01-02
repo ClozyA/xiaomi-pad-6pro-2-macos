@@ -355,4 +355,135 @@ static void refused_write(void){
     qbt_get_stats(f->q,&stats);assert(stats.tx_refused==5);
     destroy(f);free(f);
 }
-int main(void){initialization();failures();progress_reports();speed_settle();receive_pressure();discovery();discovery_trace();sleep_and_wake();lost_wake();clock_failure();tx_ibs_boundaries();wake_during_clock_stop();refused_write();puts("PASS: original Linux WCN7850 setup, firmware/BID fallback, NVM edits, H4 fragmentation/backpressure, status failure, true timeout, partial DMA TX, IBS packet boundaries, clock/wake recovery, terminal clock faults, wake during a clock stop, refused writes and bounded discovery trace callbacks");}
+static void le_input(struct fixture *f, const uint8_t *p, size_t n) {
+    assert(qbt_receive(f->q, p, n) == n);
+    qbt_step(f->q);
+}
+/* Inspect the H4 stream seen by the client, including any replies already flushed. */
+static void le_expect(struct fixture *f, const uint8_t *event, size_t size,
+                      const uint8_t *extra, size_t bytes) {
+    f->received_length = 0;
+    f->receive_room = sizeof(f->received);
+    le_input(f, event, size);
+    assert(f->received_length == size + bytes);
+    assert(!memcmp(f->received, event, size));
+    if (bytes) assert(!memcmp(f->received + size, extra, bytes));
+}
+static void le_ready_events(void) {
+    struct fixture *f = calloc(1, sizeof(*f));
+    make(f, 3);
+    assert(!boot(f));
+    qbt_set_service(f->q, true);
+    uint8_t local[] = {4,0x0e,0x0c,1,0x03,0x20,0,0x3f,1,0,0,0,0,0,0};
+    const uint8_t mask[] = {1,0x01,0x20,8,0x1f,0,0,0,0,0,0,0};
+    uint8_t connection[] = {4,0x3e,0x13,0x01,0,0x0b,0,0,0,1,2,3,4,5,6,0x18,0,0,0,0xc8,0,0};
+    const uint8_t disconnect[] = {4,0x05,4,0,0x0b,0,0x16};
+    const uint8_t reset[] = {1,3,0x0c,0};
+    const uint8_t features[] = {4,0x3e,0x0c,0x04,0,0x0b,0,0x20,1,0,0,0,0,0,0};
+    const uint8_t ready[] = {
+        4,0x3e,0x0b,0x07,0x0b,0,0x1b,0,0x48,1,0x1b,0,0x48,1,
+        4,0x3e,0x06,0x0c,0,0x0b,0,1,1
+    };
+    const uint8_t real_length[] = {4,0x3e,0x0b,0x07,0x0b,0,0xfb,0,0x48,8,0xfb,0,0x48,8};
+    const uint8_t real_phy[] = {4,0x3e,0x06,0x0c,0,0x0b,0,2,2};
+    const uint8_t legacy[] = {4,0x3e,0x0c,0x04,0,0x0b,0,1,0,0,0,0,0,0,0};
+    le_input(f, local, sizeof(local));
+    assert(!qbt_transmit(f->q, mask, 5));
+    assert(!qbt_transmit(f->q, mask + 5, sizeof(mask) - 5));
+    drive(f, 20);
+    assert(f->tx_frame[4] == 0x5f && f->tx_frame[5] == 0x08);
+    le_input(f, connection, sizeof(connection));
+    le_expect(f, legacy, sizeof(legacy), NULL, 0);
+    le_expect(f, features, sizeof(features), ready, sizeof(ready));
+    le_expect(f, features, sizeof(features), NULL, 0);
+
+    /* Reuse a disconnected handle. A real event suppresses only its own notification. */
+    le_input(f, disconnect, sizeof(disconnect));
+    le_expect(f, features, sizeof(features), NULL, 0);
+    le_input(f, connection, sizeof(connection));
+    le_input(f, real_length, sizeof(real_length));
+    le_expect(f, features, sizeof(features), ready + 14, 9);
+    le_input(f, connection, sizeof(connection));
+    le_input(f, real_phy, sizeof(real_phy));
+    le_expect(f, features, sizeof(features), ready, 14);
+    le_input(f, connection, sizeof(connection));
+    le_input(f, real_length, sizeof(real_length));
+    le_input(f, real_phy, sizeof(real_phy));
+    le_expect(f, features, sizeof(features), NULL, 0);
+
+    /* A failed exchange cannot satisfy a later successful one. */
+    uint8_t dle_only[sizeof(features)];
+    memcpy(dle_only, features, sizeof(features));
+    dle_only[8] = 0;
+    dle_only[4] = 1;
+    le_input(f, connection, sizeof(connection));
+    le_expect(f, dle_only, sizeof(dle_only), NULL, 0);
+    dle_only[4] = 0;
+    le_expect(f, dle_only, sizeof(dle_only), ready, 14);
+
+    /* Two links with the same low byte. Moving the second link into the first
+     * slot on disconnect must preserve the second link's real PHY notification. */
+    connection[6] = 1;
+    le_input(f, connection, sizeof(connection));
+    uint8_t second_phy[sizeof(real_phy)], second_features[sizeof(features)], second_length[14];
+    memcpy(second_phy, real_phy, sizeof(real_phy));
+    memcpy(second_features, features, sizeof(features));
+    memcpy(second_length, ready, sizeof(second_length));
+    second_phy[6] = second_features[6] = second_length[5] = 1;
+    le_input(f, second_phy, sizeof(second_phy));
+    le_input(f, disconnect, sizeof(disconnect));
+    le_expect(f, second_features, sizeof(second_features), second_length, sizeof(second_length));
+
+    /* Split the original, both notifications and the following ACL at every FIFO boundary. */
+    connection[6] = 0;
+    const uint8_t acl[] = {2,0x0b,0x20,2,0,0xaa,0xbb};
+    uint8_t input[sizeof(features) + sizeof(acl)];
+    memcpy(input, features, sizeof(features));
+    memcpy(input + sizeof(features), acl, sizeof(acl));
+    for (unsigned room = 0; room < sizeof(features) + sizeof(ready); ++room) {
+        le_input(f, connection, sizeof(connection));
+        f->received_length = 0;
+        f->receive_room = room;
+        assert(qbt_receive(f->q, input, sizeof(input)) == sizeof(features));
+        assert(f->received_length == room);
+        f->receive_room = sizeof(f->received);
+        le_input(f, acl, sizeof(acl));
+        assert(f->received_length == sizeof(input) + sizeof(ready));
+        assert(!memcmp(f->received, features, sizeof(features)));
+        assert(!memcmp(f->received + sizeof(features), ready, sizeof(ready)));
+        assert(!memcmp(f->received + sizeof(features) + sizeof(ready), acl, sizeof(acl)));
+    }
+
+    /* Reset discards queued events while preserving a frame already in progress. */
+    for (unsigned sent = 0; sent <= 1; ++sent) {
+        le_input(f, connection, sizeof(connection));
+        f->received_length = 0;
+        f->receive_room = sizeof(features) + sent;
+        le_input(f, features, sizeof(features));
+        assert(!qbt_transmit(f->q, reset, sizeof(reset)));
+        f->receive_room = sizeof(f->received);
+        qbt_step(f->q);
+        assert(f->received_length == sizeof(features) + (sent ? 14 : 0));
+        if (sent) assert(!memcmp(f->received + sizeof(features), ready, 14));
+        drive(f, 20);
+        le_expect(f, features, sizeof(features), NULL, 0);
+    }
+    le_input(f, connection, sizeof(connection));
+    f->receive_room = 0;
+    le_input(f, features, sizeof(features));
+    qbt_set_service(f->q, false);
+    qbt_set_service(f->q, true);
+    le_expect(f, features, sizeof(features), NULL, 0);
+
+    /* No local DLE or 2M support. Do not set mask bits or fabricate a successful update. */
+    local[7] = local[8] = 0;
+    le_input(f, local, sizeof(local));
+    assert(!qbt_transmit(f->q, mask, sizeof(mask)));
+    drive(f, 20);
+    assert(!memcmp(f->tx_frame, mask, sizeof(mask)));
+    le_input(f, connection, sizeof(connection));
+    le_expect(f, features, sizeof(features), NULL, 0);
+    destroy(f);
+    free(f);
+}
+int main(void){initialization();failures();progress_reports();speed_settle();receive_pressure();discovery();discovery_trace();sleep_and_wake();lost_wake();clock_failure();tx_ibs_boundaries();wake_during_clock_stop();refused_write();le_ready_events();puts("PASS: original Linux WCN7850 setup, firmware/BID fallback, NVM edits, H4 fragmentation/backpressure, status failure, true timeout, partial DMA TX, IBS packet boundaries, clock/wake recovery, terminal clock faults, wake during a clock stop, refused writes, bounded discovery trace callbacks and ordered LE ready-event synthesis");}

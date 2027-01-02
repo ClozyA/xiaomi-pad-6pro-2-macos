@@ -267,6 +267,9 @@ for marker in ('ShengExternalDisplay.cpp', '__ZTV20ShengExternalDisplay', '__GLO
 
 # Compile the display's declarations against the actual UFS window when available.
 # Standalone device checks still validate the external allocation without submodules.
+# GCC and Apple Clang diagnose address checks on host stand-ins differently.
+compiler = subprocess.check_output(['c++', '--version'], text=True)
+nonnull_flags = ['-Wno-pointer-bool-conversion', '-Wno-tautological-pointer-compare'] if 'clang' in compiler.lower() else ['-Wno-nonnull-compare']
 slot_check = '#include <stdint.h>\n#include <stddef.h>\n'
 for name in ('kExtSmmuSlotBase', 'kExtDirectSlots', 'kExtScratchSlot', 'kExtMaxPages'):
     declaration = re.search(rf'^constexpr unsigned {name}\s*=\s*[^;]+;', ext_src, re.M)
@@ -293,11 +296,23 @@ static_assert(kExtMaxPages <= kDpuSmmuSlotPages);
             includes += ['-I', str(gop)]
             slot_check += '''
 #include "NativeDpuBackend.h"
+static_assert(native_dpu::kMaxSlotPages <= kDpuSmmuSlotPages);
+'''
+            backend = (gop / 'NativeDpuBackend.h').read_text()
+            if 'kDefaultSlotMaskMultiDpSafe' in backend or 'kMaxDirectSlots' in backend:
+                slot_check += '''
 constexpr unsigned dpSlots = ((1u << (kExtDirectSlots + 1)) - 1) << kExtSmmuSlotBase;
 static_assert((native_dpu::kDefaultSlotMaskMultiDpSafe & dpSlots) == 0);
 static_assert(native_dpu::kMaxDirectSlots <= kDpuSmmuWritebackSlot);
-static_assert(native_dpu::kMaxSlotPages <= kDpuSmmuSlotPages);
 '''
+            else:
+                # The pinned GOP has four contiguous slots starting at zero.
+                # Extract its actual allocation instead of assuming the newer mask ABI.
+                panel = (gop / 'NativeLegacyDisplay.cpp').read_text()
+                direct = re.search(r'static constexpr unsigned kDirectSlots\s*=\s*[^;]+;', panel)
+                if not direct or not re.search(r'DirectSlot\s+directSlots\[kDirectSlots\]', panel):
+                    raise SystemExit('FAIL: unknown internal display slot allocation')
+                slot_check += direct.group() + '\nstatic_assert(kDirectSlots > 0 && kDirectSlots <= kExtSmmuSlotBase);\n'
             break
 subprocess.run(['c++', '-std=c++17', '-fsyntax-only', '-x', 'c++', *includes, '-'],
                input=slot_check, text=True, check=True)
@@ -595,7 +610,7 @@ int main() {
     printf("PASS: ShengExternalDisplay untranslated buffers\n");
 }
 """.replace('kBase', f"{values['kExtPlainBase']:#x}u").replace('kEach', f"{values['kExtPlainEach']:#x}u"))
-    subprocess.run(['c++', '-std=c++17', '-Wall', '-Wextra', '-Werror', '-Wno-address', '-Wno-unused-function', '-Wno-nonnull-compare', '-O1', '-g',
+    subprocess.run(['c++', '-std=c++17', '-Wall', '-Wextra', '-Werror', '-Wno-address', '-Wno-unused-function', *nonnull_flags, '-O1', '-g',
                     *SANITIZERS, '-I', str(PACKAGE), '-I', str(t), str(t / 'plain_host.cpp'), '-o', str(t / 'plain')], check=True)
     print(subprocess.run([str(t / 'plain')], check=True, capture_output=True, text=True).stdout.strip())
 
@@ -672,7 +687,7 @@ int main() {
 """.replace('LIMIT', limit))
     for fences, surfaces in ((0, 0), (1, 0), (0, 1), (1, 1)):
         exe = t / f'fence{fences}{surfaces}'
-        subprocess.run(['c++', '-std=c++17', '-Wall', '-Wextra', '-Werror', '-Wno-address', '-Wno-unused', '-Wno-nonnull-compare', '-O1', '-g',
+        subprocess.run(['c++', '-std=c++17', '-Wall', '-Wextra', '-Werror', '-Wno-address', '-Wno-unused', *nonnull_flags, '-O1', '-g',
                         *SANITIZERS, f'-DFENCES={fences}', f'-DSURFACES={surfaces}', '-I', str(t), str(t / 'fence_host.cpp'),
                         '-o', str(exe)], check=True)
         subprocess.run([str(exe)], check=True)

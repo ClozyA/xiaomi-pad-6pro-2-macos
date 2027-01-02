@@ -358,7 +358,11 @@ def systems(folder, core, seeds):
             bad[window['source']['start'] + where] ^= 4
             Apple.image = bytes(bad)
             one = open_system()
-            refused(one.write, f'{window["name"]} with a damaged byte {where} was accepted')
+            # A completed window is skipped during recovery. Start each
+            # corruption case without a checkpoint so it reads the bad input.
+            one.clear_state()
+            refused(one.write, f'{window["name"]} with a damaged byte {where} was accepted',
+                    kinds=(apple.Invalid, disk.Refused))
             expect(not any(one.manifest()), 'a refused system has a manifest')
             one.close()
     Apple.image = good

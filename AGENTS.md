@@ -14,6 +14,12 @@ Independent optimization repository for Xiaomi Pad 6 Pro (`liuqin`, SM8475), mai
   5. 关键约束与已排雷结论
 - **Resume in the same worktree.** Provide a copyable prompt with the handoff path, next task and acceptance check. The next session reads the handoff and the referenced files in full, checks the branch and working state, then resumes in that worktree.
 
+## Local Mac incremental builds
+
+- Resume in the task's own directory. Keep its XNU objects and generated headers for incremental builds. Use `scripts/build-mac.sh boot` or `pack` and follow the [cross-worktree cache guide](docs/BUILD.md#跨工作区编译缓存).
+- Prefer the trusted build directory specified by the workspace instructions unless the user overrides it. Set `LIUQIN_CACHE_FROM` for that command to the directory containing both `source/` and `UniXNU/`. Local hits take precedence. Without an explicit source, linked worktrees check the main workspace. `LIUQIN_CACHE_FROM=off` disables cross-worktree imports. CI skips them.
+- Only import the Rust Metal bridge and XNU RELEASE reference through the script's input and SHA-256 checks. Let misses rebuild locally. Keep writable outputs separate, preserve signing and image verification, and check `logs/runtime.log` and `logs/archive-*-build-fileset-release-reference.log` under the task's UniXNU build directory before reporting cache hits. On older checkouts without cache support, preserve the requested revision and use its normal build flow.
+
 ## Rules
 
 - **Release versions**

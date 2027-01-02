@@ -63,6 +63,8 @@ Windows 上使用 Python 3.13 运行 `python scripts/check-build-args.py` 通过
 
 ## 04 · 温控邻组失联防误解限与全零传感器读数拦截
 
+按 liuqin 引用的 `sm8450.dtsi` 修正分组（#27）。`tsens0` 的 1–4、5–10、11–13、14–15 分别对应 CPUSS、CPU4–6、CPU7 和 GPU，`tsens1` 的 1–4 对应 CPU0–3。MiPadTools 的 CPU 温度取三个 CPU 域和 CPUSS 中的最高值，GPU 单独取值。`scripts/check-thermal-map.py` 逐通道测试，并用模拟输入复现 CPU7 72°C、GPU 95°C、小核 55°C。实际单独负载下的温度走势待测。
+
 Gold 和 Prime 都有读数时取较高温度。任一组失联时，两组保持现有限制并清零降温计数，除非剩余读数达到 85°C，此时两组仍同步降频，达到 105°C 时立即降至最低档。TSENS 无 VALID 标志时，只有连续两个非零状态字的温度字段一致才采信。带 VALID 的 0°C 仍有效。
 
 启用 `thermal=1` 且 `heat-limit` 开启（默认）时，若 TM/SROT 映射或温控线程启动失败，沿用 `heat_limit_saver(i)` 的固定上限。小核保留 100%，Gold、Prime、GPU 分别限制为 65%、60%、45%。`thermal=0` 或 `heat-limit=0` 时不改写上限。

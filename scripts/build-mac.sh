@@ -184,6 +184,24 @@ driver() {
   PATH="$W/venv/bin:$PATH" python3 "$DEVICE/scripts/build-turnip-metal.py" "$W/work" --jobs 8
 }
 
+# Only the two verified, relocatable artifacts are eligible. A linked checkout
+# defaults to the main workspace. A standalone checkout can act as a producer.
+build_cache() {
+  local from="${LIUQIN_CACHE_FROM:-}" common
+  unset LIUQIN_CACHE_TREE
+  [ "$from" != off ] && [ -z "${CI:-}" ] || return 0
+  if [ -z "$from" ]; then
+    common=$(git -C "$DEVICE" rev-parse --path-format=absolute --git-common-dir 2>/dev/null || true)
+    if [ -n "$common" ] && [ "$common" != "$DEVICE/.git" ] && [ "${common##*/}" = .git ]; then
+      from=$(dirname "$(dirname "$common")")
+    fi
+  fi
+  export LIUQIN_CACHE_TREE=""
+  if [ -n "$from" ] && [ -d "$from" ]; then
+    LIUQIN_CACHE_TREE="$(cd "$from" && pwd -P)/${WORK#"$PROJ"/}/tree"
+  fi
+}
+
 package() {   # data seed, device number, kernel arguments
   local seed=$1 number=$2 arg args=(--kernel-arg build-tag=a) before after
   shift 2
@@ -197,6 +215,7 @@ package() {   # data seed, device number, kernel arguments
   for arg in "$PROJ"/UniXNU/out/feeds/mu_basecore-*; do [ ! -e "$arg/.git" ] || git -C "$arg" checkout -q -- .; done
   before=$(shasum -a 256 "$WORK/boot/boot.img" 2> /dev/null | cut -c1-64 || true)
   export UNIXNU_IPSW_JOBS=8 JOBS=8 UNIXNU_DATA_RAMDISK="$seed" UNIXNU_UNIQUE_CHIP_ID="$number" LIUQIN_RAM_GB="$(ram_gb)"
+  build_cache
   cd "$DEVICE"; nice -n 10 bash scripts/package.sh --ram "${LIUQIN_RAM_GB}gb" --os macos --page-size 16k --gpu-backend m2v --uefi "$PROJ/uefi-sheng" --data-ramdisk "$seed" "${args[@]}"
   after=$(shasum -a 256 "$WORK/boot/boot.img" | cut -c1-64)
   [ "$before" != "$after" ] || die "boot.img did not change"

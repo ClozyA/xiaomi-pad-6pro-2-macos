@@ -32,6 +32,29 @@ cd source
 
 `first-start/`、`seed-backup/` 和 `pack/base/` 含有 Apple 的文件和账户，不要发给别人，也不要上传。
 
+## 跨工作区编译缓存
+
+在 Mac 上用 Git worktree 开发时，按上表准备好本任务的工具、依赖、系统卷和驱动，照常运行 `boot` 或 `pack`。本地已有的匹配产物优先。缺少时脚本通过 Git 找到主仓库旁的 `UniXNU/out`，只读取同一系统配置的两个候选文件及其校验记录。独立克隆也可以手动指定一个已完成构建的可信目录，路径指向 `source/` 和 `UniXNU/` 的共同父目录。
+
+```sh
+# 从另一个任务读取缓存。版本号按本次实际构建填写。
+LIUQIN_CACHE_FROM="$HOME/mipad/worktrees/previous" bash scripts/build-mac.sh pack 0.4.3-local.1
+
+# 关闭跨目录读取和路径映射，保留 UniXNU 原本的本地增量编译。
+LIUQIN_CACHE_FROM=off bash scripts/build-mac.sh pack 0.4.3-local.2
+```
+
+| 产物 | 复用条件 | 查看位置 |
+|---|---|---|
+| m2v 的 Rust 桥接静态库 | macos27 目标、组件、转换器及补丁后的源码树、Cargo 清单和着色器等输入标识全部匹配 | `logs/runtime.log` |
+| XNU RELEASE 参考内核 | 源码、构建脚本、SDK、静态库、编译器、构建模式、版本与环境匹配 | `logs/archive-*-build-fileset-release-reference.log` |
+
+日志位于本任务的 `UniXNU/out/liuqin/macos-27.3-26C5035r/liuqin_macos/` 下。看到 `cache hit` 表示已导入，`cache miss` 表示继续本地编译。APFS 上优先写时复制，无法克隆时普通复制。脚本对私有副本核对 SHA-256 后再安装。记录损坏、输入变化、文件缺失或摘要不符都会触发重编。校验记录来自本机可信目录，不能用来认证陌生人提供的二进制文件。CI 不读取这份缓存。
+
+首次使用新版脚本时，旧版参考内核通常需要重建一次。只有生成参考内核依赖的几个库统一了调试路径。板级驱动、正式内核编译和链接、签名、固件、打包及验包仍照常执行。继续在同一工作区构建可沿用本地 XNU 头文件和对象。跨目录不搬运带绝对路径的 Make 依赖、编译记录、生成的头文件、账户或整个构建树。不要把其他任务的输出目录做成可写链接。
+
+用 `../tools/env/bin/python3.13 -B scripts/check-mac-build-cache.py` 可在主机验证缓存导入和回退。此机制与下文按运行编号复用整个 pack 的发布流程相互独立。
+
 # 做安装包
 
 `installer.img` 分两步做。第一步在 Mac 上，就是上面的 `pack`。它的结果里没有 Apple 的系统和内核：系统由平板自己从 Apple 下载，启动部分只存了和 Apple 内核的差别。它里面有编译好的 XNU 内核扩展、驱动和一个空的数据卷模板。

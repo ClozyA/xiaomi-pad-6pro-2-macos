@@ -219,7 +219,7 @@ git fetch origin dev &&
   cd "../worktrees/$task/source"
 ```
 
-每个任务独占一个父目录，因为[构建脚本](scripts/build-mac.sh)还会在仓库旁写入依赖和构建产物。
+每个任务独占一个父目录，因为[构建脚本](scripts/build-mac.sh)还会在仓库旁写入依赖和构建产物。本机 Mac 的 `boot` 和 `pack` 会先用本目录已有的编译结果，再尝试从主工作区复制通过校验的 Rust 图形桥接库和 XNU 参考内核。指定其他来源和关闭方法见[跨工作区编译缓存](docs/BUILD.md#跨工作区编译缓存)。
 
 交接时将 `HANDOFF.md` 留在该任务的 worktree 根目录，保留工作区顶层和其他任务的交接文件。接手时先读对应的交接文件，再回到原分支继续。详见 [worktree 与交接规则](AGENTS.md#parallel-development-and-handoffs)。
 

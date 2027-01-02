@@ -38,6 +38,7 @@ findings = [
   "DP registration counts failed sends toward the five-attempt limit. Sleep drain is sampled on battery updates without a polling thread.",
   "dev integrates upstream 0.4.10 (21513f9) with the 12 GB / 512 GB Tianma board. The 8 GB variant overrides the RAM map and storage. This merge has host evidence only.",
   "scripts/build-mac.sh boot adds usb=4 and exec-log=1 only for missing keys. Release pack inherits board defaults. scripts/check-build-args.py checks both paths on the host.",
+  "Local Mac boot and pack can import a matching Rust Metal bridge and XNU RELEASE reference from an isolated build using patches/unixnu/0012-local-build-cache.patch and scripts/mac_build_cache.py. Private copies are SHA-256 checked against the recorded inputs. scripts/check-mac-build-cache.py covers cache hits, misses and isolation on the host. No tablet run.",
   "scripts/check-xnu-series.py checks the XNU series inventory, LF diffs, hunk counts and overlapping source visible in patch order. GOP diffs receive syntax and count checks only. No upstream tree or device was used.",
   "Keep one vsync=60 vsync-fixed=1 and dpu-scanout=0 on both panels. The pinned payload builder replaces a board argument by name for a test boot.",
   "The desktop patch reads exec-log for exit and unnest diagnostics and lqdiag at BSD init. The AppSync exec and signature paths cache the immutable appsync option. Source review only.",

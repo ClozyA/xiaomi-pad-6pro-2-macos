@@ -1,0 +1,108 @@
+diff --git a/scripts/build-adreno-metal-bridge.py b/scripts/build-adreno-metal-bridge.py
+--- a/scripts/build-adreno-metal-bridge.py
++++ b/scripts/build-adreno-metal-bridge.py
+@@ -171,8 +171,13 @@
+     print('PASS: qualified prebuilt Metal bridge for %s; runtime %s' % (args.target, runtime_id))
+     raise SystemExit(0)
+ if args.reuse_current and final.is_file() and final.with_suffix('.a.json').is_file():
+-    record = json.loads(final.with_suffix('.a.json').read_text())
+-    previous = record.get('identity', {})
++    try:
++        record = json.loads(final.with_suffix('.a.json').read_text())
++    except (OSError, ValueError):
++        record = {}
++    previous = record.get('identity') if isinstance(record, dict) else None
++    if not isinstance(previous, dict):
++        previous = {}
+     comparable = lambda value: {key: item for key, item in value.items() if key != 'component'}
+     def bridge_tree(revision):
+         result = subprocess.run(['git', '-C', str(ROOT / 'drivers/AdrenoMetal'), 'rev-parse', revision + ':bridge'],
+@@ -187,6 +192,10 @@
+             print('PASS: reused unchanged %s Rust bridge from component %s; frontend component %s' %
+                   (args.target, previous['component'], component_id))
+             raise SystemExit(0)
++if args.reuse_current and args.target == 'macos27' and os.environ.get('LIUQIN_CACHE_TREE'):
++    from mac_build_cache import restore
++    if restore(ROOT, final, final.with_suffix('.a.json'), 'identity', identity, 'Rust Metal bridge'):
++        raise SystemExit(0)
+ target_dir = ROOT / 'build/m2v-target'
+ log = out / ('build-%s.log' % args.target)
+ with log.open('w') as stream:
+diff --git a/scripts/build-arm-driver.py b/scripts/build-arm-driver.py
+--- a/scripts/build-arm-driver.py
++++ b/scripts/build-arm-driver.py
+@@ -2,6 +2,7 @@
+ """Compile the generic platform expert against the actual source-kernel ABI."""
+ import argparse
+ import json
++import os
+ import tomllib
+ from pathlib import Path
+ import subprocess
+@@ -104,6 +105,8 @@
+     command += ['-I', str(ROOT / 'kits/ArmSmmu4K'), '-I', str(ROOT / 'kits/AdrenoPM4'),
+                 '-I', str(ROOT / 'kits/sheng'), '-I', str(ROOT / 'kits/Sm8550Platform'), '-I', str(ROOT / 'kits/AdrenoFirmware'),
+                 '-I', str(ROOT / 'build/sheng-gmu'), '-I', str(ROOT / 'build/adreno740/include')]
++if 'LIUQIN_CACHE_TREE' in os.environ and identifier in ('ArmCpu', 'ArmDTPlatform'):
++    command.append(f'-fdebug-prefix-map={ROOT}=/unixnu/tree')
+ (out / 'compile-command.json').write_text(json.dumps(command, indent=2) + '\n')
+ result = subprocess.run(command, cwd=record['directory'], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+ (out / 'compile.log').write_text(result.stdout)
+diff --git a/scripts/build-libpthread-kernel.py b/scripts/build-libpthread-kernel.py
+--- a/scripts/build-libpthread-kernel.py
++++ b/scripts/build-libpthread-kernel.py
+@@ -61,6 +61,8 @@
+                    '-I', str(SOURCE / 'private'), '-I', str(SOURCE / 'include'), '-I', str(SOURCE),
+                    '-I', str(framework / 'PrivateHeaders'), '-I', str(framework / 'Headers'),
+                    '-Wno-deprecated-declarations', '-c', str(source), '-o', str(destination)]
++    if 'LIUQIN_CACHE_TREE' in os.environ:
++        command.append(f'-fdebug-prefix-map={ROOT}=/unixnu/tree')
+     if namespace:
+         command += ['-include', str(namespace)]
+     result = subprocess.run(command, cwd=record['directory'], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+diff --git a/scripts/build-firehose.sh b/scripts/build-firehose.sh
+--- a/scripts/build-firehose.sh
++++ b/scripts/build-firehose.sh
+@@ -46,7 +46,11 @@
+     -o "$FAKEROOT/usr/local/include/kernel/os/firehose_buffer_private.h" \
+     "$WORK/os/firehose_buffer_private.h" || [ $? -eq 1 ]
+ else
+-  xcodebuild install -project .cache/libdispatch-work/libdispatch.xcodeproj \
++  debug_map=()
++  if [ "${LIUQIN_CACHE_TREE+x}" ]; then
++    debug_map=('OTHER_CFLAGS=$(inherited) -fdebug-prefix-map='"$ROOT"'/=/unixnu/tree/')
++  fi
++  xcodebuild install ${debug_map[@]+"${debug_map[@]}"} -project .cache/libdispatch-work/libdispatch.xcodeproj \
+     -target libfirehose_kernel -configuration Release -sdk iphoneos -jobs "${JOBS:-4}" \
+     ARCHS="$ARCH" VALID_ARCHS="$ARCH" ONLY_ACTIVE_ARCH=NO IPHONEOS_DEPLOYMENT_TARGET="$IOS_VERSION" \
+     CODE_SIGNING_ALLOWED=NO GCC_TREAT_WARNINGS_AS_ERRORS=NO \
+diff --git a/scripts/build-fileset-release-reference.py b/scripts/build-fileset-release-reference.py
+--- a/scripts/build-fileset-release-reference.py
++++ b/scripts/build-fileset-release-reference.py
+@@ -35,5 +35,5 @@
+     try:
+         saved = json.loads(record.read_text())
+         return saved['inputs'] == inputs and saved['sha256'] == file_hash(final)
+-    except (OSError, ValueError, KeyError):
++    except (OSError, ValueError, KeyError, TypeError):
+         return False
+@@ -100,9 +100,19 @@
+         'environment': {name: value for name, value in os.environ.items()
+                         if name.startswith(('XNU_', 'RC_', 'CCC_')) or name in ('CC', 'CXX', 'LD')},
+     }
++    if 'LIUQIN_CACHE_TREE' in os.environ:
++        # Only the location of this board's extra archive moves. The reference
++        # links the explicit, content-hashed archives above, not this option.
++        extra = inputs['environment'].get('XNU_EXTRA_LD_ARCHIVES')
++        if extra == f'-Wl,-force_load,{root}/build/sheng-source-storage/libShengSourceStorage.a':
++            inputs['environment']['XNU_EXTRA_LD_ARCHIVES'] = '-Wl,-force_load,{tree}/build/sheng-source-storage/libShengSourceStorage.a'
+     if reusable(final, cache_record, inputs):
+         print(f'reference inputs and digest match ({mode}): {final}')
+         return
++    if os.environ.get('LIUQIN_CACHE_TREE'):
++        from mac_build_cache import restore
++        if restore(root, final, cache_record, 'inputs', inputs, 'XNU RELEASE reference'):
++            return
+     # Separate workspaces prevent non-LTO objects and stale patched sources from
+     # being reused after a mode, source, SDK, archive or compiler change.
+     key = hashlib.sha256(json.dumps(inputs, sort_keys=True).encode()).hexdigest()

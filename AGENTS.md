@@ -5,16 +5,14 @@ Independent optimization repository for Xiaomi Pad 6 Pro (`liuqin`, SM8475), mai
 ## Parallel development and handoffs
 
 - **Assess before starting a feature.** Check `git status -sb`, `git worktree list`, overlapping edits and build outputs. Resume an existing task in its own worktree. Small, isolated edits can stay in the current checkout. For a new task needing isolation, [fetch `dev` and create a worktree](README.md#并行开发与交接) from the freshly fetched `origin/dev`. If the fetch fails, report it before relying on a stale base. Never switch, reset or stash another thread's checkout.
-- **Isolate writers.** Use a unique branch and a separate `worktrees/<task>/source/` per concurrent writer, including subagents that edit files. A dependent subtask can branch from its parent's recorded commit. Keep writable dependencies, logs and build products under the corresponding task directory. `scripts/build-mac.sh` writes to the parent of `source/`.
-- **Delegate when useful.** The lead may start GPT 6.3 Astra (`gpt-6.3-astra`, `xhigh` or `max`) without asking again. Limit each task to **4 subagents total** across all levels, excluding the lead. Assign non-overlapping scopes, worktree paths and checks. Pass these rules to each subagent. The lead integrates results and verifies the combined changes.
-- **Track each session separately.** The lead and every subagent independently stop at the first of **175K input tokens (70% of 250K)**, **70 calls** or **70 assistant replies**. Count inherited context in the session that receives it. Honor `X-Pirten-Handoff-Status: warn` and rotate immediately on `rotate_required`. Estimate conservatively after large reads. Finish only the smallest safe step, save the handoff and stop that session.
-- **Keep handoffs local.** Write `HANDOFF.md` at the root of the writer's own task worktree, including for subagents. If a session lacks a dedicated worktree at handoff, create one from its current commit and record where any uncommitted edits remain. Never overwrite a shared or sibling handoff. Include the worktree path, branch, commit and the five sections below. Exclude secrets. Preserve the worktree until the handoff is complete.
+- **Isolate concurrent tasks.** Give each task its own branch and `worktrees/<task>/source/` directory. Keep writable dependencies, logs and build products under the corresponding task directory. `scripts/build-mac.sh` writes to the parent of `source/`.
+- **Keep handoffs local.** Write `HANDOFF.md` at the root of the task's worktree. If a session lacks a dedicated worktree at handoff, create one from its current commit and record where any uncommitted edits remain. Never overwrite a shared or sibling handoff. Include the worktree path, branch, commit and the five sections below. Exclude secrets. Preserve the worktree until the handoff is complete.
   1. 当前总目标与验收标准
   2. 已完成改动清单（路径和关键符号）
   3. 已运行验证与真实结果（命令、通过项和失败摘要）
   4. 未完成事项与下一步第一条指令
   5. 关键约束与已排雷结论
-- **Resume explicitly.** Subagents report the exact path and next step to the lead. For a user handoff, provide a copyable prompt with the path, next task and acceptance check. The next session reads that file and the referenced files in full, checks the branch and working state, then resumes in the same worktree.
+- **Resume in the same worktree.** Provide a copyable prompt with the handoff path, next task and acceptance check. The next session reads the handoff and the referenced files in full, checks the branch and working state, then resumes in that worktree.
 
 ## Rules
 

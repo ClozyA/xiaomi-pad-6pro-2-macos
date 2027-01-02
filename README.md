@@ -219,9 +219,9 @@ git fetch origin dev &&
   cd "../worktrees/$task/source"
 ```
 
-每个任务独占一个父目录，因为[构建脚本](scripts/build-mac.sh)还会在仓库旁写入依赖和构建产物。交接时将 `HANDOFF.md` 留在该任务的 worktree 根目录，接手时先读这份文件。各线程都不覆盖工作区顶层的旧交接。
+每个任务独占一个父目录，因为[构建脚本](scripts/build-mac.sh)还会在仓库旁写入依赖和构建产物。
 
-主代理可按需自行启用 **GPT 6.3 Astra** 子代理（`xhigh` 或 `max`），每个任务累计最多 **4 个**。主代理和每个子代理分别计算用量，输入达到 **250K 的 70%（175K）**，或先触发其他预警时，各自保存进度并停止。分工、预警和交接要求见 [AGENTS.md](AGENTS.md#parallel-development-and-handoffs)。
+交接时将 `HANDOFF.md` 留在该任务的 worktree 根目录，保留工作区顶层和其他任务的交接文件。接手时先读对应的交接文件，再回到原分支继续。详见 [worktree 与交接规则](AGENTS.md#parallel-development-and-handoffs)。
 
 ## 上游与赞助
 
